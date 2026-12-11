@@ -251,6 +251,8 @@ Custom note links connect locations with the same identifier. `l` is an alias fo
 <link=topic-a>Destination</>
 ```
 
+Place the same ID in two locations in one note or in separate notes to link them. Double-click a note link or click it while holding `Ctrl+Alt` to follow it. PDF markers with the same ID take priority. See [link lookup order](Help_Reference.md#link-lookup-order).
+
 Use **Link** (PDF link) to enter link creation, click the note position and the corresponding PDF position, and finish when both points exist. Choosing Link again ends pending creation and removes incomplete PDF markers. See [link operations](Help_Reference.md#markup-math-and-links). Writing a note identifier alone does not create the PDF point. **Page reference** inserts text with a page number, a separate operation from the position link.
 
 ### Container blocks `c`

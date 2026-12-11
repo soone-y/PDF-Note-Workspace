@@ -4,11 +4,11 @@
 
 ## Keep it with its PDF
 
-The annotation file is beside its PDF, with the same base name and a different extension.
+New annotation files sit beside the PDF and append `.clrop` to its full filename. An existing `lecture.clrop` remains usable.
 
 ```text
-lecture.pdf     original PDF
-lecture.clrop   annotations for this PDF
+lecture.pdf         original PDF
+lecture.pdf.clrop   annotations for this PDF
 ```
 
 Opening the PDF overlays its matching annotations. Both files are needed to display and edit them again. Copy, move or share both together. In-app rename and move commands handle related files. Before organizing with Explorer, close the displayed file in the application and preserve the matching names.
@@ -17,7 +17,9 @@ Opening the PDF overlays its matching annotations. Both files are needed to disp
 
 The main application and the read-only viewer prevent external applications from writing, deleting, renaming or replacing a PDF while it is open. Close every view of that PDF before editing it in another application. If an external application already holds write access, finish that operation before opening the PDF here. Ordinary read-only access remains available.
 
-A same-name `.clrop` is a candidate. The application compares file size, page count and original page dimensions. The main application offers choices on a mismatch and also checks SHA-256 before the first staging save of loaded annotations. The read-only viewer also checks content when SHA-256 is recorded; it hides mismatched annotations and displays a notice. Legacy files without SHA-256 use the available size and page information. The viewer never rewrites pairing information.
+For `document.pdf`, both `document.clrop` and `document.pdf.clrop` are candidates. The application compares file size, page count and original page dimensions. The main application offers choices on a mismatch and also checks SHA-256 before the first staging save of loaded annotations. The read-only viewer also checks content when SHA-256 is recorded; it hides mismatched annotations and displays a notice. Legacy files without SHA-256 use the available size and page information. The viewer never rewrites pairing information.
+
+When both files exist in the workspace, the main application checks them against the PDF's SHA-256 and consolidates their annotations into `document.clrop`. It keeps the previous files in backups. An identity mismatch, conflicting edits to the same annotation ID, pending staged edits, or a denied write defers consolidation. The application continues with a verified annotation file if available. You can still view the original when a safe save destination is unavailable.
 
 Renaming only the PDF externally leaves its old `.clrop` undiscovered during normal opening. Keep their names aligned, or explicitly start the candidate search described below. Candidates are never applied automatically.
 

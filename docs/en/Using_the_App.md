@@ -16,6 +16,8 @@ Select material and files on the left, then read a PDF and write a note alongsid
 4. Select the session, then use Ctrl+O to import a PDF or drop it onto either the PDF or note pane. It copies into the session, leaving the original in place. Conflicting names/duplicates are reported before starting; 100 MB or more requires confirmation.
 5. Select the PDF in that session's list. Select a note separately to keep writing beside the material.
 
+Drag the divider between the PDF and note lists up or down to adjust how much height each list gets.
+
 Folder imports require different drop targets and hierarchy for lectures and sessions. **Temporary Paths** registers external originals without copying; subsequent saving affects those actual files. Read [Files and locations](Help_Reference.md#files-and-locations) before using these routes.
 
 ## Make the PDF comfortable to read

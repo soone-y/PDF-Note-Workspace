@@ -4,7 +4,7 @@ Edits are protected internally before they are written to an original file. Save
 
 ## Protecting open originals
 
-Displayed PDFs, images, and notes are protected against deletion, moving, and renaming from Explorer and other applications, even after saving. External editors that save by replacing the original are also restricted.
+Displayed PDFs, images, and notes are protected against deletion, moving, and renaming from Explorer and other applications, even after saving. External editors that save by replacing the original are also restricted. Displayed PDFs and images are protected against in-place writes.
 
 While the application is running, a PDF with staged annotation edits, or a note with staged edits, remains protected after its display closes or switches to another file. Checkpoints from earlier sessions also protect their original PDFs and notes when loaded. Before organizing a PDF or note externally, use **Save Work** to integrate its edits, then close its display. Explicitly discarding edits also releases protection once all checkpoints for that file are removed and its display is closed. Closing a display alone does not integrate edits. This deletion protection ends when the application exits.
 
@@ -12,7 +12,7 @@ If integration fails on exit, the application leaves the original files unchange
 
 Other conditions do not trap the application either. If a settings, output, or similar window prevents exit, that window is brought forward with a notice. If the workspace memo cannot be saved, choose **Hold** or **Copy and Exit**, which copies the memo text to the clipboard before exiting. If integration runs for more than 30 seconds, choose **Wait** or **Cancel Exit**; the application never exits in the middle of a write. If the record of which files to reopen cannot be saved, exit continues, and the previous files may not reopen automatically next time.
 
-When protection stops an external attempt to delete, move or rename a protected PDF, note or image, a checkpoint file of edits not yet integrated, or the workspace management folders (`__pdf_note_workspace__` and `__unsaved__`), brief guidance near the lower-right corner explains that PDF Note Workspace is protecting it. The same applies when moving a folder that contains them is stopped. For a displayed file, it recommends **Save Work** for edits not yet applied to the original, or closing the display when that is the only protection remaining. For a checkpoint file, it explains that **Save Work** integrates the edits and the application then removes the file; for a management folder, that exiting the application or switching to another workspace releases it. Ordinary writes to notes or images by an external editor, and changes inside the folders, produce no guidance. The notice is silent, does not take focus or intercept clicks, and disappears automatically. Repeated requests are generally grouped for 30 seconds, and ordinary warnings take priority. The notice does not identify a particular operation or user intent. Deletion protection remains in force when advisory observation is unavailable.
+When protection stops an external attempt to delete, move or rename a protected PDF, note or image, a checkpoint file of edits not yet integrated, or the workspace management folders (`__pdf_note_workspace__` and `__unsaved__`), brief guidance near the lower-right corner explains that PDF Note Workspace is protecting it. The same applies when moving a folder that contains them is stopped. For a displayed file, it recommends **Save Work** for edits not yet applied to the original, or closing the display when that is the only protection remaining. For a checkpoint file, it explains that **Save Work** integrates the edits and the application then removes the file; for a management folder, that exiting the application or switching to another workspace releases it. Ordinary writes to notes by an external editor, and changes inside the folders, produce no guidance. The notice is silent, does not take focus or intercept clicks, and disappears automatically. Repeated requests are generally grouped for 30 seconds, and ordinary warnings take priority. The notice does not identify a particular operation or user intent. Deletion protection remains in force when advisory observation is unavailable.
 
 The application's own atomic saves and moves briefly release and reacquire protection for their target. External operations during that interval cannot be completely prevented. If reacquisition fails, the status shows "Protection pending" and recovery continues automatically without reopening the file. Do not delete or move the original externally until that status clears.
 
@@ -45,7 +45,7 @@ If protected edits cannot be applied to an original, review the final content in
 
 Even when the application cannot start, you can open the recovery tool directly by running `pdf_note_workspace.exe --recovery` in the application folder and choosing the workspace. It lists every stage in the workspace, including those whose original is not found. The application cannot start while the recovery tool runs, and the recovery tool asks you to exit the application while it runs. Conflicts and unreadable data use the same screen. Saving a readable portion requires explicit confirmation when some content could not be recovered.
 
-Choose a target on the left of the recovery window, then browse the recorded times. Select an annotation or note version to inspect its type, page or text below the tree. Switching targets protects the candidate you were editing.
+Choose a target on the left of the recovery window, then browse the recorded times. With focus on the target selector, press `Ctrl+C` to copy the selected target's full path. Select an annotation or note version to inspect its type, page or text below the tree. Switching targets protects the candidate you were editing.
 
 - For a **PDF**, drag an annotation or group from the left onto the PDF in the center, or choose **Add selected**. Recovered annotations keep their recorded pages and positions. To enter new text, choose **Add text box** and select a position on the PDF. To change the underlying PDF, choose **Choose target PDF** and review the result.
 - For a **note**, drag a version into the editor or choose **Insert source text** to add it at the caret. You can also type directly in the center.
@@ -66,7 +66,7 @@ Before you start:
 
 Location (`__pdf_note_workspace__\__unsaved__\` directly under the workspace):
 - `note\` Unintegrated note content. `note_<id>_r<number>.stage` is the text, in the same encoding and line endings as the original note. In the file with the same name plus `.meta.txt`, `target=` is the original note and `rev=` is the revision.
-- `clrop\` Unintegrated PDF annotations. `clrop_<id>_r<number>.clrop.stage` is annotation data in the same format as .clrop. In its `.meta.txt`, `target=` is the original PDF and `dest=` is the .clrop to write.
+- `clrop\` Unintegrated PDF and image annotations. `clrop_<id>_r<number>.clrop.stage` is annotation data in the same format as .clrop. In its `.meta.txt`, `target=` is the source file and `dest=` is the annotation file to write.
 - `clrop_journal\` Annotations added after the last stage. These cannot be integrated manually.
 - `note_journal\` Records of note edits made after the last stage (`notej_*.bin` and `notee_*.bin`). These cannot be integrated manually.
 - Pre-save backups are in `__pdf_note_workspace__\__backup__\`; recovery tool candidates are in `__pdf_note_workspace__\__recovery__\`. See [Management folder](Help_Reference.md#management-folder-__pdf_note_workspace__) and `__pdf_note_workspace__/DELETE_OR_KEEP.txt` for which folders may be deleted.
@@ -78,9 +78,9 @@ Restore a note:
 4. If `note_journal\` contains files, the `.stage` may lack edits made after the last stage. Those edits cannot be restored manually. Integrate them with the application or the recovery tool.
 
 Restore PDF annotations:
-1. In the `.meta.txt` in `clrop\`, check `target=` (PDF) and `dest=` (.clrop). The highest `rev=` is the newest.
-2. If the .clrop in `dest=` still exists, copy it first.
-3. Copy the `.clrop.stage`, rename it to the file name in `dest=` (the PDF name with the .clrop extension), and place it in the PDF's folder.
+1. In the `.meta.txt` in `clrop\`, check `target=` (source file) and `dest=` (annotation file). The highest `rev=` is the newest.
+2. If the annotation file in `dest=` still exists, copy it first.
+3. Copy the `.clrop.stage`, rename it to the file name in `dest=`, and place it in the source file's folder.
 4. If `clrop_journal\` has files with the same id, those annotations cannot be restored manually. Integrate them with the application or the recovery tool.
 
 Clean up:

@@ -78,6 +78,8 @@ When items in a list share a name, the app omits the folders they share at the s
 
 The session list also shows nested folders using paths relative to the lecture, such as `Spring\Session 1`. The PDF and note lists show files directly in the selected folder and its `pdf` and `note` folders. Choose **Direct files** for materials stored at the lecture level. To browse the tree, right-click a lecture or session and choose **Show directory hierarchy**.
 
+For files in the selected session that do not appear in either file list, click **Unlisted files** at the bottom of the session list or select it and press `Enter`. Right-click a file or press `Enter` to open its actions, including opening it in the read-only viewer and showing it in Explorer. Selecting a Word or PowerPoint source with a matching PDF name shows a notice that it may already have been converted. The read-only viewer can show text or bytes, depending on the format.
+
 **Reload list** rescans the directory shown in that list to reflect items added or removed outside the app. It is also available from the list's blank area. In the PDF and note lists, it refreshes both file lists for the current session. Open PDFs, notes and unsaved edits are retained.
 
 **Edit > Rename > Note**, or the file list context menu, shows the full filename including its extension. PDF names must keep `.pdf` (case-insensitive). Standard note extensions are `.txt`, `.csv`, `.md`, `.markdown`, `.tex` and `.clro`. Other extensions require confirmation that they will be treated as plain text, like txt. Approved extensions are saved for the workspace, and files with the same extension become note candidates. Renaming does not convert the contents. Declining keeps the draft and original file. Missing extensions, invalid filenames, and restricted PDF, image, Office and executable formats are rejected.
@@ -167,7 +169,7 @@ The PDF export dialog's **Keep page rotation** checkbox starts ON. It captures e
 
 Scrolling immediately after zooming keeps the new position when rendering finishes. Scrollbars track the view position through the margins at the document edges. Starting a wheel or drag gesture stops tracking from an earlier scrollbar hold.
 
-While editing PDF text, ten seconds of inactivity, scrolling, or zooming pauses automatic following of the edit position. The text and editing session remain intact. Typing, pasting, IME input, or moving the text cursor resumes following and brings the box into view. While editing, `Ctrl`+`+`/`-` changes the text size when the whole edit box is within the view, and changes the PDF zoom when any part of it is outside. After it changes the PDF zoom once, it keeps changing the zoom, even when the box comes fully into view, until you resume typing or move the text cursor. During IME composition it changes the text size.
+While editing PDF text, ten seconds of inactivity, scrolling, or zooming pauses automatic following of the edit position. The text and editing session remain intact. Typing, pasting, IME input, or moving the text cursor resumes following and brings the entire box into view when it fits. During input, the PDF scrolls when the caret approaches the edge of the pane. While editing, `Ctrl`+`+`/`-` changes the text size when the whole edit box is within the view, and changes the PDF zoom when any part of it is outside. After it changes the PDF zoom once, it keeps changing the zoom, even when the box comes fully into view, until you resume typing or move the text cursor. During IME composition it changes the text size.
 
 Touchpad scrolling preserves fine input deltas. **Touchpad scroll stabilization** under **Touchpad** on **Environment > Window and shared controls** defaults to ON. In PDF and rendered note views it reduces small reversals during continuous scrolling. Sustained movement in the opposite direction takes effect. Turn it OFF to bypass this suppression. High-resolution wheels that send fine input deltas may also receive stabilization. The note's raw text editor uses standard Windows scrolling.
 
@@ -177,7 +179,11 @@ For PDF scrolling, arrow keys move by a fixed amount. With the PDF focused, hold
 
 ## Annotation tools and colors
 
-Open a PDF, choose a tool in the annotation pane, choose its subtype and color/width/opacity options, then work on the page. Options below the visible pane can be reached with its wheel or vertical scrollbar; keyboard focus also scrolls settings into view. Images and read-only previews do not offer the same editing operations as a PDF. **Settings > Annotations > Tools and display** changes creation defaults; use an existing annotation's editor to change that item.
+Open a PDF or image, choose a tool in the annotation pane, and set its subtype, color, width, or opacity. Use the wheel or vertical scrollbar to reach options below the visible pane. Keyboard focus also scrolls settings into view. **Settings > Annotations > Tools and display** changes creation defaults. To change a saved annotation, open its editor.
+
+Right-click in the PDF pane to find copy and selection commands and **Annotation tool** in the same places. Right-click selected PDF text to use **Copy**, **Text color**, or **Deselect**. While editing a text box, cut and paste are available according to the selection and clipboard contents. **Select All** selects the PDF text on the page you right-clicked or the text in the box you are editing.
+
+On PNG, JPG, and JPEG images, you can add text boxes, ink, shapes, and free marker strokes, and use the eraser. Use a free marker to highlight words in the image. Saving creates an annotation file next to the original, such as `photo.png.clrop`, `photo.jpg.clrop`, or `photo.jpeg.clrop`. Reopen the image to edit its saved annotations. Keep the two files together when moving or sharing them outside the app.
 
 Annotations are stored in the PDF's same-named `.clrop`, leaving the PDF original unchanged. Ctrl+S saves work; output creates a separate shareable result. Save failures and recoverable drafts are covered by [Saving and Recovery](Save_and_Recovery.md).
 
@@ -187,17 +193,25 @@ Annotations are stored in the PDF's same-named `.clrop`, leaving the PDF origina
 
 In the main app, use **Select** or **Pan** and hover over a link embedded in the PDF to see its URL. Triple-click the linked area to copy the full URL when the PDF allows copying. This works for links attached to text or images.
 
+Turn on **Settings > Allow Browser Handoff** to right-click an HTTP or HTTPS link and choose **Open in Browser**. The setting is off by default and also applies to the read-only viewer in the same folder.
+
 **Pan** drags the displayed page without moving its annotations. **Ctrl+drag on an annotation** moves that annotation instead. **Magnifier** enlarges the area you click, with circle, square or horizontal shape, size and zoom settings. PDF content is rendered again from the source at the lens zoom so text and lines show finer detail. Detail in scanned images depends on the source resolution. It is a viewing aid and is not included in saved annotations or output.
 
 ### Text boxes
 
-Use **Vertical** in the annotation toolbar to write downward, with columns progressing from right to left. It also applies to a selected or edited box, preserving the editing position and supporting Undo/Redo. An explicit toggle saves the default for new boxes. Selecting a box temporarily shows its direction while retaining that creation default. The annotation list's **Edit** dialog also offers writing direction. Reediting and saving retain the direction. Latin letters and digits remain upright in individual cells. This basic layout does not implement horizontal groups within vertical text, ruby or Japanese line-breaking rules. PDF output preserves the appearance as an image annotation, without character-level editing in other PDF applications.
+Use **Vertical** in the annotation toolbar to write downward, with columns progressing from right to left. It also applies to a selected or edited box, preserving the editing position and supporting Undo/Redo. An explicit toggle saves the default for new boxes. Selecting a box temporarily shows its direction while retaining that creation default. The annotation list's **Edit** dialog also offers writing direction. Reediting and saving retain the direction. With a Japanese font that provides vertical glyphs, punctuation sits at the upper right of its cell, brackets, the prolonged sound mark, wave dash and ellipsis turn to the vertical direction, and small kana shift toward the upper right. Japanese line-breaking rules keep punctuation, closing brackets, small kana and the prolonged sound mark from starting a column and opening brackets from ending one, by moving the preceding character to the next column. Half-width Latin letters and digits remain upright in individual cells. Horizontal groups within vertical text and ruby are not supported. PDF output preserves the appearance as an image annotation, without character-level editing in other PDF applications.
 
 Choose Text and click on the page, then type. Enter adds a line. Ctrl+Enter or clicking outside the box confirms editing. Esc also confirms and ends editing; use Undo to reverse a change. Finish IME composition before commands. Click an existing box with Text to reedit it. Near its top and bottom edges, an excluded strip prevents reediting; an insertion caret indicates an eligible position. The top strip is 10% of box height, capped at 31% of a line in its font. The bottom uses the same limit, with the editable area extended downward by up to one screen pixel within the box.
 
+While editing in the PDF pane, press a `Ctrl+digit` assigned to an annotation tool to commit the text box and select that tool. Selecting Text again also ends editing.
+
 Alt+click starts a new text box, including over an existing box. While editing, it confirms the current text before starting the new box. Choose font, size, text color, background and wrapping. Ctrl+drag changes position. A/B are saved creation-size presets: clicking either applies it, including clicking an active preset again. Selecting a box or applying a theme alone does not resize it.
 
+In horizontal text, Japanese commas (`、`) and full stops (`。`) at an automatic wrap stay at the end of the current line. If they extend past the right padding, the line is compressed horizontally to fit. Enter inserts a break at the position you choose.
+
 While editing or selecting a text box, use `Ctrl++` / `Ctrl+-` to step through font sizes: 1pt steps from 4 to 24pt, 2pt from 24 to 32pt, 4pt from 32 to 48pt, 8pt from 48 to 96pt, then 16pt up to 192pt, with 200pt as the largest preset. A size between presets moves to the next preset in the requested direction. Use Properties to enter an individual size, including decimals, from 4 to 200pt.
+
+In the PDF pane or annotation list, use `Ctrl+Alt++` / `Ctrl+Alt+-` to zoom the PDF while editing a text box. With the text box editor closed, these keys increase or decrease the font size of the selected text box. The numpad `+` and `-` keys work too.
 
 The toolbar temporarily displays the actual font family and size of the box being edited or selected. **Current** identifies this temporary size; it leaves the saved A/B sizes and A4-relative setting unchanged. Changes made with `Ctrl++` / `Ctrl+-` update the size display too. Selecting a box does not apply settings or overwrite the A/B creation sizes. Explicitly choosing a font family or size applies only that attribute to the box. Choosing a color preserves the editing caret and selection.
 
@@ -211,7 +225,7 @@ The toolbar temporarily displays the actual font family and size of the box bein
 | Free marker | Hold and draw a broad freehand band; release to finish. Useful over scans and diagrams. |
 | Line, arrow or wave marker | Drag between two points for geometric emphasis; segmentation follows the line tools below. |
 
-Text markers follow columns in vertical PDF text and rows in horizontal PDF text. A vertical underline-style marker appears on the right of the column. Direction is inferred from character positions and spacing; different directions and substantially different sizes, such as ruby text, remain separate. Characters with insufficient direction evidence retain individual bounds. Use a free marker for lettering stored only in an image.
+Text markers follow columns in vertical PDF text and rows in horizontal PDF text. A vertical underline-style marker appears on the right of the column. Direction is inferred from character positions and spacing; different directions and substantially different sizes, such as ruby text, remain separate. Within one marker, ranges right beside each other on the same row (or column, for vertical text) form one band, including characters with insufficient direction evidence, separate text runs, superscripts, subscripts and small marks such as punctuation. Ruby placed over the text stays separate. To keep ranges apart, draw a marker for each range. This applies to both text and rectangle selection. Use a free marker for lettering stored only in an image.
 
 In the main application, **Text color** displays the original glyph shapes in the selected color. When text data is present in the PDF page, this also helps read text matching its background or covered by a shape. It does not restore lettering stored only in an image or text that has been deleted.
 
@@ -297,7 +311,13 @@ Use normal Markdown for headings, emphasis, lists, quotes and tables. Auxiliary 
 
 Write `$x^2$` for an inline equation or `$$...$$` for a block equation. While editing, its source is visible. Rendering is experimental; check the output you plan to share. For an equation placed over PDF rather than in a note, use MathBox input.
 
-Choose **Link** (PDF link) in the input palette to start, click a position in the note, then click its matching position on the PDF. Two points complete the operation. Choosing Link again ends the pending mode and removes incomplete PDF markers. A note anchor such as `<l=topic-a>explanation</>` identifies the link. Open a link marker from the annotation list to return to the note. Use Markdown-family notes; `.txt` and `.csv` do not interpret these links. Keep referenced notes and the PDF/CLROP pair together when moving work. The writing guide explains IDs and cases without a selected PDF. Exported PDF markers preserve appearance and identification text, not an active jump to a note.
+Choose **Link** (PDF link) in the input palette to start, click a position in the note, then click its matching position on the PDF. Two points complete the operation. Choosing Link again ends the pending mode and removes incomplete PDF markers. A note anchor such as `<l=topic-a>explanation</>` identifies the link. Open a link marker from the annotation list to return to the note. Use `.clro`, `.md`, or `.markdown` notes for these links. Keep referenced notes and the PDF/CLROP pair together when moving work. The [writing guide](Note_Writing_Guide.md) shows how to use the same ID in two notes. Exported PDF markers preserve appearance and identification text, not an active jump to a note.
+
+#### Link lookup order
+
+- **Double-click a note link or click it while holding `Ctrl+Alt`** to look for the same ID in the current PDF, other PDFs in the list, the current note, then other notes in the list. The source tag is skipped. Within the source note, the first match after the source takes priority, with the first match before the source as a fallback.
+- **Double-click a PDF link marker** to search the note specified by the marker first. With an empty note path, the search starts in the current note. If the first note has no match, the app searches other notes in the list. If it cannot jump to a note, it looks for another marker in the same PDF, then in other PDFs in the list.
+- **Open linked note** in the annotation list uses the same order for note targets.
 
 
 ## Search and working memo
@@ -358,13 +378,19 @@ Below the list, **Export all queued** creates a separate file for each reservati
 
 Hover over the destination folder field to see its complete path in a tooltip. Hover over the output file name field to see the complete path including the folder and file name. Select a field and use Ctrl+A, Ctrl+C to copy its contents. TXT markup removal defaults to OFF, including Quick Note; previously saved settings remain in effect.
 
+### ZIP export
+
+Choose **Export > ZIP Export** and select the current lecture, the current session, or the open files. Lecture and session exports preserve the folder structure. For the **Direct files** session, the export includes files directly inside the lecture folder and its `pdf` and `note` folders. **Open Files** includes the displayed PDF or image and the open note.
+
+Choose **Merge into PDF** to add each matching `.clrop` file's annotations to the PDF copy in the ZIP. Choose **Keep .clrop Files** to put the PDFs and their `.clrop` files in the ZIP as separate entries. The app saves edits before creating the ZIP and preserves the original PDFs. If saving or merging annotations fails, the ZIP export stops.
+
 ### Merge queued PDFs
 
 Open each source PDF in turn, choose its output options, and add it to the queue. In **Queue actions**, use **Move up** and **Move down** to change the order. **Merge queued PDFs** is available when the queue contains at least two PDF outputs and every reservation is a PDF output. Choose one destination. The app combines the reservations from top to bottom and preserves each one's page order, crop, scale, and annotation options. Annotations and page rotations reflect the state when you added that PDF to the queue.
 
 The results dialog lists the merged file, and the completed reservations leave the queue. Cancellations and failures retain the queue. If a source PDF moves or changes, check the source and add a fresh reservation when needed.
 
-After output, **Show in Explorer** in the results dialog reveals the selected output. PDF and Markdown files open in the read-only viewer, and other formats open with their default app.
+After output, **Show in Explorer** in the results dialog reveals the selected output. PDF and Markdown also offer **Open in Read-Only Viewer**. Turn on **Settings > Allow Browser Handoff** to show **Open with Default App**, which uses the Windows file association.
 
 **Browse** opens the app's file picker, where you can navigate to a destination folder and enter a file name together. Selecting a listed file copies its name into the input. Choosing a destination does not export or overwrite anything. Quick PDF, Quick Note and other output-path prompts use the same picker. **Windows Dialog** switches to the Windows save dialog and retains the folder and entered name. When **Use Windows file/folder picker** is enabled on **Environment > Window and shared controls**, output destination selection opens the Windows save dialog directly. Canceling leaves the destination unchanged. The folder hierarchy display remains a separate browsing and operation feature.
 
@@ -462,7 +488,15 @@ Under **Note > Text and display**, choose a font and size and inspect the previe
 
 **Annotations > Tools and display** sets creation defaults for text, markers, lines, shapes, pen, eraser and magnifier. Lines, arrows and waves may share color and width. Tool visibility choices are On, Off (disabled) or Off (hidden); individual direct-key bindings remain independent, while read-only and save-time restrictions still apply. Pen correction offers four mutually exclusive modes: Off, Smooth (hand tremor reduction), Pause and Auto (line or shape conversion). Converted shape style offers line/geometric/automatic choices; corrected shape fill offers Off, Use geometric setting and Always fill. Style and fill apply to conversions in Pause or Auto, while Smooth keeps a freehand path. Inspect corrected strokes and Undo unwanted results. Edit an existing item through the annotation list instead of changing creation defaults.
 
-**Environment > Colors and palettes** manages reusable annotation colors. Selecting a color for one tool is distinct from editing palette contents. Select a screen theme in Window and shared controls; create a custom theme by duplicating the current one, then edit and save it separately. Palette/theme saves are not reversed by canceling the main settings dialog.
+Open **Environment > Colors and palettes** to manage the eight annotation colors. Choosing a color in the annotation toolbar changes the active tool’s color.
+
+- In **Eight Palette Colors**, choose a numbered slot. An outline and a dot mark the slot you're editing. The square shows the current color at the upper left and the adjusted color at the lower right. Choose hue on the strip. In the area below, move right for more saturation and up for more brightness. You can also enter RGB (0–255) or a six-digit HEX value, or use **Pick Screen Color**. Choose **Apply Color Changes** to save all adjusted slots. If you close settings with adjustments pending, the editor asks whether to discard them.
+- In **Palette Presets**, choose a set to preview its eight colors. **Load Eight Colors** brings them into the editor. Choose **Apply Color Changes** to set them as the active palette. **Save as Set** stores all eight draft colors in one of six personal sets. To restore the default colors, load the initial set and apply it.
+- **Saved Colors** holds up to 128 colors. **Add Adjusted Color** saves the lower-right color to the stock. To copy a saved color into the editor, select it and choose **Copy to Slot** or double-click it.
+
+Saving or deleting presets and individual colors takes effect immediately and persists after you close settings. When you open the picker from note or theme settings, **Use Color** returns the single color you're editing. Palette edits made in that picker apply only to the current color selection.
+
+Select a screen theme in **Window and shared controls**. To create a custom theme, duplicate the current one, edit it, and save it separately. Palette and theme saves persist after you close the settings dialog.
 
 ### List order, opening behavior and new names
 
@@ -498,7 +532,7 @@ Changes saved or applied in the settings dialog are persistent settings. Items w
 
 ### Annotation tool bindings
 
-Open **Settings → Annotation → Controls and shortcuts → Open shortcut overview and bindings** to review and edit bindings in one panel. Common fixed keys appear beside the editable list. Direct tool bindings are independent of annotation bar visibility, disabled state, and order, including hidden buttons. Image, read-only preview, and save-time editing restrictions remain in effect. Text entry takes priority.
+Open **Settings → Annotation → Controls and shortcuts → Open shortcut overview and bindings** to review and edit bindings in one panel. Common fixed keys appear beside the editable list. Direct tool bindings are independent of annotation bar visibility, disabled state, and order, including hidden buttons. Images support tools that do not require a PDF text layer. Editing is restricted in read-only previews and during saves.
 
 New defaults use `Ctrl+1–9` and `Ctrl+0` for Select, Pan, Magnifier, Text, Marker, Free marker, Pen, Linear shapes, Rotatable shapes, and Eraser. Numpad `1–9` and `0` follow the same order. `Ctrl+8` recalls the last-used straight line, arrow, or wavy line. `Ctrl+9` recalls the last-used rotatable shape, such as a rectangle or ellipse. The initial selections are a straight line and a rectangle. `Ctrl+Alt+1–8` select the Select, Pan, Magnifier, Text, Marker, Pen, Shape, and Eraser categories, `Ctrl+Alt+9` and `Ctrl+Alt+0` select Marker and Pen, and `Ctrl+Alt+U`, `C`, `A`, and `W` select Underline, Text color, Arrow, and Wave. Existing custom settings are retained. Use **Add unassigned Ctrl+0–9**, review the list, and save to add only unused combinations.
 
@@ -508,7 +542,7 @@ Choose a main key and the Ctrl, Shift, and Alt checkboxes, then choose a tool. T
 
 Update the list or select another row to retain the draft, then save. Cancel and failed saves preserve the saved bindings. Saving an empty list disables individual bindings. Earlier category, Ctrl+Alt+digit, and numpad bindings remain editable.
 
-Ctrl+Alt+arrows cycle tool categories and subtypes; Ctrl+Up/Down cycles palette colors. Fixed cycling keys are not replaced by the individual shortcut editor. Text fields and IME composition take priority over annotation commands.
+Ctrl+Alt+arrows cycle tool categories and subtypes. Ctrl+Up/Down cycles palette colors. Fixed cycling keys are not replaced by the individual shortcut editor. IME composition takes priority over annotation shortcuts. In a PDF text box, an assigned `Ctrl+digit` confirms the text and selects the tool.
 
 ### Common action shortcuts
 
@@ -573,7 +607,7 @@ Theme files that could not be inspected remain listed as failures, and the theme
 
 The header shows the last check time in local time, and the list shows changes since the preceding check of the same workspace: **Present → missing**, **Missing → present**, **Newly observed**, **Type changed**, or **No change**. The first check, the first check after a workspace switch, and checks after restarting show **No previous check**. If either inspection could not determine presence, the comparison is **Cannot compare**, rather than a claim of disappearance. Previously observed themes remain listed when missing and are checked again on later refreshes. Details shows the current and previous check times and states. Results and comparisons are held only for the current application run and are not saved to a file. If the overall inspection fails, the previous results and check time are retained.
 
-**Details** in both Asset presence check and the operation and write checks shows status, paths, then additional information. Hover over an abbreviated path to see its full value, or use **Copy paths** to copy the complete paths.
+**Details** in both Asset presence check and the operation and write checks shows status, paths, then additional information. Hover over an abbreviated path to see its full value, or use **Copy path** to copy a complete path. When a dialog shows more than one path, choose which one to copy after pressing the button. Copied paths can be pasted directly into File Explorer's address bar.
 
 Operation and write checks report unreadable records separately from unsaved results, with the cause in Details. A failed record read is not treated as no record. Unsaved results remain on screen; **Retry saving results** retries saving without running the check again.
 

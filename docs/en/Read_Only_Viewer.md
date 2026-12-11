@@ -53,7 +53,7 @@ Both display at most the first 64 KiB of a loaded range, with a notice when more
 
 ## Check the PDF and annotation pairing
 
-An open PDF is protected against external editing, deletion, renaming and replacement. Close its views before editing it in another application. A same-name `.clrop` is checked against file size, page count and original page dimensions; recorded SHA-256 is also checked. Mismatched annotations are hidden and a notice appears in the PDF panel. Use the main application to review the pairing or update its identity. A changed `.clrop` is checked again. The viewer never rewrites the original or its pairing information.
+An open PDF is protected against external editing, deletion, renaming and replacement. Close its views before editing it in another application. A matching `document.pdf.clrop` or `document.clrop` is checked against file size, page count and original page dimensions; recorded SHA-256 is also checked. Mismatched annotations are hidden and a notice appears in the PDF panel. Use the main application to review the pairing or update its identity. A changed `.clrop` is checked again. The viewer never rewrites the original or its pairing information.
 
 The main application's `Tools → Find PDF / CLROP candidates` can open a dedicated candidate preview. This read-only, unconfirmed overlay can include mismatched annotations for inspection. It is separate from normal pairing acceptance and saves no viewer settings or pairing information. See [finding PDF candidates](CLROP_Annotation_Format.md#find-pdf-candidates) for the two search modes.
 
@@ -61,7 +61,7 @@ The main application's `Tools → Find PDF / CLROP candidates` can open a dedica
 
 In Select mode, drag directly across PDF text and press `Ctrl+C` to copy the selected characters. There is no preliminary rectangle. Press `Esc` once to clear the selection. Image-only PDFs have no selectable text; OCR is not provided.
 
-In Select or Pan mode, hover over an embedded PDF link to show its URL. Click the same link three times quickly to copy the entire target URL rather than its displayed label. Links attached to text or images are supported. Hovering and clicking never open a browser or contact the target.
+In Select or Pan mode, hover over an embedded PDF link to show its URL. Click the same link three times quickly to copy the full URL. Links attached to text or images are supported. When **Settings > Allow Browser Handoff** is on in the main app in the same folder, right-click an HTTP or HTTPS link and choose **Open in Browser**.
 
 PDF copy restrictions apply to both text and URLs. Selection is temporary and never writes to the PDF or annotations. To copy annotation text, click the annotation and press `Ctrl+C`.
 
@@ -83,6 +83,8 @@ You can also open image files such as PNG, JPEG, BMP, GIF, TIFF, and ICO. WebP, 
 - Drag, use the wheel, or press the arrow keys to move around. Double-click switches between actual size and fit.
 - Images are rotated according to their camera orientation (EXIF). Transparent areas are shown on white. For multi-page images, only the first page is shown.
 - The status area shows the original pixel size. Very large images are displayed from a reduced copy to protect memory.
+
+If a PNG, JPG, or JPEG has a matching annotation file beside it (for example, `photo.png.clrop`), use **View → Show/Hide Annotations** (`Ctrl+Shift+A`) to toggle the overlay. The image opens with the overlay hidden. The viewer verifies the annotations against the displayed image and keeps the image visible if the annotations cannot be loaded.
 
 Images are read once and closed; the original file is never modified.
 
