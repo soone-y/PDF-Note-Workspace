@@ -37,7 +37,8 @@ def validate_record_fields(record):
     stamp(release["published_at"], True)
     if release["tag"] is not None and not re.fullmatch(r"v[0-9]+(?:\.[0-9A-Za-z_-]+)+", release["tag"]):
         raise ValueError("invalid public tag")
-    if release["public_url"] is not None and not re.fullmatch(r"https://github\.com/soone-y/OPEN_PDF-Note-Workspace/releases/tag/v[0-9A-Za-z._-]+", release["public_url"]):
+    # Recorded release URLs are included in the identity of historical records.
+    if release["public_url"] is not None and not re.fullmatch(r"https://github\.com/soone-y/(?:OPEN_)?PDF-Note-Workspace/releases/tag/v[0-9A-Za-z._-]+", release["public_url"]):
         raise ValueError("unreviewed public release URL")
     measurement = record["measurement"]
     development = "observed_on" in measurement

@@ -4299,7 +4299,7 @@ class PublicSiteValidationTests(unittest.TestCase):
                 '<a href="introduction/index.html">Document index</a>'
                 '<a href="README.html">Project overview</a>'
                 '<a href="https://pdf-note-workspace.soone-y.com/">Product site</a>'
-                '<a href="https://github.com/soone-y/OPEN_PDF-Note-Workspace">GitHub repository</a>'
+                '<a href="https://github.com/soone-y/PDF-Note-Workspace">GitHub repository</a>'
                 '</html>'
             ),
             "README.md": "# README",
@@ -4460,10 +4460,10 @@ class IntroductionSiteValidationTests(unittest.TestCase):
     def write_minimal_site(root: Path) -> None:
         for relative, content in {
             "index.html": (
-                '<a href="https://soone-y.github.io/OPEN_PDF-Note-Workspace/introduction/index.html">AI</a>'
-                '<a href="https://github.com/soone-y/OPEN_PDF-Note-Workspace/releases">Release</a>'
-                '<a href="https://github.com/soone-y/OPEN_PDF-Note-Workspace">Repository</a>'
-                '<a href="https://soone-y.github.io/OPEN_PDF-Note-Workspace/">Docs</a>'
+                '<a href="https://soone-y.github.io/PDF-Note-Workspace/introduction/index.html">AI</a>'
+                '<a href="https://github.com/soone-y/PDF-Note-Workspace/releases">Release</a>'
+                '<a href="https://github.com/soone-y/PDF-Note-Workspace">Repository</a>'
+                '<a href="https://soone-y.github.io/PDF-Note-Workspace/">Docs</a>'
                 '<img src="assets/app_overview.png">'
             ),
             "robots.txt": (

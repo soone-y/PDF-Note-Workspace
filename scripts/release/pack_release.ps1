@@ -318,7 +318,7 @@ function Copy-ReleaseTopDocuments([string]$ReleaseRoot, [string]$RepositoryRoot,
         $content = $content.Replace("](docs/en/", "](docs/")
         $content = $content.Replace("](THIRD_PARTY_NOTICES.md)", "](docs/legal/THIRD_PARTY_NOTICES.md)")
         # Statistics belong to the public portal, outside the distribution ZIP.
-        $content = $content.Replace("](STATISTICS.md)", "](https://soone-y.github.io/OPEN_PDF-Note-Workspace/STATISTICS.html)")
+        $content = $content.Replace("](STATISTICS.md)", "](https://soone-y.github.io/PDF-Note-Workspace/STATISTICS.html)")
         [System.IO.File]::WriteAllText($destination, $content, $utf8)
     }
 }

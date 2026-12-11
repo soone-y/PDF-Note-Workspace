@@ -633,7 +633,7 @@ function Invoke-SafetyScans {
         'https?://www\.w3\.org/',
         'https?://schemas\.openxmlformats\.org/',
         'https?://purl\.org/',
-        '\\scripts\\release\\pack_release\.ps1:\d+:.*https://soone-y\.github\.io/OPEN_PDF-Note-Workspace/STATISTICS\.html',
+        '\\scripts\\release\\pack_release\.ps1:\d+:.*https://soone-y\.github\.io/PDF-Note-Workspace/STATISTICS\.html',
         '\\third_party\\zlib\\include\\zlib\.h:\d+:.*https://datatracker\.ietf\.org/doc/html/rfc1950\b',
         # MicroTeX upstream documentation comments only (/** */ or //). Code-line URLs
         # still fail, and the other safety scans keep covering MicroTeX sources.

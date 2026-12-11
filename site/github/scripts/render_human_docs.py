@@ -17,7 +17,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote
 
-PUBLIC_BASE_URL = "https://soone-y.github.io/OPEN_PDF-Note-Workspace/"
+PUBLIC_BASE_URL = "https://soone-y.github.io/PDF-Note-Workspace/"
 # Task guides and code-only reference material need a purpose summary rather
 # than a build marker, a language-switch sentence, or a single isolated step.
 DOCUMENT_DESCRIPTIONS = {
@@ -1233,8 +1233,8 @@ def navigation_html(*, root_rel: str, rel_path: Path) -> str:
         )
         outside_entries = (
             ("Product site", "Read an overview and find downloads", "https://pdf-note-workspace.soone-y.com/"),
-            ("Get the release", "Open GitHub Releases", "https://github.com/soone-y/OPEN_PDF-Note-Workspace/releases", None),
-            ("GitHub repository", "Browse source, issues, and public history", "https://github.com/soone-y/OPEN_PDF-Note-Workspace", None),
+            ("Get the release", "Open GitHub Releases", "https://github.com/soone-y/PDF-Note-Workspace/releases", None),
+            ("GitHub repository", "Browse source, issues, and public history", "https://github.com/soone-y/PDF-Note-Workspace", None),
         )
         menu_label = "Documentation menu"
         menu_aria_label = "Open documentation menu"
@@ -1248,8 +1248,8 @@ def navigation_html(*, root_rel: str, rel_path: Path) -> str:
         )
         outside_entries = (
             ("紹介サイト", "ソフトの概要と配布先を見る", "https://pdf-note-workspace.soone-y.com/"),
-            ("配布物を入手する", "GitHub Releases を開く", "https://github.com/soone-y/OPEN_PDF-Note-Workspace/releases", None),
-            ("GitHub リポジトリ", "ソース、Issue、公開履歴を見る", "https://github.com/soone-y/OPEN_PDF-Note-Workspace", None),
+            ("配布物を入手する", "GitHub Releases を開く", "https://github.com/soone-y/PDF-Note-Workspace/releases", None),
+            ("GitHub リポジトリ", "ソース、Issue、公開履歴を見る", "https://github.com/soone-y/PDF-Note-Workspace", None),
         )
         menu_label = "文書メニュー"
         menu_aria_label = "文書メニューを開く"

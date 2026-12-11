@@ -14,7 +14,7 @@ class FeatureDisclosureTests(unittest.TestCase):
         actions = html.split('<div class="actions">', 1)[1].split('</div>', 1)[0]
         links = re.findall(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', actions)
         self.assertEqual([href for href, _ in links], [
-            '#start', '#fit', 'https://soone-y.github.io/OPEN_PDF-Note-Workspace/',
+            '#start', '#fit', 'https://soone-y.github.io/PDF-Note-Workspace/',
         ])
         self.assertEqual(links[-1][1], '詳細文書を読む')
 

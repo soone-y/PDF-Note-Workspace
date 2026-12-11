@@ -68,6 +68,6 @@ SHA-256は記録があり、バイト数が合う候補などに絞って計算�
 
 ## 形式を調べる技術者向け
 
-JSONの構造、数値と改行、省略値、互換性、マーカー表示方式、弧・境界線・図形回転と座標の説明は、公開の[データ構造](https://soone-y.github.io/OPEN_PDF-Note-Workspace/introduction/core/data_schemas.html#1-注釈保存ファイル-clrop---classroom-pdf-annotation)へ集約しています。通常の操作には項目名や版番号の理解は必要ありません。
+JSONの構造、数値と改行、省略値、互換性、マーカー表示方式、弧・境界線・図形回転と座標の説明は、公開の[データ構造](https://soone-y.github.io/PDF-Note-Workspace/introduction/core/data_schemas.html#1-注釈保存ファイル-clrop---classroom-pdf-annotation)へ集約しています。通常の操作には項目名や版番号の理解は必要ありません。
 
 ノートとの比較は[ファイル形式](File_Formats.md)、文章の記法は[CLROノート形式](CLRO_Note_Format.md)を参照してください。

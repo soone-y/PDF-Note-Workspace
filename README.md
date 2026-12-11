@@ -1,6 +1,6 @@
 # PDF Note Workspace
 
-[紹介サイト / Overview](https://pdf-note-workspace.soone-y.com/) · [詳細文書・使い方 / Documentation](https://soone-y.github.io/OPEN_PDF-Note-Workspace/) · [ダウンロード / Releases](https://github.com/soone-y/OPEN_PDF-Note-Workspace/releases)
+[紹介サイト / Overview](https://pdf-note-workspace.soone-y.com/) · [詳細文書・使い方 / Documentation](https://soone-y.github.io/PDF-Note-Workspace/) · [ダウンロード / Releases](https://github.com/soone-y/PDF-Note-Workspace/releases)
 
 PDFの表示・注釈の追加と、テキストファイルの編集ができるWindows用のオープンソースソフトです。PDFを表示したまま、同じ画面で授業のメモなどを入力できます。
 
@@ -10,7 +10,7 @@ An open-source Windows application for displaying PDFs, adding annotations, and 
 
 The application calls these text files "notes." They use extensions such as `.clro`, `.md`, and `.txt`, and contain the text you type.
 
-[日本語の文書](https://soone-y.github.io/OPEN_PDF-Note-Workspace/docs/ja/README.html)（[GitHubで読む](https://github.com/soone-y/OPEN_PDF-Note-Workspace/blob/main/docs/ja/README.md)） · [English documentation](https://soone-y.github.io/OPEN_PDF-Note-Workspace/docs/en/README.html) ([Read on GitHub](https://github.com/soone-y/OPEN_PDF-Note-Workspace/blob/main/docs/en/README.md))
+[日本語の文書](https://soone-y.github.io/PDF-Note-Workspace/docs/ja/README.html)（[GitHubで読む](https://github.com/soone-y/PDF-Note-Workspace/blob/main/docs/ja/README.md)） · [English documentation](https://soone-y.github.io/PDF-Note-Workspace/docs/en/README.html) ([Read on GitHub](https://github.com/soone-y/PDF-Note-Workspace/blob/main/docs/en/README.md))
 
 ![PDFを表示する欄、注釈ツール、テキストを編集する欄がある画面。 / PDF Note Workspace with a PDF pane, annotation tools, and a text editor.](docs/images/app_overview.png)
 
@@ -70,7 +70,7 @@ Use the distributed ZIP by extracting it. Application settings stay in the extra
 
 Packages are for **Windows x64 (64-bit)**. No macOS or 32-bit Windows packages are provided.
 
-[GitHub Releases](https://github.com/soone-y/OPEN_PDF-Note-Workspace/releases) の **Assets** から、利用する言語と版に合うZIPを一つ取得してください。`Source code (zip)` / `Source code (tar.gz)` はアプリの配布物ではありません。
+[GitHub Releases](https://github.com/soone-y/PDF-Note-Workspace/releases) の **Assets** から、利用する言語と版に合うZIPを一つ取得してください。`Source code (zip)` / `Source code (tar.gz)` はアプリの配布物ではありません。
 
 Choose one ZIP matching your language and edition from the release **Assets**. The automatically generated `Source code (zip)` / `Source code (tar.gz)` archives are not application packages.
 
@@ -91,9 +91,9 @@ Choose Lite if you already have PDFs or want a smaller package. It includes PDF 
 
 ### 更新とアンインストール / Updates and uninstalling
 
-アプリは、新しい版の確認、ダウンロード、インストールを自動では行いません。更新する場合は、利用者自身で [GitHub Releases](https://github.com/soone-y/OPEN_PDF-Note-Workspace/releases) から新しい ZIP を入手します。展開したフォルダーにファイルを置いて使うだけの構成なので、更新はファイルの入れ替えで済みます。新しい版を別のフォルダーへ展開する方法と、EXE だけを置き換える方法があります。アンインストールは、保存されていない作業がないことと、ワークスペースが配布フォルダーの外にあることを確認してから、配布フォルダーを削除します。手順と削除後に残るものは、[日本語の導入・更新・アンインストール](docs/ja/Getting_Started.md#6-更新する)にあります。
+アプリは、新しい版の確認、ダウンロード、インストールを自動では行いません。更新する場合は、利用者自身で [GitHub Releases](https://github.com/soone-y/PDF-Note-Workspace/releases) から新しい ZIP を入手します。展開したフォルダーにファイルを置いて使うだけの構成なので、更新はファイルの入れ替えで済みます。新しい版を別のフォルダーへ展開する方法と、EXE だけを置き換える方法があります。アンインストールは、保存されていない作業がないことと、ワークスペースが配布フォルダーの外にあることを確認してから、配布フォルダーを削除します。手順と削除後に残るものは、[日本語の導入・更新・アンインストール](docs/ja/Getting_Started.md#6-更新する)にあります。
 
-The application does not automatically check for, download, or install updates. To update, download a new ZIP yourself from [GitHub Releases](https://github.com/soone-y/OPEN_PDF-Note-Workspace/releases). The application simply runs from the files in its extracted folder, so updating only means replacing files: extract the new version into a separate folder, or replace just the EXEs. To uninstall, confirm that no unsaved work remains and that your workspace is outside the distribution folder, then delete the distribution folder. The [English Setup, Updates, and Uninstall guide](docs/en/Getting_Started.md#6-update-the-application) gives the steps and lists what remains afterwards.
+The application does not automatically check for, download, or install updates. To update, download a new ZIP yourself from [GitHub Releases](https://github.com/soone-y/PDF-Note-Workspace/releases). The application simply runs from the files in its extracted folder, so updating only means replacing files: extract the new version into a separate folder, or replace just the EXEs. To uninstall, confirm that no unsaved work remains and that your workspace is outside the distribution folder, then delete the distribution folder. The [English Setup, Updates, and Uninstall guide](docs/en/Getting_Started.md#6-update-the-application) gives the steps and lists what remains afterwards.
 
 ## 使い始める / Get started
 
@@ -120,9 +120,9 @@ Both editions include `readonly_viewer.exe`, which opens PDFs and text files in 
 - 日本語: [docs/ja/README.md](docs/ja/README.md) — セットアップ、基本操作、保存と復元、ファイル形式、ノート記法、閲覧専用ソフト、トラブル対処、ビルド方法。
 - English: [docs/en/README.md](docs/en/README.md) — Setup, everyday use, saving and recovery, file formats, note syntax, the read-only viewer, troubleshooting, and building from source.
 
-不具合の報告や対応状況は [Issues](https://github.com/soone-y/OPEN_PDF-Note-Workspace/issues) を参照してください。
+不具合の報告や対応状況は [Issues](https://github.com/soone-y/PDF-Note-Workspace/issues) を参照してください。
 
-Use [Issues](https://github.com/soone-y/OPEN_PDF-Note-Workspace/issues) for bug reports and their status.
+Use [Issues](https://github.com/soone-y/PDF-Note-Workspace/issues) for bug reports and their status.
 
 ## ライセンス / License
 

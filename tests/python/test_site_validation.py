@@ -247,15 +247,15 @@ class SiteValidationRegressionTests(unittest.TestCase):
         links = re.findall(r'\[([^\]]+)\]\(([^)]+)\)', readme.split('\n\n', 2)[1])
         self.assertEqual(links, [
             ('紹介サイト / Overview', 'https://pdf-note-workspace.soone-y.com/'),
-            ('詳細文書・使い方 / Documentation', 'https://soone-y.github.io/OPEN_PDF-Note-Workspace/'),
-            ('ダウンロード / Releases', 'https://github.com/soone-y/OPEN_PDF-Note-Workspace/releases'),
+            ('詳細文書・使い方 / Documentation', 'https://soone-y.github.io/PDF-Note-Workspace/'),
+            ('ダウンロード / Releases', 'https://github.com/soone-y/PDF-Note-Workspace/releases'),
         ])
         source = self.portal / "README.md"
         source.write_text(readme, encoding="utf-8")
         rendered = renderer.convert_md_file_to_html(source, self.portal).read_text(encoding="utf-8")
         for locale, label in (('ja', '日本語の文書'), ('en', 'English documentation')):
-            pages = f'https://soone-y.github.io/OPEN_PDF-Note-Workspace/docs/{locale}/README.html'
-            github = f'https://github.com/soone-y/OPEN_PDF-Note-Workspace/blob/main/docs/{locale}/README.md'
+            pages = f'https://soone-y.github.io/PDF-Note-Workspace/docs/{locale}/README.html'
+            github = f'https://github.com/soone-y/PDF-Note-Workspace/blob/main/docs/{locale}/README.md'
             self.assertIn(f'[{label}]({pages})', readme)
             self.assertIn(github, readme)
             self.assertIn(f'](docs/{locale}/README.md)', readme, 'keep the existing local/package entry')
@@ -296,7 +296,7 @@ class SiteValidationRegressionTests(unittest.TestCase):
         self.metadata_portal_fixture()
         path = self.portal / "index.html"
         original = path.read_text(encoding="utf-8")
-        canonical = '<link rel="canonical" href="https://soone-y.github.io/OPEN_PDF-Note-Workspace/">'
+        canonical = '<link rel="canonical" href="https://soone-y.github.io/PDF-Note-Workspace/">'
         description = re.search(r'  <meta name="description"[^>]*>', original).group(0)
         for old, new, expected in (
             (canonical, "", "canonical"),
@@ -306,7 +306,7 @@ class SiteValidationRegressionTests(unittest.TestCase):
             ('property="og:title"', 'property="og:wrong"', "og:title"),
             ('property="og:description"', 'property="og:wrong"', "og:description"),
             ('hreflang="en"', 'hreflang="ja"', "hreflang"),
-            ('href="https://soone-y.github.io/OPEN_PDF-Note-Workspace/en/"', 'href="https://example.org/en/"', "hreflang target"),
+            ('href="https://soone-y.github.io/PDF-Note-Workspace/en/"', 'href="https://example.org/en/"', "hreflang target"),
         ):
             with self.subTest(expected=expected, new=new):
                 path.write_text(original.replace(old, new), encoding="utf-8")
@@ -436,8 +436,8 @@ class SiteValidationRegressionTests(unittest.TestCase):
     def test_commented_sitemap_and_non_link_destinations_are_rejected(self) -> None:
         self.replace("robots.txt", "Sitemap:", "# Sitemap:")
         self.introduction_errors("must declare the canonical sitemap")
-        self.replace("index.html", 'href="https://soone-y.github.io/OPEN_PDF-Note-Workspace/"',
-                     'data-destination="https://soone-y.github.io/OPEN_PDF-Note-Workspace/"')
+        self.replace("index.html", 'href="https://soone-y.github.io/PDF-Note-Workspace/"',
+                     'data-destination="https://soone-y.github.io/PDF-Note-Workspace/"')
         self.introduction_errors("required public destination")
 
     def test_specific_googlebot_denial_is_rejected(self) -> None:

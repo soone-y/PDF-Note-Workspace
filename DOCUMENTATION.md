@@ -1,8 +1,8 @@
 # 文書一覧と用途 / Documentation Guide
 
-この目録では、各文書で分かることと原本の場所を、用途別に案内します。文書名が分かっていてすぐに開きたいときは、[文書ポータルのジャンプ一覧](https://soone-y.github.io/OPEN_PDF-Note-Workspace/#all-documents)も使えます。
+この目録では、各文書で分かることと原本の場所を、用途別に案内します。文書名が分かっていてすぐに開きたいときは、[文書ポータルのジャンプ一覧](https://soone-y.github.io/PDF-Note-Workspace/#all-documents)も使えます。
 
-This catalogue explains what each document covers and where its source is located, grouped by purpose. If you already know the document you want, use the [portal jump index](https://soone-y.github.io/OPEN_PDF-Note-Workspace/#all-documents).
+This catalogue explains what each document covers and where its source is located, grouped by purpose. If you already know the document you want, use the [portal jump index](https://soone-y.github.io/PDF-Note-Workspace/#all-documents).
 
 日本語・英語の各版を掲載しています。文書名からブラウザ版を開けます。パスは、リポジトリで原本を探すための補助情報です。
 

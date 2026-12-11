@@ -448,7 +448,7 @@ class StatisticsPackagingContractTests(unittest.TestCase):
     def test_distribution_statistics_link_uses_the_public_portal(self):
         package = (REPO_ROOT / "scripts/release/pack_release.ps1").read_text(encoding="utf-8-sig")
         copy_top = package.split("function Copy-ReleaseTopDocuments(", 1)[1].split("function Write-ReleaseSetupJson(", 1)[0]
-        portal = "https://soone-y.github.io/OPEN_PDF-Note-Workspace/STATISTICS.html"
+        portal = "https://soone-y.github.io/PDF-Note-Workspace/STATISTICS.html"
         self.assertIn(f'$content = $content.Replace("](STATISTICS.md)", "]({portal})")', copy_top)
         allowlist = json.loads((REPO_ROOT / "site/github/documentation_portal_allowlist.json").read_text(encoding="utf-8"))
         self.assertIn({"source": "STATISTICS.md", "destination": "STATISTICS.md"}, allowlist["documentation_portal"]["files"])

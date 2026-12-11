@@ -29,11 +29,11 @@ DOCUMENTATION_PORTAL_REQUIRED_FILES = (
 )
 PORTAL_ENTRY_LINKS = ("introduction/index.html",)
 HIGH_CONTRAST_STORAGE_KEY = "pdf-note-workspace-high-contrast"
-PUBLIC_BASE_URL = "https://soone-y.github.io/OPEN_PDF-Note-Workspace/"
+PUBLIC_BASE_URL = "https://soone-y.github.io/PDF-Note-Workspace/"
 MAX_VISIBLE_PORTAL_CLICKS = 2
 PORTAL_EXTERNAL_LINKS = (
     "https://pdf-note-workspace.soone-y.com/",
-    "https://github.com/soone-y/OPEN_PDF-Note-Workspace",
+    "https://github.com/soone-y/PDF-Note-Workspace",
 )
 MARKDOWN_LINK = re.compile(r"!?\[[^]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)")
 HTML_LINK = re.compile(r"(?:href|src)=[\"']([^\"'#]+)", re.IGNORECASE)

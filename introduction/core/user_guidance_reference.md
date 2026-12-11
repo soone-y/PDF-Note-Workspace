@@ -86,4 +86,4 @@ EVIDENCE:
 
 - `docs/ja/Troubleshooting.md`
 - `.github/SECURITY.md`
-- `https://github.com/soone-y/OPEN_PDF-Note-Workspace`
+- `https://github.com/soone-y/PDF-Note-Workspace`

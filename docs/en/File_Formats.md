@@ -11,7 +11,7 @@
 
 ## Use an external folder
 
-Register [Temporary Paths](Help_Reference.md#use-an-external-folder-through-temporary-paths) to work with external files without copying them. Saving, renaming and moving affect the actual registered files. Removing a registration leaves originals intact. Ordinary use does not require startup JSON editing. Field names and manual editing are in the [technical reference (Japanese)](https://soone-y.github.io/OPEN_PDF-Note-Workspace/introduction/core/data_schemas.html#3-%E8%B5%B7%E5%8B%95%E8%A8%AD%E5%AE%9A%E3%83%AF%E3%83%BC%E3%82%AF%E3%82%B9%E3%83%9A%E3%83%BC%E3%82%B9%E8%A8%AD%E5%AE%9A).
+Register [Temporary Paths](Help_Reference.md#use-an-external-folder-through-temporary-paths) to work with external files without copying them. Saving, renaming and moving affect the actual registered files. Removing a registration leaves originals intact. Ordinary use does not require startup JSON editing. Field names and manual editing are in the [technical reference (Japanese)](https://soone-y.github.io/PDF-Note-Workspace/introduction/core/data_schemas.html#3-%E8%B5%B7%E5%8B%95%E8%A8%AD%E5%AE%9A%E3%83%AF%E3%83%BC%E3%82%AF%E3%82%B9%E3%83%9A%E3%83%BC%E3%82%B9%E8%A8%AD%E5%AE%9A).
 
 For searching external folders, use [search folders and groups](Help_Reference.md#search). Selecting a search folder grants no write access and does not register Temporary Paths. Saved groups are application-managed data in `__pdf_note_workspace__/__settings__/search_groups.bin` inside the workspace. Manage this file through Search rather than editing it as a note or annotation file.
 
@@ -26,7 +26,7 @@ For searching external folders, use [search folders and groups](Help_Reference.m
 - Review the annotations next time.
 ```
 
-For `.clrop`, use the application's annotation tools rather than a text editor. [Data structures (Japanese)](https://soone-y.github.io/OPEN_PDF-Note-Workspace/introduction/core/data_schemas.html) contains JSON examples.
+For `.clrop`, use the application's annotation tools rather than a text editor. [Data structures (Japanese)](https://soone-y.github.io/PDF-Note-Workspace/introduction/core/data_schemas.html) contains JSON examples.
 
 When annotating a PDF, the application creates a same-named `.clrop` file in the PDF's folder. Both the PDF and its `.clrop` file are required to view or edit annotations again. Move or share them together, and do not edit the `.clrop` manually or change its extension.
 

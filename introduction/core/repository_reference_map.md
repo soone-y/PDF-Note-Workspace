@@ -20,7 +20,7 @@
 
 | 場所 | 役割 | 確認時の注意 |
 | --- | --- | --- |
-| `OPEN_PDF-Note-Workspace` の `main` | ソース、テスト、利用者向け文書、公開説明資料を含む公開snapshot | 実装の確認には、該当するソース・テスト・公開資料を読む |
+| `PDF-Note-Workspace` の `main` | ソース、テスト、利用者向け文書、公開説明資料を含む公開snapshot | 実装の確認には、該当するソース・テスト・公開資料を読む |
 | GitHub Pages | `site/github/` が生成する文書ポータル | `introduction/index.md`、公開済み一次資料と事前整理した説明を読む入口 |
 | Cloudflare Pages | 紹介ページ | 公開説明資料の正本を複製せず、GitHub Pagesの入口を案内する |
 
