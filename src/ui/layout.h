@@ -15,6 +15,7 @@ struct LayoutState {
     int topHeight{};
     int leftSplit1{};
     int leftSplit2{};
+    double pdfListRatio{0.5};
 };
 
 struct SplitBands {
@@ -23,6 +24,7 @@ struct SplitBands {
     RECT hMain{};
     RECT hLeftTop{};
     RECT hLeftMid{};
+    RECT hPdfNoteLists{};
 };
 
 struct LayoutApplyResult {
@@ -40,6 +42,7 @@ struct LayoutApplyResult {
 };
 
 int SplitBandThickness();
+[[nodiscard]] int ClampPdfListHeight(int pdfHeight, int listsHeight);
 
 LayoutState GetLayoutState();
 void SetLayoutState(const LayoutState& state);

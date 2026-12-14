@@ -10,14 +10,21 @@ static const wchar_t* NoteInputLatencyAction(UINT msg, WPARAM wParam) {
     if (msg == WM_CHAR) {
         if (wParam == L'\b') return L"backspace-char";
         if (wParam == L'\r' || wParam == L'\n') return L"newline-char";
-        return nullptr;
+        return wParam >= 32 ? L"text-char" : nullptr;
     }
     if (msg == WM_KEYDOWN) {
         if (wParam == VK_BACK) return L"backspace-key";
         if (wParam == VK_DELETE) return L"delete-key";
         if (wParam == VK_RETURN) return L"enter-key";
         if (wParam == VK_TAB) return L"tab-key";
+        if (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_UP || wParam == VK_DOWN)
+            return L"arrow-key";
+        if (wParam == VK_HOME || wParam == VK_END || wParam == VK_PRIOR || wParam == VK_NEXT)
+            return L"navigation-key";
     }
+    if (msg == WM_IME_STARTCOMPOSITION) return L"ime-start";
+    if (msg == WM_IME_COMPOSITION) return L"ime-update";
+    if (msg == WM_IME_ENDCOMPOSITION) return L"ime-end";
     return nullptr;
 }
 
@@ -68,7 +75,11 @@ public:
             L"NoteInputLatency",
             L"action=" + std::wstring(m_action) +
             L" msg=" + preview_trace::Message(m_msg) +
-            L" wParam=" + std::to_wstring(static_cast<unsigned long long>(m_wParam)) +
+            // Normal character timings must not turn diagnostics into a log
+            // of the user's typed text. Key codes remain useful for navigation.
+            L" wParam=" + ((m_msg == WM_CHAR && m_wParam >= 32) || m_msg == WM_IME_COMPOSITION
+                ? std::wstring(L"redacted") :
+                std::to_wstring(static_cast<unsigned long long>(m_wParam))) +
             L" elapsed_ms=" + preview_trace::ElapsedMs(m_startTick) +
             L" saveRunning=" + preview_trace::Bool(m_saveRunning) +
             L" renderActive=" + preview_trace::Bool(m_renderActive) +

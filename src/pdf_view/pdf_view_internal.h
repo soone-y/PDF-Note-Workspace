@@ -16,6 +16,7 @@
 #include "pdf_view/text_edit_view_follow.h"
 #include "pdf_view/magnifier_render.h"
 #include "pdf_view/view_constants.h"
+#include "math/annotation_math_text.h"
 
 #include <cstdint>
 #include <optional>
@@ -156,7 +157,6 @@ public:
 
 // ---------------------------------------------------------------------------
 // document_io.cppinc
-bool LoadImageDocument(HWND pdfWnd, const std::wstring& path);
 
 // ---------------------------------------------------------------------------
 // view_state.cppinc: restoring the view of a reopened document, zoom and fit.
@@ -272,7 +272,6 @@ bool TryCaptureTextEditSnapshot(TextEditSnapshot* out);
 bool UndoAnnotCommand(HWND owner);
 bool UndoTextEdit(HWND hwnd);
 void EnsurePdfViewFocus(HWND hwnd);
-std::wstring NormalizeMathAnnotText(const Annotation& ann);
 extern bool g_editingExistingAnnot;
 extern Annotation g_editingOriginal;
 extern int g_editingOriginalIndex;
@@ -313,7 +312,7 @@ void ApplyPdfScaleDirect(HWND pdfWnd, double newScale, POINT focusInClient, bool
 std::optional<std::string> ConsumePendingPdfOpenPasswordUtf8();
 HWND PdfDialogOwner(HWND owner);
 bool PromptPdfOpenFailureReload(HWND owner, const std::wstring& title, const std::wstring& message);
-void CommitTextEditing(HWND hwnd, bool commit);
+void CommitTextEditing(HWND hwnd, bool commit, bool revealNewAnnotation = true);
 bool ShouldShowEmptyViewGuide();
 void SetEditingAnnotationBounds(Annotation& annotation);
 // view_state.cppinc

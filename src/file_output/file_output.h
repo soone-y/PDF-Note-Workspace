@@ -3,6 +3,7 @@
 #include "file_output/pdf_annotation_export.h"
 #include "file_output/staged_note_restore_view_state.h"
 #include "file_output/pdf_page_spec.h"
+#include "file_output/workspace_zip.h"
 
 #include "core/app_core.h"
 #include "recovery/recovery_model.h"
@@ -182,6 +183,7 @@ std::optional<StagedNoteSnapshotRef> FindLatestStagedNoteSnapshotFor(
     const std::wstring& notePath);
 std::filesystem::path FindLatestStagedNotePathFor(const std::wstring& notePath);
 std::filesystem::path FindLatestStagedClropPathForPdf(const std::wstring& pdfPath);
+[[nodiscard]] bool ConsolidatePdfAnnotationSidecars(const std::filesystem::path& pdf) noexcept;
 bool LoadResolvedStagedNoteBytes(const std::wstring& notePath,
                                  const std::filesystem::path& stagePath,
                                  std::string* outBytes,
@@ -230,6 +232,8 @@ struct PdfExportPart {
 };
 [[nodiscard]] bool ExportPdfParts(HWND owner, const std::vector<PdfExportPart>& parts,
                                   const std::wstring& outPath);
+[[nodiscard]] bool StreamPdfWithClrop(const std::filesystem::path& pdf, const std::filesystem::path& clrop,
+                                      const workspace_zip::WriteBytes& write, std::wstring& error);
 bool ExportPdfWithAnnotations(HWND owner, bool includeAnnotations, bool standardTextAnnots, double exportScale,
                               bool matchPdfPaneTextLayout, std::wstring* outSavedPath = nullptr,
                               const pdf_annotation_export::TextColorOptions& textColor = {}, bool embedEditableData = true);

@@ -115,6 +115,16 @@ fs::path Directory(const fs::path &stage) {
        IsSamePath(stage.parent_path(), StageDir(StagedDiffKind::Clrop)));
   return WorkspaceRecoveryRoot() / StagePathHash(stage);
 }
+void EnsureRecoveryDirectory(const fs::path &directory) {
+  // Creating a directory is itself a write. Use the same local-path contract
+  // as recovery records before creating the workspace's recovery directory.
+  Need(Within(directory, WorkspaceRecoveryRoot()) &&
+       write_checks::IsSafeLocalPath(directory) &&
+       workspace_write_boundary::Allows(fs::path(g_workspaceRoot), directory,
+                                       {}, {}, nullptr));
+  Need(atomic_write::EnsureDirectoryExists(directory));
+  Need(write_checks::IsSafeLocalPath(directory));
+}
 void Validate(const recovery::Review &review) {
   Need(IsSamePath(review.directory, Directory(review.primaryStage)) &&
        write_checks::IsSafeLocalPath(review.directory));
@@ -242,8 +252,14 @@ bool DestinationMatches(const recovery::Candidate &candidate) {
   return exists == candidate.destinationExists &&
          (!exists || Hash(candidate.destination) == candidate.destinationHash);
 }
-void ValidatePdf(const fs::path &path,
+void ValidateAnnotationSource(const fs::path &path,
                  const std::vector<Annotation> &annotations) {
+  if (IsImageFile(path)) {
+    Need(PathExistsWin32(path));
+    for (const auto &annotation : annotations)
+      Need(annotation.pageIndex == 0);
+    return;
+  }
   std::lock_guard<std::recursive_mutex> lock(g_pdfiumMutex);
   FPDF_DOCUMENT pdf = FPDF_LoadDocument(path.u8string().c_str(), nullptr);
   Need(pdf != nullptr);
@@ -550,7 +566,7 @@ bool PrepareStageRecovery(const std::filesystem::path &stage,
     recovery::Review review;
     review.primaryStage = stage;
     review.directory = Directory(stage);
-    Need(EnsureDir(review.directory));
+    EnsureRecoveryDirectory(review.directory);
     bool reused = PathExistsWin32(review.directory / L"completed.bin") &&
                   PathExistsWin32(stage);
     if (!reused && PathExistsWin32(stage) &&
@@ -598,7 +614,7 @@ bool PrepareStageRecovery(const std::filesystem::path &stage,
       Need(MoveFileW(
                ToExtendedWin32PathIfAbsoluteLocal(review.directory).c_str(),
                ToExtendedWin32PathIfAbsoluteLocal(history).c_str()) != FALSE);
-      Need(EnsureDir(review.directory));
+      EnsureRecoveryDirectory(review.directory);
     }
     if (PathExistsWin32(review.directory / L"review.bin")) {
       LoadManifest(review, Bytes(review.directory / L"review.bin"));
@@ -647,7 +663,7 @@ bool PrepareStageRecovery(const std::filesystem::path &stage,
         }
       } else if (!review.isNote) {
         try {
-          ValidatePdf(review.originalTarget, {});
+          ValidateAnnotationSource(review.originalTarget, {});
           review.candidate.pdf = review.originalTarget;
           review.candidate.pdfHash = Hash(review.originalTarget);
         } catch (...) {
@@ -715,10 +731,11 @@ bool SelectStageRecoveryPdf(recovery::Review &review,
     using namespace recovery_store;
     Validate(review);
     Need(!review.isNote && pdf.is_absolute() &&
+         IsImageFile(pdf) == IsImageFile(review.originalTarget) &&
          write_checks::IsSafeLocalPath(pdf));
     auto next = candidate;
     const auto hash = Hash(pdf);
-    ValidatePdf(pdf, next.annotations);
+    ValidateAnnotationSource(pdf, next.annotations);
     next.pdf = pdf;
     next.pdfHash = hash;
     next.destination = clrop_bridge::ClropPathForPdf(pdf.wstring());
@@ -754,7 +771,7 @@ bool SelectStageRecoveryPdf(recovery::Review &review,
       Need(recovery::AppendAnnotations(&current, additions));
       next.annotations = std::move(current);
     }
-    ValidatePdf(pdf, next.annotations);
+    ValidateAnnotationSource(pdf, next.annotations);
     Need(Hash(pdf) == hash && DestinationMatches(next));
     next.targetConfirmed = true;
     next.saved = false;
@@ -822,12 +839,16 @@ bool SaveStageRecovery(recovery::Review &review, recovery::Candidate &candidate,
     auto next = candidate;
     if (!review.isNote) {
       Need(!candidate.pdf.empty() && Hash(candidate.pdf) == candidate.pdfHash);
-      ValidatePdf(candidate.pdf, candidate.annotations);
+      ValidateAnnotationSource(candidate.pdf, candidate.annotations);
     }
     if (!newDestination.empty()) {
       Need(newDestination.is_absolute() &&
            write_checks::IsSafeLocalPath(newDestination) &&
            !PathExistsWin32(newDestination));
+      if (!review.isNote && IsImageFile(candidate.pdf)) {
+        Need(annotation_sidecar::LowerExtension(newDestination) ==
+             annotation_sidecar::LowerExtension(candidate.pdf));
+      }
       next.destination =
           review.isNote ? newDestination
                         : std::filesystem::path(clrop_bridge::ClropPathForPdf(

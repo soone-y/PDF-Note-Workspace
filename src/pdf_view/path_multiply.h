@@ -8,7 +8,7 @@ namespace pdf_marker {
 // here, limited to two 4 MiB strips. Uncovered pixels and the source PDF stay
 // unchanged. GDI is flushed before CPU access or reusing a strip.
 [[nodiscard]] inline bool PaintPaths(HDC dc, const RECT& bounds, const std::vector<std::vector<POINT>>& paths,
-                                      bool fill, int penWidth, COLORREF color, BYTE alpha) noexcept {
+                                      bool fill, int penWidth, COLORREF color, BYTE alpha, bool multiply = true) noexcept {
     if (!dc || penWidth <= 0) return false;
     if (alpha == 0 || paths.empty()) return true;
     RECT clip{}, visible{};
@@ -52,8 +52,16 @@ namespace pdf_marker {
         if(!ok || !BitBlt(target.dc,0,0,width,height,dc,visible.left,top,SRCCOPY) || !GdiFlush()){ok=false;break;}
         auto* pixels=static_cast<uint32_t*>(targetBits);
         const auto* coverage=static_cast<const uint32_t*>(maskBits);
-        for(size_t i=0;i<static_cast<size_t>(width)*height;++i)
-            if(coverage[i]&0xffffff)pixels[i]=Blend(pixels[i],color,alpha);
+        const auto over = [alpha](unsigned base, unsigned mark) {
+            return (base * (255u - alpha) + mark * alpha + 127u) / 255u;
+        };
+        for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i) {
+            if (!(coverage[i] & 0xffffff)) continue;
+            const uint32_t base = pixels[i];
+            pixels[i] = multiply ? Blend(base, color, alpha) :
+                (base & 0xff000000u) | (over((base >> 16) & 255, GetRValue(color)) << 16) |
+                (over((base >> 8) & 255, GetGValue(color)) << 8) | over(base & 255, GetBValue(color));
+        }
         ok=BitBlt(dc,visible.left,top,width,height,target.dc,0,0,SRCCOPY)!=0;
     }
     SelectObject(mask.dc,oldBrush);SelectObject(mask.dc,oldPen);

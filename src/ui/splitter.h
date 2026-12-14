@@ -6,7 +6,7 @@
 
 namespace ui {
 
-enum class SplitHit { None, VLeft, VRight, HMain, HLeftTop, HLeftMid };
+enum class SplitHit { None, VLeft, VRight, HMain, HLeftTop, HLeftMid, HPdfNoteLists };
 
 SplitHit HitTest(const SplitBands& bands, POINT ptClient);
 bool HandleSetCursor(HWND hWnd);

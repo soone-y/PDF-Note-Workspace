@@ -5,11 +5,173 @@
 // Selection uses the real dispatch path. No physical keyboard input is injected.
 #include "features/automation/ui_automation_support.h"
 
+#include "clrop/bridge.h"
+#include "core/annotation_sidecar_path.h"
 #include "core/app_core.h"
+#include "core/atomic_write.h"
+#include "file_output/file_output.h"
+#include "pdf_view/pdf_view.h"
 #include "settings/shortcut_key_model.h"
 #include "ui/application_shortcuts.h"
 #include "ui/core/main_window_api.h"
 #include "ui/page_number.h"
+
+[[nodiscard]] static bool RunPdfSidecarConsolidationScenario(HWND owner, std::wstring* error) {
+    const auto fail = [&](const wchar_t* message) {
+        if (error) *error = message;
+        return false;
+    };
+    const std::wstring original = CurrentLogicalPdfPath();
+    const auto directory = std::filesystem::path(original).parent_path();
+    std::string pdfBytes;
+    if (!ReadUiAutomationFileBytes(original, &pdfBytes)) return fail(L"Cannot read the PDF fixture.");
+
+    enum class Case { Merge, Conflict, Locked, Corrupt };
+    const std::pair<Case, const wchar_t*> cases[] = {
+        {Case::Merge, L"sidecar_merge.pdf"}, {Case::Conflict, L"sidecar_conflict.pdf"},
+        {Case::Locked, L"sidecar_locked.pdf"}, {Case::Corrupt, L"sidecar_corrupt.pdf"}
+    };
+    for (const auto& [test, filename] : cases) {
+        const auto pdf = directory / filename;
+        const auto legacy = annotation_sidecar::LegacyPdfPathFor(pdf);
+        const auto full = annotation_sidecar::PathFor(pdf);
+        if (clrop_bridge::ClropPathForPdf(pdf.wstring()) != full.wstring() ||
+            !atomic_write::AtomicWriteBytes(pdf, pdfBytes.data(), pdfBytes.size(), directory, error)) {
+            return fail(L"Cannot prepare PDF fixture with its full-name annotation path.");
+        }
+        Annotation first;
+        first.id = L"first";
+        first.pageIndex = 0;
+        first.type = Annotation::Type::TextBox;
+        first.x1 = 10;
+        first.y1 = 50;
+        first.x2 = 90;
+        first.y2 = 30;
+        first.text = L"legacy";
+        auto added = first;
+        added.id = test == Case::Conflict ? first.id : L"second";
+        added.text = L"new";
+        const auto incoming = test == Case::Conflict ? std::vector<Annotation>{added}
+                                                     : std::vector<Annotation>{first, added};
+        std::wstring saveError;
+        std::string oldLegacy, oldFull, reopened;
+        if (!clrop_bridge::SaveAnnotations(legacy.wstring(), pdf.wstring(), {first}, saveError) ||
+            !clrop_bridge::SaveAnnotations(full.wstring(), pdf.wstring(), incoming, saveError) ||
+            (test == Case::Corrupt && !atomic_write::AtomicWriteUtf8(legacy, "{", directory, &saveError)) ||
+            !ReadUiAutomationFileBytes(legacy, &oldLegacy) || !ReadUiAutomationFileBytes(full, &oldFull)) {
+            return fail(L"Cannot create two independently saved PDF sidecars.");
+        }
+        const HANDLE readLock = test == Case::Locked
+            ? CreateFileW(legacy.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)
+            : INVALID_HANDLE_VALUE;
+        if (test == Case::Locked && readLock == INVALID_HANDLE_VALUE) {
+            return fail(L"Cannot open the independent reader that denies replacement.");
+        }
+        const bool opened = OpenPdfWithAnnotations(owner, pdf.wstring());
+        if (readLock != INVALID_HANDLE_VALUE) CloseHandle(readLock);
+        if (!opened ||
+            CurrentLogicalPdfPath() != pdf.wstring() || g_annots.empty() ||
+            g_annots.front().text != L"legacy" || !clrop_bridge::CanEditCurrentAnnotations() ||
+            clrop_bridge::ClropPathForPdf(pdf.wstring()) != (test == Case::Corrupt ? full : legacy).wstring()) {
+            return fail(L"Opening a PDF with two sidecars did not select its verified annotations.");
+        }
+        if (test != Case::Merge) {
+            std::string actualFull;
+            const size_t expectedCount = test == Case::Corrupt ? 2 : 1;
+            if (g_annots.size() != expectedCount || !ReadUiAutomationFileBytes(legacy, &reopened) || reopened != oldLegacy ||
+                !ReadUiAutomationFileBytes(full, &actualFull) || actualFull != oldFull) {
+                return fail(L"Failed consolidation changed either original sidecar.");
+            }
+        } else {
+            if (PathExistsWin32(full) || g_annots.size() != 2 || g_annots.back().text != L"new" ||
+                !OpenPdfWithAnnotations(owner, original) || !OpenPdfWithAnnotations(owner, pdf.wstring()) ||
+                g_annots.size() != 2 || g_annots.back().text != L"new") {
+                return fail(L"Annotation consolidation did not deduplicate, retire and reopen the two inputs.");
+            }
+        }
+        if (!ReadUiAutomationFileBytes(pdf, &reopened) || reopened != pdfBytes ||
+            !OpenPdfWithAnnotations(owner, original)) return fail(L"The source PDF changed or navigation failed.");
+    }
+    AppendUiAutomationTrace(L"pdf_sidecars:merge_and_safe_failure_ok cases=4");
+    return true;
+}
+
+[[nodiscard]] static bool RunImageAnnotationScenario(HWND owner, std::wstring* error) {
+    const auto fail = [&](const wchar_t* message) {
+        if (error) *error = message;
+        return false;
+    };
+    const std::wstring originalPdf = CurrentLogicalPdfPath();
+    const auto directory = std::filesystem::path(originalPdf).parent_path();
+    const auto image = directory / L"annotation_probe.png";
+    if (!file_output::ExportPdfPagePng(owner, 0, image.wstring(), file_output::PdfPngStyle::PdfLike,
+                                       false, 384, 384)) {
+        return fail(L"Cannot create the disposable image annotation fixture.");
+    }
+    std::string before;
+    if (!ReadUiAutomationFileBytes(image, &before) || before.empty() ||
+        !OpenPdfWithAnnotations(owner, image.wstring()) || g_pdf.kind != DocKind::Image ||
+        !g_annots.empty() || g_pdf.pageCount != 1) {
+        return fail(L"Cannot open the disposable image annotation fixture.");
+    }
+    const ToolMode originalMode = g_toolMode;
+    if (!SelectAnnotToolModeForAutomation(owner, ToolMode::TextBox, false, false, true)) {
+        return fail(L"Cannot select the image text box tool.");
+    }
+    RECT client{};
+    GetClientRect(g_hPdfView, &client);
+    JumpToPdfPoint(g_hPdfView, 0, g_pdf.pages.front().widthPt * 0.5, g_pdf.pages.front().heightPt * 0.5);
+    const auto point = MAKELPARAM(client.right / 2, client.bottom / 2);
+    SendMessageW(g_hPdfView, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(g_hPdfView, WM_LBUTTONUP, 0, point);
+    if (!g_pdf.editingText) return fail(L"Clicking the image did not start text entry.");
+    for (wchar_t ch : std::wstring_view(L"image note")) {
+        SendMessageW(g_hPdfView, WM_CHAR, ch, 1);
+    }
+    CommitActiveTextEditing(true);
+    SetFocus(g_hPdfView);
+    if (g_annots.size() != 1 || g_annots.front().text != L"image note" ||
+        !ExecutePdfUndoRedoFromFocus(owner, true) || !g_annots.empty() ||
+        !ExecutePdfUndoRedoFromFocus(owner, false) || g_annots.size() != 1 ||
+        !SaveAnnotationsIfDirty(owner)) {
+        return fail(L"Image text, undo/redo, or staging failed.");
+    }
+    const auto stage = file_output::FindLatestStagedClropPathForPdf(image.wstring());
+    if (stage.empty() || !OpenPdfWithAnnotations(owner, originalPdf) ||
+        !OpenPdfWithAnnotations(owner, image.wstring()) ||
+        g_annots.size() != 1 || g_annots.front().text != L"image note" || !g_annotsNeedsIntegrate ||
+        !file_output::IntegrateStagedDiff(owner, stage)) {
+        return fail(L"Image annotation staging did not survive switching and integration.");
+    }
+    if (!OpenPdfWithAnnotations(owner, originalPdf) || !OpenPdfWithAnnotations(owner, image.wstring()) ||
+        g_annots.size() != 1 || g_annots.front().text != L"image note" || g_annotsNeedsIntegrate) {
+        return fail(L"Saved image annotations did not reopen.");
+    }
+    const auto sidecar = clrop_bridge::ClropPathForPdf(image.wstring());
+    if (sidecar != (directory / L"annotation_probe.png.clrop").wstring() ||
+        sidecar == clrop_bridge::ClropPathForPdf((directory / L"annotation_probe.png.pdf").wstring()) ||
+        sidecar == clrop_bridge::ClropPathForPdf((directory / L"annotation_probe.jpg").wstring())) {
+        return fail(L"Image and PDF annotation paths collide.");
+    }
+    std::string after;
+    if (!ReadUiAutomationFileBytes(image, &after) || before != after) {
+        return fail(L"Saving image annotations changed the source bytes.");
+    }
+    after.back() ^= 1;
+    const auto different = directory / L"annotation_probe_changed.png";
+    std::wstring writeError;
+    bool mismatch = false;
+    std::vector<Annotation> loaded;
+    if (!atomic_write::AtomicWriteUtf8(different, after, directory, &writeError) ||
+        !clrop_bridge::LoadAnnotations(sidecar, different.wstring(), loaded, mismatch, nullptr, writeError) ||
+        !mismatch || !OpenPdfWithAnnotations(owner, originalPdf)) {
+        return fail(L"Image annotations did not reject a different same-size source.");
+    }
+    g_toolMode = originalMode;
+    UpdateToolbarUI(owner);
+    AppendUiAutomationTrace(L"image_annotations:edit_stage_integrate_reopen_ok");
+    return true;
+}
 
 bool RunUiAutomationAnnotationShortcutScenario(HWND owner, std::wstring* error) {
     if (!owner || !g_hPdfView || g_pdf.kind != DocKind::Pdf || g_pdf.editingText) {
@@ -143,9 +305,14 @@ bool RunUiAutomationAnnotationShortcutScenario(HWND owner, std::wstring* error) 
         }
     }
     g_pdf.kind = DocKind::Image;
+    if (!SelectAnnotToolModeForAutomation(owner, ToolMode::TextBox, false, false, true) ||
+        g_toolMode != ToolMode::TextBox) {
+        return fail(L"Direct annotation binding could not select a text box on an image.");
+    }
     const auto beforeImage = g_toolMode;
-    if (SelectAnnotToolModeForAutomation(owner, ToolMode::TextBox, false, false, true) || g_toolMode != beforeImage) {
-        return fail(L"Direct annotation binding bypassed image safety.");
+    if (SelectAnnotToolModeForAutomation(owner, ToolMode::MarkerText, false, false, true) ||
+        g_toolMode != beforeImage) {
+        return fail(L"Direct annotation binding selected a PDF text tool on an image.");
     }
     g_pdf.kind = originalKind;
 
@@ -215,6 +382,6 @@ bool RunUiAutomationAnnotationShortcutScenario(HWND owner, std::wstring* error) 
         return false;
     }
     AppendUiAutomationTrace(L"annotation_shortcuts:independent_ok cases=" + std::to_wstring(cases));
-    return true;
+    return RunImageAnnotationScenario(owner, error) && RunPdfSidecarConsolidationScenario(owner, error);
 }
 #endif

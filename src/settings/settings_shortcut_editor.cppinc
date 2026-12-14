@@ -462,13 +462,7 @@ static LRESULT CALLBACK AnnotShortcutEditorProc(HWND hWnd, UINT msg, WPARAM wPar
 static void EnsureAnnotShortcutEditorClass() {
     static bool registered = false;
     if (registered) return;
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = AnnotShortcutEditorProc;
-    wc.hInstance = g_hInst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    wc.lpszClassName = L"AnnotShortcutEditorDlgClass";
-    RegisterClassW(&wc);
+    RegisterThemedWindowClass(L"AnnotShortcutEditorDlgClass", AnnotShortcutEditorProc);
     registered = true;
 }
 

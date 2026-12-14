@@ -7,7 +7,9 @@
 #include "ui/window_corners.h"
 #include "ui/window_dpi.h"
 #include "ui/transient_display.h"
+#include "ui/themed_push_buttons.h"
 #include "core/localization.h"
+#include "core/browser_handoff.h"
 #include "core/pdf_permissions.h"
 #include "workspace/workspace_config_io.h"
 #include "workspace/workspace_actions.h"
@@ -176,6 +178,7 @@ constexpr int kExportResultsListId = 4901;
 constexpr int kExportResultsOpenId = 4902;
 constexpr int kExportResultsFolderId = 4903;
 constexpr int kExportResultsCloseId = 4904;
+constexpr int kExportResultsDefaultAppId = 4905;
 constexpr ULONGLONG kExportResultsOutsideDismissDelayMs = 1800;
 
 struct ExportResultsDialogState {
@@ -235,18 +238,14 @@ static void ShowExportResultLaunchFailure(HWND owner, const std::wstring& path) 
                    SoftNoticeKind::Warning);
 }
 
-static void OpenExportResultFile(HWND owner, const std::wstring& path) {
-    if (path.empty()) return;
+static void OpenExportResultInViewer(HWND owner, const std::wstring& path) {
     if (IsPdfOutputPath(path)) {
         (void)LaunchReadOnlyViewerForPdfAt(owner, path, -1, 0.0, false);
         return;
     }
     if (IsMarkdownOutputPath(path)) {
         (void)LaunchReadOnlyViewerForFile(owner, path);
-        return;
     }
-    const HINSTANCE result = ShellExecuteW(owner, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(result) <= 32) ShowExportResultLaunchFailure(owner, path);
 }
 
 static void OpenExportResultFolder(HWND owner, const std::wstring& path) {
@@ -265,15 +264,24 @@ static void UpdateExportResultButtons(ExportResultsDialogState* ctx) {
     if (!ctx || !ctx->hwnd || !ctx->paths) return;
     const int selected = SelectedExportResultIndex(ctx);
     const bool valid = selected != LB_ERR && selected >= 0 && selected < static_cast<int>(ctx->paths->size());
-    HWND open = GetDlgItem(ctx->hwnd, kExportResultsOpenId);
-    HWND folder = GetDlgItem(ctx->hwnd, kExportResultsFolderId);
-    EnableWindow(open, valid);
-    EnableWindow(folder, valid);
-    if (open) {
-        const bool viewer = valid && IsReadOnlyViewerOutputPath((*ctx->paths)[static_cast<size_t>(selected)]);
-        SetWindowTextW(open, viewer
-            ? (localization::Text(L"dialog.export.154cf8fead5d").c_str())
-            : (localization::Text(L"dialog.export.7494b10f0fa9").c_str()));
+    const bool viewer = valid && IsReadOnlyViewerOutputPath((*ctx->paths)[static_cast<size_t>(selected)]);
+    const bool defaultApp = valid && browser_handoff::Enabled() &&
+        browser_handoff::IsSupportedOutput((*ctx->paths)[static_cast<size_t>(selected)]);
+    int x = 12;
+    const int gap = ExportUiPixels(ctx->hwnd, 8);
+    for (const auto& [id, show] : {std::pair{kExportResultsOpenId, viewer},
+                                  std::pair{kExportResultsDefaultAppId, defaultApp},
+                                  std::pair{kExportResultsFolderId, true}}) {
+        HWND button = GetDlgItem(ctx->hwnd, id);
+        ShowWindow(button, show ? SW_SHOWNA : SW_HIDE);
+        EnableWindow(button, show && valid);
+        if (!show) continue;
+        RECT bounds{};
+        GetWindowRect(button, &bounds);
+        POINT top{bounds.left, bounds.top};
+        ScreenToClient(ctx->hwnd, &top);
+        SetWindowPos(button, nullptr, x, top.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        x += bounds.right - bounds.left + gap;
     }
 }
 
@@ -296,32 +304,37 @@ static LRESULT CALLBACK ExportResultsDialogProc(HWND hWnd, UINT msg, WPARAM wPar
             for (const auto& path : *ctx->paths) SendMessageW(ctx->list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(path.c_str()));
         }
         if (ctx->list) SendMessageW(ctx->list, LB_SETCURSEL, 0, 0);
-        CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        CreateWindowExW(0, L"BUTTON", localization::Text(L"dialog.export.154cf8fead5d").c_str(),
+                        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
                         margin, 262, 190, 28, hWnd, reinterpret_cast<HMENU>(kExportResultsOpenId), cs->hInstance, nullptr);
+        CreateWindowExW(0, L"BUTTON", localization::Text(L"dialog.export.7494b10f0fa9").c_str(),
+                        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+                        margin, 262, 190, 28, hWnd, reinterpret_cast<HMENU>(kExportResultsDefaultAppId), cs->hInstance, nullptr);
         CreateWindowExW(0, L"BUTTON", localization::Text(L"dialog.export.50541c9a3e31").c_str(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                         212, 262, 174, 28, hWnd, reinterpret_cast<HMENU>(kExportResultsFolderId), cs->hInstance, nullptr);
         CreateWindowExW(0, L"BUTTON", localization::Text(L"dialog.export.603bc62f3f34").c_str(),
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                         448, 262, 144, 28, hWnd, reinterpret_cast<HMENU>(kExportResultsCloseId), cs->hInstance, nullptr);
-        for (int id : { kExportResultsListId, kExportResultsOpenId, kExportResultsFolderId, kExportResultsCloseId }) {
+        for (int id : { kExportResultsListId, kExportResultsOpenId, kExportResultsDefaultAppId,
+                        kExportResultsFolderId, kExportResultsCloseId }) {
             HWND child = GetDlgItem(hWnd, id);
             if (child && g_hUIFont) SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(g_hUIFont), TRUE);
         }
         if (heading && g_hUIFont) SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(g_hUIFont), TRUE);
         ApplyThemeToDialog(hWnd);
-        UpdateExportResultButtons(ctx);
         const HWND open = GetDlgItem(hWnd, kExportResultsOpenId);
+        const HWND defaultApp = GetDlgItem(hWnd, kExportResultsDefaultAppId);
         const HWND folder = GetDlgItem(hWnd, kExportResultsFolderId);
         const HWND close = GetDlgItem(hWnd, kExportResultsCloseId);
-        const SIZE openSize = ExportButtonSize(open, localization::Text(L"dialog.export.154cf8fead5d"));
-        const int openWidth = std::max(openSize.cx,
-            ExportButtonSize(open, localization::Text(L"dialog.export.7494b10f0fa9")).cx);
+        const SIZE openSize = ExportButtonSize(open);
+        const SIZE defaultAppSize = ExportButtonSize(defaultApp);
         const SIZE folderSize = ExportButtonSize(folder);
         const SIZE closeSize = ExportButtonSize(close);
         const int gap = ExportUiPixels(hWnd, 8);
-        const int width = std::max(ExportUiPixels(hWnd, 580), static_cast<int>(openWidth + folderSize.cx + closeSize.cx + 3 * gap));
-        const int height = std::max({openSize.cy, folderSize.cy, closeSize.cy});
+        const int width = std::max(ExportUiPixels(hWnd, 580),
+            static_cast<int>(openSize.cx + defaultAppSize.cx + folderSize.cx + closeSize.cx + 4 * gap));
+        const int height = std::max({openSize.cy, defaultAppSize.cy, folderSize.cy, closeSize.cy});
         const int headingHeight = std::max(22, static_cast<int>(ExportTextSize(heading, ReadDialogText(heading)).cy));
         const int listY = margin + headingHeight + gap;
         const int listHeight = ExportUiPixels(hWnd, 180);
@@ -329,9 +342,11 @@ static LRESULT CALLBACK ExportResultsDialogProc(HWND hWnd, UINT msg, WPARAM wPar
         MoveWindow(heading, margin, margin, width, headingHeight, FALSE);
         MoveWindow(ctx->list, margin, listY, width, listHeight, FALSE);
         ui::UpdateListBoxHorizontalExtent(ctx->list);
-        MoveWindow(open, margin, rowY, openWidth, height, FALSE);
-        MoveWindow(folder, margin + openWidth + gap, rowY, folderSize.cx, height, FALSE);
+        MoveWindow(open, margin, rowY, openSize.cx, height, FALSE);
+        MoveWindow(defaultApp, margin, rowY, defaultAppSize.cx, height, FALSE);
+        MoveWindow(folder, margin, rowY, folderSize.cx, height, FALSE);
         MoveWindow(close, margin + width - closeSize.cx, rowY, closeSize.cx, height, FALSE);
+        UpdateExportResultButtons(ctx);
         ResizeExportClient(hWnd, width + 2 * margin, rowY + height + margin);
         return 0;
     }
@@ -354,11 +369,14 @@ static LRESULT CALLBACK ExportResultsDialogProc(HWND hWnd, UINT msg, WPARAM wPar
             return 0;
         }
         const int selected = SelectedExportResultIndex(ctx);
-        if ((id == kExportResultsOpenId || id == kExportResultsFolderId) && ctx->paths && selected != LB_ERR &&
+        if ((id == kExportResultsOpenId || id == kExportResultsDefaultAppId || id == kExportResultsFolderId) &&
+            ctx->paths && selected != LB_ERR &&
             selected >= 0 && selected < static_cast<int>(ctx->paths->size())) {
             const std::wstring& path = (*ctx->paths)[static_cast<size_t>(selected)];
-            if (id == kExportResultsOpenId) OpenExportResultFile(hWnd, path);
-            else OpenExportResultFolder(hWnd, path);
+            if (id == kExportResultsOpenId) OpenExportResultInViewer(hWnd, path);
+            else if (id == kExportResultsFolderId) OpenExportResultFolder(hWnd, path);
+            else if (browser_handoff::OpenOutput(hWnd, path) == browser_handoff::Result::Failed)
+                ShowExportResultLaunchFailure(hWnd, path);
             return 0;
         }
         if (id == kExportResultsCloseId || id == IDCANCEL) {
@@ -444,7 +462,9 @@ static std::optional<std::wstring> ExecuteUnifiedExportAndGetPath(HWND hWnd, con
         return std::nullopt;
     }
     std::error_code existsError;
-    if (hasChosenOutputPath && std::filesystem::exists(std::filesystem::path(result.outputPath), existsError) && !existsError) {
+    const bool replaceExisting = hasChosenOutputPath && (result.zip ? PathExistsWin32(result.outputPath) :
+        std::filesystem::exists(std::filesystem::path(result.outputPath), existsError) && !existsError);
+    if (replaceExisting) {
         SilentDialogOptions overwrite;
         overwrite.title = localization::Text(L"export.overwrite_title");
         overwrite.message = localization::Text(L"export.overwrite_message");
@@ -456,6 +476,21 @@ static std::optional<std::wstring> ExecuteUnifiedExportAndGetPath(HWND hWnd, con
         overwrite.escapeResult = SilentDialogResult::No;
         overwrite.paths = {{localization::Text(L"export.overwrite_path_label"), result.outputPath}};
         if (ShowSilentDialog(hWnd, overwrite) != SilentDialogResult::Yes) return std::nullopt;
+    }
+
+    if (result.zip) {
+        const auto archive = workspace_zip::Write(*result.zip, result.outputPath, replaceExisting, file_output::StreamPdfWithClrop);
+        if (archive.ok()) return result.outputPath;
+        SilentDialogOptions warning;
+        warning.title = localization::Text(L"export.zip.title");
+        warning.message = localization::Text(archive.messageId);
+        warning.kind = SoftNoticeKind::Warning;
+        warning.paths = {{localization::Text(L"export.overwrite_path_label"), result.outputPath}};
+        if (!archive.source.empty())
+            warning.paths.insert(warning.paths.begin(), {localization::Text(L"export.source_label"), archive.source.wstring()});
+        warning.additionalInformation = archive.detail;
+        (void)ShowSilentDialog(hWnd, warning);
+        return std::nullopt;
     }
 
     std::wstring path;
@@ -550,7 +585,6 @@ struct ExportDialogState {
     std::wstring exportingMergedPath;
     ExportDialogKind preset = ExportDialogKind::PdfAll;
     ExportDialogKind outputTargetKind = ExportDialogKind::PdfAll;
-    std::optional<ExportDialogKind> actionLayoutKind;
     std::wstring suggestedOutputName;
     HWND outputFolderTooltip{};
     std::wstring outputFolderTooltipText;
@@ -620,10 +654,19 @@ struct ExportDialogState {
     HWND btnExecuteAll{};
     HWND btnMergeReservations{};
     HWND labelInlineError{};
+    HWND headingContent{};
+    HWND headingOptions{};
+    HWND headingAppearance{};
+    HWND headingDestination{};
+    HFONT headingFont{};
     HWND labelReservationTitle{};
     HWND labelReservationList{};
     HWND reservationDivider{};
     HWND inlineErrorTarget{};
+
+    ~ExportDialogState() {
+        if (headingFont) DeleteObject(headingFont);
+    }
 };
 
 constexpr int kExportDlgIdKeepPageRotation = 4099;
@@ -681,6 +724,8 @@ constexpr int kExportDlgIdMergeReservations = 4212;
 constexpr int kExportDlgIdExecuteAll = 4213;
 constexpr int kExportDlgIdQuickActions = 4214;
 constexpr int kExportDlgIdQueueActions = 4215;
+constexpr int kExportDlgIdHeadingContent = 4216;
+constexpr int kExportDlgIdHeadingDestination = 4217;
 
 static bool IsExportDlgChecked(HWND hWnd) {
     return hWnd && SendMessageW(hWnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -702,7 +747,7 @@ static bool BuildExportDialogResult(ExportDialogState* ctx, ExportDialogResult& 
 static void UpdateReservationSummaryUi(ExportDialogState* ctx);
 static void UpdateReservationButtonsUi(ExportDialogState* ctx);
 static void LoadSelectedReservationOutputTarget(ExportDialogState* ctx);
-static void LayoutExportActions(const ExportDialogState& ctx, ExportDialogKind kind);
+static void LayoutExportDialog(const ExportDialogState& ctx, ExportDialogKind kind);
 
 static void UpdateOutputPathTooltips(ExportDialogState* ctx) {
     if (!ctx || !ctx->outputFolderTooltip || !ctx->editOutputFolder) return;
@@ -740,6 +785,43 @@ static COLORREF BlendExportDialogColor(COLORREF a, COLORREF b, double t) {
 
 static COLORREF ExportDialogErrorTextColor() {
     return BlendExportDialogColor(g_theme.panelText, RGB(198, 58, 58), 0.78);
+}
+
+static bool DrawExportDialogButton(const DRAWITEMSTRUCT* item) {
+    if (item->CtlID != IDOK || (item->itemState & ODS_DISABLED))
+        return DrawThemeButton(item);
+    const HDC dc = item->hDC;
+    const int saved = SaveDC(dc);
+    if (!saved) return DrawThemeButton(item);
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    const bool highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+                              (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    const COLORREF text = highContrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) : g_theme.selectionText;
+    const COLORREF background = highContrast ? GetSysColor(COLOR_HIGHLIGHT) : g_theme.selectionBg;
+    const bool pressed = (item->itemState & ODS_SELECTED) != 0;
+    const HBRUSH fill = CreateSolidBrush(pressed && !highContrast ? BlendExportDialogColor(background, text, 0.12) : background);
+    FillRect(dc, &item->rcItem, fill);
+    DeleteObject(fill);
+    if (const auto font = reinterpret_cast<HFONT>(SendMessageW(item->hwndItem, WM_GETFONT, 0, 0)))
+        SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, text);
+    RECT bounds = item->rcItem;
+    const auto caption = ReadDialogText(item->hwndItem);
+    DrawTextW(dc, caption.c_str(), -1, &bounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (item->itemState & ODS_FOCUS) {
+        InflateRect(&bounds, -3, -3);
+        DrawFocusRect(dc, &bounds);
+    }
+    RestoreDC(dc, saved);
+    return true;
+}
+
+static void ApplyExportDialogTheme(HWND window) {
+    // Register the primary button's renderer before the shared theme handles
+    // the other controls. The button keeps the native dialog key handling.
+    (void)ui::themed_push_buttons::Apply(window, g_config.ownerDrawUi, DrawExportDialogButton);
+    ApplyThemeToDialog(window);
 }
 
 static void ClearExportDialogInlineError(ExportDialogState* ctx) {
@@ -1231,6 +1313,14 @@ static std::wstring ReservationLabelForResult(const ExportDialogResult& result) 
 
 static void UpdateReservationSummaryUi(ExportDialogState* ctx) {
     if (!ctx || !ctx->labelReservationList) return;
+    const bool previouslyEmpty = !IsWindowEnabled(ctx->labelReservationList);
+    auto refreshLayout = [&] {
+        if (IsWindowVisible(ctx->hwnd) && previouslyEmpty != ctx->reservedResults.empty()) {
+            LayoutExportDialog(*ctx, GetExportDialogKind(ctx));
+            ClampExportPopupToWorkArea(ctx->hwnd, GetWindow(ctx->hwnd, GW_OWNER));
+            RedrawWindow(ctx->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+    };
     SetWindowTextW(ctx->labelReservationTitle, localization::Format(L"export.reservation_list_title",
         {{L"COUNT", std::to_wstring(ctx->reservedResults.size())}}).c_str());
     int selected = static_cast<int>(SendMessageW(ctx->labelReservationList, LB_GETCURSEL, 0, 0));
@@ -1240,6 +1330,7 @@ static void UpdateReservationSummaryUi(ExportDialogState* ctx) {
                      reinterpret_cast<LPARAM>(localization::Text(L"export.reservation_empty").c_str()));
         EnableWindow(ctx->labelReservationList, FALSE);
         UpdateReservationButtonsUi(ctx);
+        refreshLayout();
         return;
     }
     EnableWindow(ctx->labelReservationList, TRUE);
@@ -1252,6 +1343,7 @@ static void UpdateReservationSummaryUi(ExportDialogState* ctx) {
     SendMessageW(ctx->labelReservationList, LB_SETCURSEL, selected, 0);
     ui::UpdateListBoxHorizontalExtent(ctx->labelReservationList);
     UpdateReservationButtonsUi(ctx);
+    refreshLayout();
 }
 
 static std::wstring OutputExtensionForKind(const ExportDialogState* ctx, ExportDialogKind kind) {
@@ -1548,22 +1640,18 @@ static void UpdateExportDialogUi(ExportDialogState* ctx) {
     ShowWindow(ctx->btnSaveClroNormalizationDefault,
                showFormat && IsExportDlgChecked(ctx->radioMarkupMd) ? SW_SHOW : SW_HIDE);
 
-    if (ctx->radioMathKeep) {
-        SetWindowTextW(ctx->radioMathKeep, (kind == ExportDialogKind::NoteMarkup) ? L"形式に当てはめる" : L"そのまま");
-    }
+    SetWindowTextW(ctx->radioMathKeep, localization::Text(
+        kind == ExportDialogKind::NoteMarkup ? L"export.math_keep_markup" : L"export.keep").c_str());
 
     if (showPageSpec) {
-        SetWindowTextW(ctx->labelPageExample, L"ページ指定例: 1,2,6 / 4a,1a,1 / 1[0:0:360:540]");
+        SetWindowTextW(ctx->labelPageExample, localization::Text(L"export.page_spec_example").c_str());
     } else if (showPageNumber) {
-        SetWindowTextW(ctx->labelPageExample, L"ページ番号例: 3");
+        SetWindowTextW(ctx->labelPageExample, localization::Text(L"export.page_number_example").c_str());
     }
 
     UpdateExportDialogSizeUi(ctx, /*changedId=*/0);
-    if (ctx->actionLayoutKind != kind) {
-        ctx->actionLayoutKind = kind;
-        LayoutExportActions(*ctx, kind);
-        if (IsWindowVisible(ctx->hwnd)) ClampExportPopupToWorkArea(ctx->hwnd, GetWindow(ctx->hwnd, GW_OWNER));
-    }
+    LayoutExportDialog(*ctx, kind);
+    if (IsWindowVisible(ctx->hwnd)) ClampExportPopupToWorkArea(ctx->hwnd, GetWindow(ctx->hwnd, GW_OWNER));
 
     InvalidateRect(ctx->hwnd, nullptr, TRUE);
     UpdateWindow(ctx->hwnd);
@@ -1898,67 +1986,197 @@ static void ExecuteReservations(ExportDialogState* ctx, const std::vector<Export
     ExecuteUnifiedExports(GetWindow(ctx->hwnd, GW_OWNER), results);
 }
 
-static void LayoutExportActions(const ExportDialogState& ctx, ExportDialogKind kind) {
+static void LayoutExportDialog(const ExportDialogState& ctx, ExportDialogKind kind) {
     const HWND window = ctx.hwnd;
-    const int margin = ExportUiPixels(window, 12);
-    const int gap = ExportUiPixels(window, 8);
-    const auto current = {GetDlgItem(window, IDOK), ctx.btnSet, ctx.btnQuickActions};
-    const auto execute = {ctx.btnUpdateReservation, ctx.btnMergeReservations, ctx.btnExecuteAll};
-    const HWND close = GetDlgItem(window, IDCANCEL);
+    const auto px = [window](int dip) { return ExportUiPixels(window, dip); };
+    const int margin = px(18), gap = px(8), columnGap = px(28);
+    const HWND run = GetDlgItem(window, IDOK), close = GetDlgItem(window, IDCANCEL);
+    const auto queue = {ctx.btnUpdateReservation, ctx.btnMergeReservations, ctx.btnExecuteAll};
+    const auto browse = ExportButtonSize(ctx.btnBrowseOutputFolder);
+    const auto primary = ExportButtonSize(run);
     const auto closeSize = ExportButtonSize(close);
-    const int width = std::max({540, ExportButtonRowWidth(current, gap),
-                               ExportButtonRowWidth(execute, gap) + static_cast<int>(closeSize.cx) + 2 * gap});
+    MONITORINFO monitor{sizeof(monitor)};
+    int preferred = px(700);
+    if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        preferred = std::min(preferred, static_cast<int>(monitor.rcWork.right - monitor.rcWork.left) -
+                                       2 * margin - px(20));
+    }
+    const int width = std::max({px(540), preferred,
+                               ExportButtonRowWidth(queue, gap) + static_cast<int>(closeSize.cx) + 2 * gap});
+    const int edge = margin + width, half = (width - columnGap) / 2;
+    const int right = edge - half;
+    const int line = static_cast<int>(ExportTextSize(run, L"Ag").cy);
+    const int row = std::max(px(24), line + px(7));
+    const int title = std::max(px(24), line + px(8));
+    const int sectionSpace = px(14);
+    const auto move = [](HWND control, int x, int y, int w, int h) {
+        MoveWindow(control, x, y, std::max(1, w), std::max(1, h), FALSE);
+    };
+    const auto labeled = [&](HWND label, HWND control, int x, int y, int available, int controlHeight) {
+        const int offset = static_cast<int>(ExportTextSize(label, ReadDialogText(label)).cx) + gap;
+        move(label, x, y + (row - line) / 2, offset - gap, line + px(2));
+        move(control, x + offset, y, available - offset, controlHeight);
+    };
+    const auto radios = [&](std::initializer_list<HWND> controls, int x, int y, int available) {
+        int offset = 0;
+        for (HWND control : controls) {
+            const auto textWidth = static_cast<int>(ExportTextSize(control, ReadDialogText(control)).cx);
+            const int w = std::min(available, textWidth + px(24));
+            if (offset && offset + w > available) {
+                offset = 0;
+                y += row;
+            }
+            move(control, x + offset, y, w, row);
+            offset += w + gap;
+        }
+        return y + row;
+    };
+    const auto check = [&](HWND control, int x, int y, int available) {
+        const auto textWidth = static_cast<int>(ExportTextSize(control, ReadDialogText(control)).cx);
+        const int height = textWidth + px(24) > available ? std::max(row, 2 * line + px(6)) : row;
+        move(control, x, y, available, height);
+        return y + height;
+    };
+    const auto shown = [](HWND control) {
+        return (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE) != 0;
+    };
+    const bool pdf = IsPdfExportKind(kind);
+    const bool png = kind == ExportDialogKind::PdfPng;
+    const bool markup = kind == ExportDialogKind::NoteMarkup;
 
-    RECT folder{}, name{};
-    GetWindowRect(ctx.editOutputFolder, &folder);
-    GetWindowRect(ctx.editOutputName, &name);
-    MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&folder), 2);
-    MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&name), 2);
-    const int fieldX = margin + std::max(95, static_cast<int>(std::max(
+    int y = margin;
+    move(ctx.headingContent, margin, y, width, title);
+    y += title;
+    const int typeWidth = std::max(px(80), static_cast<int>(ExportButtonSize(ctx.topNote).cx));
+    const int typeHeight = std::max(row, static_cast<int>(ExportButtonSize(ctx.topNote).cy));
+    move(ctx.topPdf, margin, y, typeWidth, typeHeight);
+    move(ctx.topNote, margin + typeWidth + gap / 2, y, typeWidth, typeHeight);
+    const int formatX = margin + 2 * typeWidth + 2 * gap;
+    y = std::max(y + typeHeight, (pdf ? radios({ctx.pdfAll, ctx.pdfPng}, formatX, y, edge - formatX)
+                                     : radios({ctx.noteText, ctx.noteMarkup}, formatX, y, edge - formatX)));
+    y += sectionSpace;
+
+    SetWindowTextW(ctx.headingOptions, localization::Text(
+        pdf ? L"export.heading_page_size" : L"export.heading_note_content").c_str());
+    SetWindowTextW(ctx.headingAppearance, localization::Text(
+        pdf ? L"export.heading_annotations" : L"export.heading_note_format").c_str());
+    move(ctx.headingOptions, margin, y, half, title);
+    move(ctx.headingAppearance, right, y, half, title);
+    y += title;
+    int leftY = y, rightY = y;
+    if (pdf) {
+        labeled(png ? ctx.labelPageNumber : ctx.labelPageSpec,
+                png ? ctx.editPageNumber : ctx.editPageSpec, margin, leftY,
+                png ? std::min(half, px(182)) : half, row);
+        leftY += row + px(3);
+        const int hintHeight = static_cast<int>(ExportTextSize(
+            ctx.labelPageExample, ReadDialogText(ctx.labelPageExample)).cx) > half ? 2 * line + px(3) : line + px(3);
+        move(ctx.labelPageExample, margin, leftY, half, hintHeight);
+        leftY += hintHeight + gap;
+        move(ctx.labelOutSize, margin, leftY, half, line + px(3));
+        leftY += line + px(3);
+        leftY = radios({ctx.radioOutSizeHalf, ctx.radioOutSizeOne,
+                        ctx.radioOutSizeTwo, ctx.radioOutSizeCustom}, margin, leftY, half);
+        const int sizeField = (half - gap) / 2;
+        labeled(ctx.labelOutSizeW, ctx.editOutSizeW, margin, leftY, sizeField, row);
+        labeled(ctx.labelOutSizeH, ctx.editOutSizeH, margin + sizeField + gap, leftY,
+                half - sizeField - gap, row);
+        leftY += row + px(4);
+        move(ctx.labelOutSizeMm, margin, leftY, half, line + px(3));
+        leftY += line + px(3) + gap / 2;
+        if (!png) {
+            labeled(ctx.labelPaper, ctx.comboPaper, margin, leftY, half, px(200));
+            leftY += row;
+        }
+
+        move(ctx.labelAnnot, right, rightY, half, line + px(3));
+        rightY += line + px(3);
+        rightY = radios({ctx.radioAnnotYes, ctx.radioAnnotNo}, right, rightY, half);
+        if (png) {
+            rightY += gap;
+            move(ctx.labelPngStyle, right, rightY, half, line + px(3));
+            rightY += line + px(3);
+            rightY = radios({ctx.radioPngStylePdf, ctx.radioPngStyleViewer}, right, rightY, half);
+        } else {
+            for (HWND control : {ctx.checkEmbedEditableData, ctx.checkKeepPageRotation,
+                                 ctx.checkStandardText, ctx.checkMatchPdfPaneTextLayout})
+                rightY = check(control, right, rightY, half);
+            rightY += gap / 2;
+            move(ctx.labelTextColor, right, rightY, half, line + px(3));
+            rightY += line + px(4);
+            const int swatchWidth = px(76);
+            move(ctx.comboTextColor, right, rightY, half - swatchWidth - gap, px(180));
+            move(ctx.editTextColorBackground, edge - swatchWidth, rightY, swatchWidth, row);
+            rightY += row;
+        }
+    } else {
+        move(ctx.labelMath, margin, leftY, half, line + px(3));
+        leftY += line + px(3);
+        leftY = radios({ctx.radioMathKeep, ctx.radioMathReplace}, margin, leftY, half);
+        if (shown(ctx.editMathPlaceholder)) {
+            labeled(ctx.labelMathPlaceholder, ctx.editMathPlaceholder, margin, leftY, half, row);
+            leftY += row;
+        }
+        leftY = check(ctx.checkIncludeComments, margin, leftY, half);
+        if (markup) {
+            move(ctx.labelMarkupFormat, right, rightY, half, line + px(3));
+            rightY += line + px(3);
+            rightY = radios({ctx.radioMarkupMd, ctx.radioMarkupHtml}, right, rightY, half);
+            for (HWND control : {ctx.checkTitleHeading, ctx.checkShiftHeadings, ctx.checkNormalizeClroSyntax}) {
+                if (shown(control)) rightY = check(control, right, rightY, half);
+            }
+            if (shown(ctx.btnSaveClroNormalizationDefault)) {
+                rightY += gap / 2;
+                const auto size = ExportButtonSize(ctx.btnSaveClroNormalizationDefault);
+                move(ctx.btnSaveClroNormalizationDefault, right, rightY, std::min(half, static_cast<int>(size.cx)), size.cy);
+                rightY += size.cy;
+            }
+        } else {
+            rightY = check(ctx.checkStripMarkup, right, rightY, half);
+        }
+    }
+
+    y = std::max(leftY, rightY) + sectionSpace;
+    move(ctx.headingDestination, margin, y, width, title);
+    y += title;
+    const int fieldX = margin + std::max(px(115), static_cast<int>(std::max(
         ExportTextSize(ctx.labelOutputFolder, ReadDialogText(ctx.labelOutputFolder)).cx,
         ExportTextSize(ctx.labelOutputName, ReadDialogText(ctx.labelOutputName)).cx)) + gap);
-    const auto browse = ExportButtonSize(ctx.btnBrowseOutputFolder);
-    const int browseX = margin + width - browse.cx;
-    MoveWindow(ctx.labelOutputFolder, margin, folder.top + 2, fieldX - margin - gap, folder.bottom - folder.top, FALSE);
-    MoveWindow(ctx.labelOutputName, margin, name.top + 2, fieldX - margin - gap, name.bottom - name.top, FALSE);
-    MoveWindow(ctx.editOutputFolder, fieldX, folder.top, browseX - fieldX - gap, folder.bottom - folder.top, FALSE);
-    MoveWindow(ctx.editOutputName, fieldX, name.top, margin + width - fieldX, name.bottom - name.top, FALSE);
-    MoveWindow(ctx.btnBrowseOutputFolder, browseX, folder.top + (folder.bottom - folder.top - browse.cy) / 2,
-               browse.cx, browse.cy, FALSE);
+    const int fieldHeight = std::max(row, static_cast<int>(browse.cy));
+    move(ctx.labelOutputFolder, margin, y + (fieldHeight - line) / 2, fieldX - margin - gap, line + px(2));
+    move(ctx.editOutputFolder, fieldX, y, edge - browse.cx - gap - fieldX, fieldHeight);
+    move(ctx.btnBrowseOutputFolder, edge - browse.cx, y, browse.cx, fieldHeight);
+    y += fieldHeight + px(4);
+    move(ctx.labelOutputName, margin, y + (fieldHeight - line) / 2, fieldX - margin - gap, line + px(2));
+    move(ctx.editOutputName, fieldX, y, edge - fieldX, fieldHeight);
+    y += fieldHeight + px(3);
+    const int errorHeight = 2 * line + px(2);
+    move(ctx.labelInlineError, fieldX, y, edge - fieldX, errorHeight);
+    y += errorHeight + px(3);
 
-    RECT defaults{};
-    GetWindowRect(ctx.btnSaveClroNormalizationDefault, &defaults);
-    MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&defaults), 2);
-    const auto defaultSize = ExportButtonSize(ctx.btnSaveClroNormalizationDefault);
-    MoveWindow(ctx.btnSaveClroNormalizationDefault, margin, defaults.top, defaultSize.cx, defaultSize.cy, FALSE);
+    const auto quick = ExportButtonSize(ctx.btnQuickActions);
+    const auto reserve = ExportButtonSize(ctx.btnSet);
+    const int actionHeight = std::max({static_cast<int>(quick.cy), static_cast<int>(reserve.cy), px(32)});
+    const int primaryWidth = std::max(px(116), static_cast<int>(primary.cx));
+    move(ctx.btnQuickActions, margin, y, quick.cx, actionHeight);
+    move(ctx.btnSet, edge - primaryWidth - gap - reserve.cx, y, reserve.cx, actionHeight);
+    move(run, edge - primaryWidth, y, primaryWidth, actionHeight);
+    y += actionHeight + sectionSpace;
 
-    HWND lastOption = ctx.editTextColorBackground;
-    if (kind == ExportDialogKind::PdfPng) lastOption = ctx.radioPngStyleViewer;
-    if (kind == ExportDialogKind::NoteText) lastOption = ctx.checkStripMarkup;
-    if (kind == ExportDialogKind::NoteMarkup) lastOption = ctx.btnSaveClroNormalizationDefault;
-    RECT option{};
-    GetWindowRect(lastOption, &option);
-    MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&option), 2);
-    const int errorY = option.bottom + gap;
-    const int errorHeight = std::max(28, 2 * static_cast<int>(ExportTextSize(close, L"Ag").cy));
-    MoveWindow(ctx.labelInlineError, margin, errorY, width, errorHeight, FALSE);
-    int y = errorY + errorHeight + gap;
-    y += PlaceExportButtonRow(current, margin, y, gap) + 2 * gap;
-    MoveWindow(ctx.reservationDivider, margin, y, width, 2, FALSE);
-    y += gap + 2;
-    const auto queueActionsSize = ExportButtonSize(ctx.btnQueueActions);
-    const int titleHeight = static_cast<int>(ExportTextSize(ctx.labelReservationTitle, L"Ag").cy);
-    MoveWindow(ctx.labelReservationTitle, margin, y + (queueActionsSize.cy - titleHeight) / 2,
-               width - queueActionsSize.cx - gap, titleHeight, FALSE);
-    MoveWindow(ctx.btnQueueActions, margin + width - queueActionsSize.cx, y,
-               queueActionsSize.cx, queueActionsSize.cy, FALSE);
-    y += queueActionsSize.cy + gap / 2;
-    const int listHeight = std::max(54, 3 * static_cast<int>(SendMessageW(ctx.labelReservationList, LB_GETITEMHEIGHT, 0, 0)) + 4);
-    MoveWindow(ctx.labelReservationList, margin, y, width, listHeight, FALSE);
-    y += listHeight + gap;
-    const int executionHeight = PlaceExportButtonRow(execute, margin, y, gap);
-    MoveWindow(close, margin + width - closeSize.cx, y, closeSize.cx, std::max(executionHeight, static_cast<int>(closeSize.cy)), FALSE);
-    ResizeExportClient(window, width + 2 * margin, y + std::max(executionHeight, static_cast<int>(closeSize.cy)) + margin);
+    move(ctx.reservationDivider, margin, y, width, px(2));
+    y += gap + px(2);
+    const auto queueActions = ExportButtonSize(ctx.btnQueueActions);
+    move(ctx.labelReservationTitle, margin, y + (queueActions.cy - line) / 2,
+         width - queueActions.cx - gap, title);
+    move(ctx.btnQueueActions, edge - queueActions.cx, y, queueActions.cx, queueActions.cy);
+    y += queueActions.cy + gap / 2;
+    const int item = std::max(row - px(4), static_cast<int>(SendMessageW(ctx.labelReservationList, LB_GETITEMHEIGHT, 0, 0)));
+    const int queueHeight = ctx.reservedResults.empty() ? item + px(7) : 3 * item + px(5);
+    move(ctx.labelReservationList, margin, y, width, queueHeight);
+    y += queueHeight + gap;
+    const int footer = PlaceExportButtonRow(queue, margin, y, gap);
+    move(close, edge - closeSize.cx, y, closeSize.cx, std::max(footer, static_cast<int>(closeSize.cy)));
+    ResizeExportClient(window, width + 2 * margin, y + std::max(footer, static_cast<int>(closeSize.cy)) + margin);
 }
 
 static void ShowExportActionsMenu(const ExportDialogState& ctx, bool queue) {
@@ -2004,53 +2222,251 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         SetWindowLongPtrW(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx));
         ctx->hwnd = hWnd;
 
-        const int margin = 12;
-        const int row1Y = 10;
-        const int row2Y = 39;
-        const int rowH = 26;
-        const int outputFolderY = 70;
-        const int outputNameY = 98;
-        const int optY = 129;
-        const int outSizeY = optY + 78;
-        const int outSizeMmY = outSizeY + 52;
-        const int paperY = outSizeY + 74;
-        const int pngStyleY = outSizeY + 102;
-        const int stdTextY = pngStyleY; // PNG style and PDF annotation options are mutually exclusive.
-
         ctx->topPdf = CreateWindowExW(0, L"BUTTON", L"PDF",
                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON | BS_PUSHLIKE,
-                                      margin, row1Y, 80, rowH, hWnd, reinterpret_cast<HMENU>(kExportDlgIdTopPdf),
+                                      0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdTopPdf),
                                       cs->hInstance, nullptr);
         ctx->topNote = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.note").c_str(),
                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON | BS_PUSHLIKE,
-                                       margin + 90, row1Y, 80, rowH, hWnd, reinterpret_cast<HMENU>(kExportDlgIdTopNote),
+                                       0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdTopNote),
                                        cs->hInstance, nullptr);
 
         ctx->pdfAll = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.annotated_pdf").c_str(),
                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-                                      margin, row2Y, 150, rowH, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPdfAll),
+                                      0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPdfAll),
                                       cs->hInstance, nullptr);
         ctx->pdfPng = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.single_page_png").c_str(),
                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                                      margin + 160, row2Y, 150, rowH, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPdfPng),
+                                      0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPdfPng),
                                       cs->hInstance, nullptr);
 
         ctx->noteText = CreateWindowExW(0, L"BUTTON", L"txt",
                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-                                        margin, row2Y, 100, rowH, hWnd, reinterpret_cast<HMENU>(kExportDlgIdNoteText),
+                                        0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdNoteText),
                                         cs->hInstance, nullptr);
         ctx->noteMarkup = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.markup").c_str(),
                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                                          margin + 110, row2Y, 150, rowH, hWnd, reinterpret_cast<HMENU>(kExportDlgIdNoteMarkup),
+                                          0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdNoteMarkup),
                                           cs->hInstance, nullptr);
+
+        ctx->labelPageSpec = CreateWindowExW(0, L"STATIC", localization::Text(L"export.page_spec_label").c_str(),
+                                             WS_CHILD | WS_VISIBLE,
+                                             0, 0, 0, 0, hWnd, nullptr,
+                                             cs->hInstance, nullptr);
+        ctx->editPageSpec = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",
+                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                            0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPageSpec),
+                                            cs->hInstance, nullptr);
+
+        ctx->labelPageNumber = CreateWindowExW(0, L"STATIC", localization::Text(L"export.page_number_label").c_str(),
+                                               WS_CHILD | WS_VISIBLE,
+                                               0, 0, 0, 0, hWnd, nullptr,
+                                               cs->hInstance, nullptr);
+        ctx->editPageNumber = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",
+                                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
+                                              0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPageNumber),
+                                              cs->hInstance, nullptr);
+
+        ctx->labelPageExample = CreateWindowExW(0, L"STATIC", L"",
+                                                WS_CHILD | WS_VISIBLE,
+                                                0, 0, 0, 0, hWnd, nullptr,
+                                                cs->hInstance, nullptr);
+
+        ctx->labelOutSize = CreateWindowExW(0, L"STATIC", localization::Text(L"export.output_size_label").c_str(),
+                                            WS_CHILD | WS_VISIBLE,
+                                            0, 0, 0, 0, hWnd, nullptr,
+                                            cs->hInstance, nullptr);
+        ctx->radioOutSizeHalf = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.half").c_str(),
+                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+                                                0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeHalf),
+                                                cs->hInstance, nullptr);
+        ctx->radioOutSizeOne = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.original_recommended").c_str(),
+                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                                               0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeOne),
+                                               cs->hInstance, nullptr);
+        ctx->radioOutSizeTwo = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.double").c_str(),
+                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                                               0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeTwo),
+                                               cs->hInstance, nullptr);
+        ctx->radioOutSizeCustom = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.custom").c_str(),
+                                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                                                  0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeCustom),
+                                                  cs->hInstance, nullptr);
+
+        ctx->labelOutSizeW = CreateWindowExW(0, L"STATIC", localization::Text(L"export.width_label").c_str(),
+                                             WS_CHILD | WS_VISIBLE,
+                                             0, 0, 0, 0, hWnd, nullptr,
+                                             cs->hInstance, nullptr);
+        ctx->editOutSizeW = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                            0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeW),
+                                            cs->hInstance, nullptr);
+        ctx->labelOutSizeH = CreateWindowExW(0, L"STATIC", localization::Text(L"export.height_label").c_str(),
+                                             WS_CHILD | WS_VISIBLE,
+                                             0, 0, 0, 0, hWnd, nullptr,
+                                             cs->hInstance, nullptr);
+        ctx->editOutSizeH = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                            0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeH),
+                                            cs->hInstance, nullptr);
+
+        ctx->labelOutSizeMm = CreateWindowExW(0, L"STATIC", L"",
+                                              WS_CHILD | WS_VISIBLE,
+                                              0, 0, 0, 0, hWnd, nullptr,
+                                              cs->hInstance, nullptr);
+
+        ctx->labelPaper = CreateWindowExW(0, L"STATIC", localization::Text(L"export.paper_label").c_str(),
+                                          WS_CHILD | WS_VISIBLE,
+                                          0, 0, 0, 0, hWnd, nullptr,
+                                          cs->hInstance, nullptr);
+        ctx->comboPaper = CreateWindowExW(0, L"COMBOBOX", L"",
+                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                          0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPaperCombo),
+                                          cs->hInstance, nullptr);
+
+        ctx->labelAnnot = CreateWindowExW(0, L"STATIC", localization::Text(L"export.annotation_label").c_str(),
+                                          WS_CHILD | WS_VISIBLE,
+                                          0, 0, 0, 0, hWnd, nullptr,
+                                          cs->hInstance, nullptr);
+        ctx->radioAnnotYes = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.include").c_str(),
+                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+                                             0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdAnnotYes),
+                                             cs->hInstance, nullptr);
+        ctx->radioAnnotNo = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.exclude").c_str(),
+                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                                            0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdAnnotNo),
+                                            cs->hInstance, nullptr);
+
+        ctx->checkEmbedEditableData = CreateWindowExW(0, L"BUTTON",
+            localization::Text(L"export.embed_editable_annotation_data").c_str(),
+            WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE, 0, 0, 0, 0,
+            hWnd, reinterpret_cast<HMENU>(kExportDlgIdEmbedEditableData), cs->hInstance, nullptr);
+        SendMessageW(ctx->checkEmbedEditableData, BM_SETCHECK, BST_CHECKED, 0);
+
+        ctx->labelPngStyle = CreateWindowExW(0, L"STATIC", localization::Text(L"export.image_style_label").c_str(),
+                                             WS_CHILD | WS_VISIBLE,
+                                             0, 0, 0, 0, hWnd, nullptr,
+                                             cs->hInstance, nullptr);
+        ctx->radioPngStylePdf = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.image_style_pdf").c_str(),
+                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+                                                 0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPngStylePdf),
+                                                 cs->hInstance, nullptr);
+        ctx->radioPngStyleViewer = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.image_style_viewer").c_str(),
+                                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                                                    0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPngStyleViewer),
+                                                    cs->hInstance, nullptr);
+
+        ctx->checkKeepPageRotation = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.rotation.preserve").c_str(),
+            WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE, 0, 0, 0, 0,
+            hWnd, reinterpret_cast<HMENU>(kExportDlgIdKeepPageRotation), cs->hInstance, nullptr);
+        SendMessageW(ctx->checkKeepPageRotation, BM_SETCHECK, BST_CHECKED, 0);
+
+        ctx->checkStandardText = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.standard_text_annotation").c_str(),
+                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                                 0, 0, 0, 0, hWnd,
+                                                 reinterpret_cast<HMENU>(kExportDlgIdStandardText),
+                                                 cs->hInstance, nullptr);
+        ctx->checkMatchPdfPaneTextLayout = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.match_pdf_text_layout").c_str(),
+                                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                                            0, 0, 0, 0, hWnd,
+                                                            reinterpret_cast<HMENU>(kExportDlgIdMatchPdfPaneTextLayout),
+                                                            cs->hInstance, nullptr);
+
+        ctx->labelTextColor = CreateWindowExW(0, L"STATIC", localization::Text(L"export.text_color_label").c_str(),
+            WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hWnd, nullptr, cs->hInstance, nullptr);
+        ctx->comboTextColor = CreateWindowExW(0, L"COMBOBOX", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+            0, 0, 0, 0, hWnd,
+            reinterpret_cast<HMENU>(kExportDlgIdTextColor), cs->hInstance, nullptr);
+        for (const auto* id : {L"export.text_color_marker", L"export.text_color_transparent",
+                              L"export.text_color_auto", L"export.text_color_specified"}) {
+            SendMessageW(ctx->comboTextColor, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(localization::Text(id).c_str()));
+        }
+        SendMessageW(ctx->comboTextColor, CB_SETCURSEL, static_cast<int>(s_lastTextColor.mode), 0);
+        wchar_t backgroundHex[8]{};
+        swprintf_s(backgroundHex, L"#%02X%02X%02X", GetRValue(s_lastTextColor.background),
+                   GetGValue(s_lastTextColor.background), GetBValue(s_lastTextColor.background));
+        ctx->editTextColorBackground = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", backgroundHex,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            0, 0, 0, 0, hWnd,
+            reinterpret_cast<HMENU>(kExportDlgIdTextColorBackground), cs->hInstance, nullptr);
+        SendMessageW(ctx->editTextColorBackground, EM_SETLIMITTEXT, 7, 0);
+
+        ctx->labelMath = CreateWindowExW(0, L"STATIC", localization::Text(L"export.math_label").c_str(),
+                                         WS_CHILD | WS_VISIBLE,
+                                         0, 0, 0, 0, hWnd, nullptr,
+                                         cs->hInstance, nullptr);
+        ctx->radioMathKeep = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.keep").c_str(),
+                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+                                             0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdMathKeep),
+                                             cs->hInstance, nullptr);
+        ctx->radioMathReplace = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.replace").c_str(),
+                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                                                0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdMathReplace),
+                                                cs->hInstance, nullptr);
+        ctx->labelMathPlaceholder = CreateWindowExW(0, L"STATIC", localization::Text(L"export.replacement_label").c_str(),
+                                                    WS_CHILD | WS_VISIBLE,
+                                                    0, 0, 0, 0, hWnd, nullptr,
+                                                    cs->hInstance, nullptr);
+        ctx->editMathPlaceholder = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"[math]",
+                                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                                   0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdMathPlaceholder),
+                                                   cs->hInstance, nullptr);
+
+        ctx->checkIncludeComments = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.include_comments").c_str(),
+                                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                                    0, 0, 0, 0, hWnd,
+                                                    reinterpret_cast<HMENU>(kExportDlgIdIncludeComments),
+                                                    cs->hInstance, nullptr);
+
+        ctx->checkStripMarkup = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.strip_markup").c_str(),
+                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                                0, 0, 0, 0, hWnd,
+                                                reinterpret_cast<HMENU>(kExportDlgIdStripMarkup),
+                                                cs->hInstance, nullptr);
+
+        ctx->labelMarkupFormat = CreateWindowExW(0, L"STATIC", localization::Text(L"export.format_label").c_str(),
+                                                 WS_CHILD | WS_VISIBLE,
+                                                 0, 0, 0, 0, hWnd, nullptr,
+                                                 cs->hInstance, nullptr);
+        ctx->radioMarkupMd = CreateWindowExW(0, L"BUTTON", L"md",
+                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+                                             0, 0, 0, 0, hWnd,
+                                             reinterpret_cast<HMENU>(kExportDlgIdMarkupMd),
+                                             cs->hInstance, nullptr);
+        ctx->radioMarkupHtml = CreateWindowExW(0, L"BUTTON", L"html",
+                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                                               0, 0, 0, 0, hWnd,
+                                               reinterpret_cast<HMENU>(kExportDlgIdMarkupHtml),
+                                               cs->hInstance, nullptr);
+
+        ctx->checkTitleHeading = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.note_title_heading").c_str(),
+                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                                 0, 0, 0, 0, hWnd,
+                                                 reinterpret_cast<HMENU>(kExportDlgIdTitleHeading),
+                                                 cs->hInstance, nullptr);
+        ctx->checkShiftHeadings = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.shift_headings").c_str(),
+                                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                                  0, 0, 0, 0, hWnd,
+                                                  reinterpret_cast<HMENU>(kExportDlgIdShiftHeadings),
+                                                  cs->hInstance, nullptr);
+
+        ctx->checkNormalizeClroSyntax = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.normalize_clro_syntax").c_str(),
+                                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                                       0, 0, 0, 0, hWnd,
+                                                       reinterpret_cast<HMENU>(kExportDlgIdNormalizeClroSyntax), cs->hInstance, nullptr);
+        ctx->btnSaveClroNormalizationDefault = CreateWindowExW(0, L"BUTTON",
+            localization::Text(L"export.save_clro_normalization_default").c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            0, 0, 0, 0, hWnd,
+            reinterpret_cast<HMENU>(kExportDlgIdSaveClroNormalizationDefault), cs->hInstance, nullptr);
 
         ctx->labelOutputFolder = CreateWindowExW(0, L"STATIC", localization::Text(L"export.output_folder_label").c_str(),
                                                  WS_CHILD | WS_VISIBLE,
-                                                 margin, outputFolderY, 90, 20, hWnd, nullptr,
+                                                 0, 0, 0, 0, hWnd, nullptr,
                                                  cs->hInstance, nullptr);
         ctx->editOutputFolder = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                                                margin + 95, outputFolderY - 2, 360, 22, hWnd,
+                                                0, 0, 0, 0, hWnd,
                                                 reinterpret_cast<HMENU>(kExportDlgIdOutputFolder),
                                                 cs->hInstance, nullptr);
         // This is an editable path: keep the complete value for selection/copy,
@@ -2058,16 +2474,16 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         SendMessageW(ctx->editOutputFolder, EM_SETLIMITTEXT, 32767, 0);
         ctx->btnBrowseOutputFolder = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.browse").c_str(),
                                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                                                     margin + 462, outputFolderY - 2, 76, 22, hWnd,
+                                                     0, 0, 0, 0, hWnd,
                                                      reinterpret_cast<HMENU>(kExportDlgIdBrowseOutputFolder),
                                                      cs->hInstance, nullptr);
         ctx->labelOutputName = CreateWindowExW(0, L"STATIC", localization::Text(L"export.output_name_label").c_str(),
                                                WS_CHILD | WS_VISIBLE,
-                                               margin, outputNameY, 90, 20, hWnd, nullptr,
+                                               0, 0, 0, 0, hWnd, nullptr,
                                                cs->hInstance, nullptr);
         ctx->editOutputName = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                                              margin + 95, outputNameY - 2, 373, 22, hWnd,
+                                              0, 0, 0, 0, hWnd,
                                               reinterpret_cast<HMENU>(kExportDlgIdOutputName),
                                               cs->hInstance, nullptr);
 
@@ -2089,230 +2505,28 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             UpdateOutputPathTooltips(ctx);
         }
 
-        ctx->labelPageSpec = CreateWindowExW(0, L"STATIC", localization::Text(L"export.page_spec_label").c_str(),
-                                             WS_CHILD | WS_VISIBLE,
-                                             margin, optY, 80, 20, hWnd, nullptr,
-                                             cs->hInstance, nullptr);
-        ctx->editPageSpec = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",
-                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                                            margin + 90, optY - 2, 220, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPageSpec),
-                                            cs->hInstance, nullptr);
-
-        ctx->labelPageNumber = CreateWindowExW(0, L"STATIC", localization::Text(L"export.page_number_label").c_str(),
-                                               WS_CHILD | WS_VISIBLE,
-                                               margin, optY, 80, 20, hWnd, nullptr,
-                                               cs->hInstance, nullptr);
-        ctx->editPageNumber = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"1",
-                                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
-                                              margin + 90, optY - 2, 80, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPageNumber),
-                                              cs->hInstance, nullptr);
-
-        ctx->labelPageExample = CreateWindowExW(0, L"STATIC", L"",
-                                                WS_CHILD | WS_VISIBLE,
-                                                margin + 90, optY + 24, 360, 20, hWnd, nullptr,
-                                                cs->hInstance, nullptr);
-
-        ctx->labelAnnot = CreateWindowExW(0, L"STATIC", localization::Text(L"export.annotation_label").c_str(),
-                                          WS_CHILD | WS_VISIBLE,
-                                          margin, optY + 52, 80, 20, hWnd, nullptr,
-                                          cs->hInstance, nullptr);
-        ctx->radioAnnotYes = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.include").c_str(),
-                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-                                             margin + 90, optY + 50, 100, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdAnnotYes),
-                                             cs->hInstance, nullptr);
-        ctx->radioAnnotNo = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.exclude").c_str(),
-                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                                            margin + 200, optY + 50, 110, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdAnnotNo),
-                                            cs->hInstance, nullptr);
-
-        ctx->checkEmbedEditableData = CreateWindowExW(0, L"BUTTON",
-            localization::Text(L"export.embed_editable_annotation_data").c_str(),
-            WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, margin + 315, optY + 50, 233, 22,
-            hWnd, reinterpret_cast<HMENU>(kExportDlgIdEmbedEditableData), cs->hInstance, nullptr);
-        SendMessageW(ctx->checkEmbedEditableData, BM_SETCHECK, BST_CHECKED, 0);
-
-        int styleY = pngStyleY;
-        ctx->labelPngStyle = CreateWindowExW(0, L"STATIC", localization::Text(L"export.image_style_label").c_str(),
-                                             WS_CHILD | WS_VISIBLE,
-                                             margin, styleY, 100, 20, hWnd, nullptr,
-                                             cs->hInstance, nullptr);
-        ctx->radioPngStylePdf = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.image_style_pdf").c_str(),
-                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-                                                 margin + 90, styleY, 100, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPngStylePdf),
-                                                 cs->hInstance, nullptr);
-        ctx->radioPngStyleViewer = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.image_style_viewer").c_str(),
-                                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                                                    margin + 200, styleY, 100, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPngStyleViewer),
-                                                    cs->hInstance, nullptr);
-
-        ctx->checkKeepPageRotation = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.rotation.preserve").c_str(),
-            WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, margin + 220, paperY - 2, 250, 22,
-            hWnd, reinterpret_cast<HMENU>(kExportDlgIdKeepPageRotation), cs->hInstance, nullptr);
-        SendMessageW(ctx->checkKeepPageRotation, BM_SETCHECK, BST_CHECKED, 0);
-
-        ctx->labelOutSize = CreateWindowExW(0, L"STATIC", localization::Text(L"export.output_size_label").c_str(),
-                                            WS_CHILD | WS_VISIBLE,
-                                            margin, outSizeY, 100, 20, hWnd, nullptr,
-                                            cs->hInstance, nullptr);
-        ctx->radioOutSizeHalf = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.half").c_str(),
-                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-                                                margin + 90, outSizeY, 70, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeHalf),
-                                                cs->hInstance, nullptr);
-        ctx->radioOutSizeOne = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.original_recommended").c_str(),
-                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                                               margin + 170, outSizeY, 130, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeOne),
-                                               cs->hInstance, nullptr);
-        ctx->radioOutSizeTwo = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.double").c_str(),
-                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                                               margin + 310, outSizeY, 50, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeTwo),
-                                               cs->hInstance, nullptr);
-        ctx->radioOutSizeCustom = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.custom").c_str(),
-                                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                                                  margin + 370, outSizeY, 60, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeCustom),
-                                                  cs->hInstance, nullptr);
-
-        ctx->labelOutSizeW = CreateWindowExW(0, L"STATIC", localization::Text(L"export.width_label").c_str(),
-                                             WS_CHILD | WS_VISIBLE,
-                                             margin, outSizeY + 28, 60, 20, hWnd, nullptr,
-                                             cs->hInstance, nullptr);
-        ctx->editOutSizeW = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                                            margin + 65, outSizeY + 26, 90, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeW),
-                                            cs->hInstance, nullptr);
-        ctx->labelOutSizeH = CreateWindowExW(0, L"STATIC", localization::Text(L"export.height_label").c_str(),
-                                             WS_CHILD | WS_VISIBLE,
-                                             margin + 170, outSizeY + 28, 60, 20, hWnd, nullptr,
-                                             cs->hInstance, nullptr);
-        ctx->editOutSizeH = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                                            margin + 235, outSizeY + 26, 90, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdOutSizeH),
-                                            cs->hInstance, nullptr);
-
-        ctx->labelOutSizeMm = CreateWindowExW(0, L"STATIC", L"",
-                                              WS_CHILD | WS_VISIBLE,
-                                              margin, outSizeMmY, 460, 18, hWnd, nullptr,
-                                              cs->hInstance, nullptr);
-
-        ctx->labelPaper = CreateWindowExW(0, L"STATIC", localization::Text(L"export.paper_label").c_str(),
-                                          WS_CHILD | WS_VISIBLE,
-                                          margin, paperY, 50, 20, hWnd, nullptr,
-                                          cs->hInstance, nullptr);
-        ctx->comboPaper = CreateWindowExW(0, L"COMBOBOX", L"",
-                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                                          margin + 55, paperY - 2, 150, 200, hWnd, reinterpret_cast<HMENU>(kExportDlgIdPaperCombo),
-                                          cs->hInstance, nullptr);
-
-        ctx->checkStandardText = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.standard_text_annotation").c_str(),
-                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                                 margin, stdTextY, 460, 22, hWnd,
-                                                 reinterpret_cast<HMENU>(kExportDlgIdStandardText),
-                                                 cs->hInstance, nullptr);
-        ctx->checkMatchPdfPaneTextLayout = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.match_pdf_text_layout").c_str(),
-                                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                                            margin, stdTextY + 24, 460, 22, hWnd,
-                                                            reinterpret_cast<HMENU>(kExportDlgIdMatchPdfPaneTextLayout),
-                                                            cs->hInstance, nullptr);
-
-        ctx->labelTextColor = CreateWindowExW(0, L"STATIC", localization::Text(L"export.text_color_label").c_str(),
-            WS_CHILD | WS_VISIBLE, margin, stdTextY + 52, 110, 22, hWnd, nullptr, cs->hInstance, nullptr);
-        ctx->comboTextColor = CreateWindowExW(0, L"COMBOBOX", L"",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-            margin + 115, stdTextY + 48, 310, 140, hWnd,
-            reinterpret_cast<HMENU>(kExportDlgIdTextColor), cs->hInstance, nullptr);
-        for (const auto* id : {L"export.text_color_marker", L"export.text_color_transparent",
-                              L"export.text_color_auto", L"export.text_color_specified"}) {
-            SendMessageW(ctx->comboTextColor, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(localization::Text(id).c_str()));
-        }
-        SendMessageW(ctx->comboTextColor, CB_SETCURSEL, static_cast<int>(s_lastTextColor.mode), 0);
-        wchar_t backgroundHex[8]{};
-        swprintf_s(backgroundHex, L"#%02X%02X%02X", GetRValue(s_lastTextColor.background),
-                   GetGValue(s_lastTextColor.background), GetBValue(s_lastTextColor.background));
-        ctx->editTextColorBackground = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", backgroundHex,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-            margin + 435, stdTextY + 48, 100, 22, hWnd,
-            reinterpret_cast<HMENU>(kExportDlgIdTextColorBackground), cs->hInstance, nullptr);
-        SendMessageW(ctx->editTextColorBackground, EM_SETLIMITTEXT, 7, 0);
-
-        ctx->labelMath = CreateWindowExW(0, L"STATIC", localization::Text(L"export.math_label").c_str(),
-                                         WS_CHILD | WS_VISIBLE,
-                                         margin, optY, 80, 20, hWnd, nullptr,
-                                         cs->hInstance, nullptr);
-        ctx->radioMathKeep = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.keep").c_str(),
-                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-                                             margin + 90, optY - 2, 100, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdMathKeep),
-                                             cs->hInstance, nullptr);
-        ctx->radioMathReplace = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.replace").c_str(),
-                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                                                margin + 200, optY - 2, 120, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdMathReplace),
-                                                cs->hInstance, nullptr);
-        ctx->labelMathPlaceholder = CreateWindowExW(0, L"STATIC", localization::Text(L"export.replacement_label").c_str(),
-                                                    WS_CHILD | WS_VISIBLE,
-                                                    margin, optY + 28, 100, 20, hWnd, nullptr,
-                                                    cs->hInstance, nullptr);
-        ctx->editMathPlaceholder = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"[math]",
-                                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                                                   margin + 110, optY + 26, 200, 22, hWnd, reinterpret_cast<HMENU>(kExportDlgIdMathPlaceholder),
-                                                   cs->hInstance, nullptr);
-
-        ctx->checkIncludeComments = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.include_comments").c_str(),
-                                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                                    margin, optY + 52, 220, 22, hWnd,
-                                                    reinterpret_cast<HMENU>(kExportDlgIdIncludeComments),
-                                                    cs->hInstance, nullptr);
-
-        ctx->checkStripMarkup = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.strip_markup").c_str(),
-                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                                margin, optY + 78, 260, 22, hWnd,
-                                                reinterpret_cast<HMENU>(kExportDlgIdStripMarkup),
-                                                cs->hInstance, nullptr);
-
-        ctx->labelMarkupFormat = CreateWindowExW(0, L"STATIC", localization::Text(L"export.format_label").c_str(),
-                                                 WS_CHILD | WS_VISIBLE,
-                                                 margin, optY + 78, 80, 20, hWnd, nullptr,
-                                                 cs->hInstance, nullptr);
-        ctx->radioMarkupMd = CreateWindowExW(0, L"BUTTON", L"md",
-                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-                                             margin + 90, optY + 76, 70, 22, hWnd,
-                                             reinterpret_cast<HMENU>(kExportDlgIdMarkupMd),
-                                             cs->hInstance, nullptr);
-        ctx->radioMarkupHtml = CreateWindowExW(0, L"BUTTON", L"html",
-                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                                               margin + 170, optY + 76, 70, 22, hWnd,
-                                               reinterpret_cast<HMENU>(kExportDlgIdMarkupHtml),
-                                               cs->hInstance, nullptr);
-
-        ctx->checkTitleHeading = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.note_title_heading").c_str(),
-                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                                 margin, optY + 104, 320, 22, hWnd,
-                                                 reinterpret_cast<HMENU>(kExportDlgIdTitleHeading),
-                                                 cs->hInstance, nullptr);
-        ctx->checkShiftHeadings = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.shift_headings").c_str(),
-                                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                                  margin, optY + 132, 260, 22, hWnd,
-                                                  reinterpret_cast<HMENU>(kExportDlgIdShiftHeadings),
-                                                  cs->hInstance, nullptr);
-
-        ctx->checkNormalizeClroSyntax = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.normalize_clro_syntax").c_str(),
-                                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                                       margin, optY + 160, 540, 22, hWnd,
-                                                       reinterpret_cast<HMENU>(kExportDlgIdNormalizeClroSyntax), cs->hInstance, nullptr);
-        ctx->btnSaveClroNormalizationDefault = CreateWindowExW(0, L"BUTTON",
-            localization::Text(L"export.save_clro_normalization_default").c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            margin, optY + 188, 400, 26, hWnd,
-            reinterpret_cast<HMENU>(kExportDlgIdSaveClroNormalizationDefault), cs->hInstance, nullptr);
-
+        auto heading = [&](const wchar_t* key, int id = 0) {
+            return CreateWindowExW(0, L"STATIC", key ? localization::Text(key).c_str() : L"",
+                WS_CHILD | WS_VISIBLE | SS_NOPREFIX, 0, 0, 0, 0, hWnd,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), cs->hInstance, nullptr);
+        };
+        ctx->headingContent = heading(L"export.heading_content", kExportDlgIdHeadingContent);
+        ctx->headingOptions = heading(nullptr);
+        ctx->headingAppearance = heading(nullptr);
+        ctx->headingDestination = heading(L"export.heading_destination", kExportDlgIdHeadingDestination);
         auto action = [&](int id, const wchar_t* textId) {
             return CreateWindowExW(0, L"BUTTON", localization::Text(textId).c_str(),
-                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON,
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP |
+                                       (id == IDOK ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON),
                                    0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                    cs->hInstance, nullptr);
         };
-        HWND okBtn = action(IDOK, L"export.execute");
+        ctx->btnQuickActions = action(kExportDlgIdQuickActions, L"export.quick_actions");
         ctx->btnSet = action(kExportDlgIdSet, L"export.add_to_list");
+        HWND okBtn = action(IDOK, L"export.execute");
         ctx->labelInlineError = CreateWindowExW(0, L"STATIC", L"",
                                                 WS_CHILD, 0, 0, 0, 0, hWnd, nullptr,
                                                 cs->hInstance, nullptr);
-        ctx->btnQuickActions = action(kExportDlgIdQuickActions, L"export.quick_actions");
         ctx->reservationDivider = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ETCHEDHORZ,
                                                    0, 0, 0, 0, hWnd, nullptr, cs->hInstance, nullptr);
         ctx->labelReservationTitle = CreateWindowExW(0, L"STATIC", L"",
@@ -2399,6 +2613,18 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         applyFont(cancelBtn);
         applyFont(ctx->labelReservationTitle);
         applyFont(ctx->labelReservationList);
+        LOGFONTW headings{};
+        if (g_hUIFont && GetObjectW(g_hUIFont, sizeof(headings), &headings)) {
+            headings.lfWeight = FW_BOLD;
+            ctx->headingFont = CreateFontIndirectW(&headings);
+        }
+        for (HWND control : {ctx->headingContent, ctx->headingOptions, ctx->headingAppearance,
+                             ctx->headingDestination, ctx->labelReservationTitle, okBtn}) {
+            if (ctx->headingFont)
+                SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->headingFont), FALSE);
+            else
+                applyFont(control);
+        }
 
         auto attachSilentEdit = [&](HWND h) {
             if (h) SetWindowSubclass(h, ExportDialogEditProc, 1, reinterpret_cast<DWORD_PTR>(ctx));
@@ -2482,12 +2708,20 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         SendMessageW(ctx->labelReservationList, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
         UpdateReservationButtonsUi(ctx);
         UpdateExportDialogUi(ctx);
-        ApplyThemeToDialog(hWnd);
+        ApplyExportDialogTheme(hWnd);
         return 0;
     }
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
+        ApplyExportDialogTheme(hWnd);
         return 0;
+    case WM_DPICHANGED: {
+        const auto& suggested = *reinterpret_cast<const RECT*>(lParam);
+        SetWindowPos(hWnd, nullptr, suggested.left, suggested.top, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (ctx) LayoutExportDialog(*ctx, GetExportDialogKind(ctx));
+        ClampExportPopupToWorkArea(hWnd, GetWindow(hWnd, GW_OWNER));
+        return 0;
+    }
     case WM_ERASEBKGND: {
         HDC hdc = reinterpret_cast<HDC>(wParam);
         RECT rc{};
@@ -2509,6 +2743,8 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             return reinterpret_cast<LRESULT>(g_hThemePanelBrush ? g_hThemePanelBrush : GetSysColorBrush(COLOR_WINDOW));
         }
         const LRESULT brush = ThemeCtlColorPanel(ctl, hdc);
+        if (ctx && ctl == ctx->labelPageExample)
+            SetTextColor(hdc, BlendExportDialogColor(g_theme.panelText, g_theme.panelBg, 0.25));
         if (ctx && ctx->noteApplicability) {
             const auto& applicability = *ctx->noteApplicability;
             const bool mathControl = ctl == ctx->labelMath || ctl == ctx->radioMathKeep ||

@@ -362,15 +362,76 @@ static bool ShowDirectoryHierarchyPopup(HWND owner,
     return true;
 }
 
+static bool ShowUnlistedSessionFileContextMenu(HWND list, LPARAM lParam) {
+    const auto count = SendMessageW(list, LB_GETCOUNT, 0, 0);
+    if (count <= static_cast<LRESULT>(g_sessions.size())) return false;
+    const auto target = ui::context_menu::ResolveListBoxContextTarget(
+        list, lParam, static_cast<size_t>(count), lParam == -1,
+        ui::context_menu::ListBoxContextOptions{false, -1, false});
+    if (!target) return false;
+    const auto file = UnlistedSessionFileAt(target->index);
+    if (!file) return false;
+
+    HWND owner = GetParent(list);
+    if (!owner) return true;
+    const auto sessionPath = g_currentSessionPath;
+    const auto previous = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    SendMessageW(list, LB_SETCURSEL, target->index, 0);
+    if (previous != target->index && file->hasSameNamedPdf) {
+        ShowSoftNotice(owner, localization::Text(L"ui.directory_list.possibly_converted"));
+    }
+    ui::context_menu::PopupMenu menu;
+    if (!menu) return true;
+    constexpr UINT kReadOnly = 1;
+    constexpr UINT kExplorer = 2;
+    constexpr UINT kCopyPath = 3;
+    ui::context_menu::AppendPathContextMenuItems(menu.get(), {
+        {kReadOnly, localization::Text(L"ui.directory_list.open_readonly.default").c_str()},
+        {kExplorer, localization::Text(L"ui.directory_list.9208055ca154").c_str()},
+        {kCopyPath, localization::Text(L"ui.directory_list.9806c16958b1").c_str()},
+    });
+    const UINT command = menu.TrackCommand(owner, target->screenPoint,
+                                           TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY);
+    menu.Close();
+    if (!command || g_currentSessionPath != sessionPath) return true;
+
+    // Recheck the local file and its ancestors after the menu has closed.
+    const auto root = identity_path_scope::LocalPath(sessionPath);
+    const auto pathText = file->path.wstring();
+    const auto path = identity_path_scope::LocalPath(pathText);
+    DWORD attrs = 0;
+    if (!root || !path || !identity_path_scope::Below(*path, *root) ||
+        !identity_path_scope::NoReparseAncestors(*path) ||
+        !TryGetPathAttributesWin32(file->path, &attrs) ||
+        (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        ShowSoftNotice(owner, localization::Text(L"readonly.file.unreadable"), SoftNoticeKind::Warning);
+        return true;
+    }
+    if (command == kReadOnly) (void)LaunchReadOnlyViewerForFile(owner, pathText);
+    if (command == kExplorer) (void)ShowPathInExplorer(owner, pathText);
+    if (command == kCopyPath) (void)CopyPathToClipboard(owner, pathText);
+    return true;
+}
+
+static bool ActivateUnlistedSessionRow(HWND list) {
+    const auto selected = static_cast<int>(SendMessageW(list, LB_GETCURSEL, 0, 0));
+    return ToggleUnlistedSessionFiles(selected) || ShowUnlistedSessionFileContextMenu(list, -1);
+}
+
 static bool ShowDirectoryListContextMenu(HWND list, LPARAM lParam) {
     if (list != g_hLectureList && list != g_hSessionList) return false;
     HWND owner = list ? GetParent(list) : nullptr;
     if (!owner) return false;
     const bool isLectureList = (list == g_hLectureList);
+    if (!isLectureList && ShowUnlistedSessionFileContextMenu(list, lParam)) return true;
 
     const int logicalIndex = CurrentLogicalListIndex(list);
     const bool keyboardInvocation = lParam == -1;
     if (keyboardInvocation) {
+        const int row = static_cast<int>(SendMessageW(list, LB_GETCURSEL, 0, 0));
+        if (!isLectureList && IsUnlistedSessionFilesHeading(row)) {
+            return ShowEmptyWorkspaceListContextMenu(list, lParam);
+        }
         if (logicalIndex >= 0) SendMessageW(list, LB_SETCURSEL, static_cast<WPARAM>(logicalIndex), 0);
     }
     const std::size_t itemCount = isLectureList ? g_lectures.size() : g_sessions.size();

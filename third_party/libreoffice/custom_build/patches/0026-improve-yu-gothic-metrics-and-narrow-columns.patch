@@ -1,20 +1,24 @@
-diff --git a/sw/source/core/txtnode/fntcache.cxx b/sw/source/core/txtnode/fntcache.cxx
---- a/sw/source/core/txtnode/fntcache.cxx
-+++ b/sw/source/core/txtnode/fntcache.cxx
-@@ -287,7 +287,8 @@ static sal_uInt16 lcl_ApplyCjkHeightAdjustment(sal_uInt16 nBase, const SwViewSh
-             // Word uses substantially tighter metrics for Yu Gothic than the generic CJK
+diff --git a/sw/source/core/text/itrform2.cxx b/sw/source/core/text/itrform2.cxx
+index 0b529ac..78da40e 100644
+--- a/sw/source/core/text/itrform2.cxx
++++ b/sw/source/core/text/itrform2.cxx
+@@ -879,8 +879,10 @@ void SwTextFormatter::CalcAscent( SwTextFormatInfo &rInf, SwLinePortion *pPor )
              // compatibility correction. The generic 127% factor adds rows and pages to DOCX
              // tables made by current Word versions.
--            if (rDev.GetFont().GetFamilyName().equalsIgnoreAsciiCase(u"Yu Gothic"))
-+            const OUString& rFamilyName = rDev.GetFont().GetFamilyName();
-+            if (rFamilyName.equalsIgnoreAsciiCase(u"Yu Gothic") || rFamilyName == u"游ゴシック")
-                 return (nBase * 108) / 100;
-             return (nBase * 127) / 100;
-         }
+             const SwFont* pFnt = rInf.GetFont();
++            const OUString* pFamilyName = pFnt ? &pFnt->GetName(pFnt->GetActual()) : nullptr;
+             const bool bTightCjkFont
+-                = pFnt && pFnt->GetName(pFnt->GetActual()).equalsIgnoreAsciiCase(u"Yu Gothic");
++                = pFamilyName
++                  && (pFamilyName->equalsIgnoreAsciiCase(u"Yu Gothic") || *pFamilyName == u"游ゴシック");
+             sal_uInt16 nAdjustedHeight = (nHeight * (bTightCjkFont ? 108 : 127)) / 100;
+             sal_uInt16 nAdjustedAscent = nAdjustedHeight - (nHeight - nAscent);
+             return std::make_tuple(nAdjustedHeight, nAdjustedAscent);
 diff --git a/sw/source/writerfilter/dmapper/DomainMapper.cxx b/sw/source/writerfilter/dmapper/DomainMapper.cxx
+index f62d602..596e79f 100644
 --- a/sw/source/writerfilter/dmapper/DomainMapper.cxx
 +++ b/sw/source/writerfilter/dmapper/DomainMapper.cxx
-@@ -2882,7 +2882,15 @@ void DomainMapper::lcl_sprm(Sprm& rSprm)
+@@ -2914,7 +2914,15 @@ void DomainMapper::sprmWithProps( Sprm& rSprm, const PropertyMapPtr& rContext )
                  {
                      pSectionContext->SetEvenlySpaced( true );
                      pSectionContext->SetColumnCount( nColumnCount );
@@ -31,7 +35,7 @@ diff --git a/sw/source/writerfilter/dmapper/DomainMapper.cxx b/sw/source/writerf
                      pSectionContext->SetSeparatorLine( pSectHdl->IsSeparator() );
                  }
                  else if( !pSectHdl->GetColumns().empty() )
-@@ -2903,7 +2911,12 @@ void DomainMapper::lcl_sprm(Sprm& rSprm)
+@@ -2935,7 +2943,12 @@ void DomainMapper::sprmWithProps( Sprm& rSprm, const PropertyMapPtr& rContext )
                  else if( nColumnCount )
                  {
                      pSectionContext->SetColumnCount( nColumnCount );

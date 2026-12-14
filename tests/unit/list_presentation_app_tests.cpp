@@ -318,6 +318,14 @@ static void CheckListScroll() {
         assert(SetWindowSubclass(list, ObserveControl, observer, reinterpret_cast<DWORD_PTR>(&observations[i])));
     }
     assert(SetWindowSubclass(g_hMainWnd, ObserveListRendering, 4936, reinterpret_cast<DWORD_PTR>(&rendering)));
+    const auto beforeSelection = observations[4];
+    SelectAnnotPanelAnnotationByIndex(260);
+    assert(SendMessageW(g_hAnnotList, LB_GETCURSEL, 0, 0) == 260);
+    assert(SendMessageW(g_hAnnotList, LB_GETTOPINDEX, 0, 0) == 100);
+    assert(observations[4].disables == beforeSelection.disables + 1 &&
+           observations[4].enables == beforeSelection.enables + 1);
+    SelectAnnotPanelAnnotationByIndex(10);
+    UpdateWindow(g_hAnnotList);
     // Interleave unit deltas among all five real controls: fractional input
     // from one pane must never be completed by a different pane's packet.
     for (int packet = 0; packet < 120; ++packet) {
@@ -342,6 +350,28 @@ static void CheckListScroll() {
     }
     for (size_t i = 0; i < 5; ++i) {
         SendMessageW(lists[i], LB_SETTOPINDEX, 100, 0);
+        // A diagonal touchpad gesture can interleave wheel messages on both
+        // axes. An app update that leaves the same row at the top can also
+        // arrive in the middle of a vertical gesture.
+        for (int packet = 0; packet < WHEEL_DELTA; ++packet) {
+            const auto top = SendMessageW(lists[i], LB_GETTOPINDEX, 0, 0);
+            SendMessageW(lists[i], WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(-1)), 0);
+            SendMessageW(lists[i], LB_SETTOPINDEX, static_cast<WPARAM>(top), 0);
+            SendMessageW(lists[i], WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-1)), 0);
+        }
+        assert(SendMessageW(lists[i], LB_GETTOPINDEX, 0, 0) == 100 + rows[i]);
+        if (rows[i] > 0 && rows[i] < WHEEL_DELTA / 2) {
+            const int halfRow = WHEEL_DELTA / 2;
+            const int partial = (halfRow - 1) / rows[i];
+            const auto wheel = MAKEWPARAM(0, static_cast<WORD>(-partial));
+            SendMessageW(lists[i], LB_SETTOPINDEX, 150, 0);
+            SendMessageW(lists[i], WM_MOUSEWHEEL, wheel, 0);
+            assert(SendMessageW(lists[i], LB_GETTOPINDEX, 0, 0) == 150);
+            SendMessageW(lists[i], LB_SETTOPINDEX, 160, 0);
+            SendMessageW(lists[i], WM_MOUSEWHEEL, wheel, 0);
+            assert(SendMessageW(lists[i], LB_GETTOPINDEX, 0, 0) == 160);
+        }
+        SendMessageW(lists[i], LB_SETTOPINDEX, 100, 0);
         SendMessageW(lists[i], WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-120)), 0);
         assert(SendMessageW(lists[i], LB_GETTOPINDEX, 0, 0) == 100 + rows[i]);
         if (rows[i] > 0) {
@@ -359,7 +389,7 @@ static void CheckListScroll() {
     g_annots = savedAnnotations; g_pdf.path = savedPdf; RefreshAnnotPanel();
     if (!wasTopmost) SetWindowPos(g_hMainWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (!mainVisible) ShowWindow(g_hMainWnd, SW_HIDE);
-    std::cout << "List scroll PASS: 5 real controls, interleaved precision packets, split/grouped distance, selection and immediate paint; annotation refresh anchor/reorder/reveal/document switch.\n";
+    std::cout << "List scroll PASS: 5 real controls, interleaved axes and no-op updates, reset after movement, split/grouped distance, selection and immediate paint; annotation refresh anchor/reorder/reveal/document switch.\n";
 }
 
 static void CheckContextReload(const std::filesystem::path& lecture, const std::filesystem::path& session) {

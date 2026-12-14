@@ -1,7 +1,9 @@
 #pragma once
 #include "core/annot_stage_replay.h"
+#include <iterator>
 #include <limits>
 #include <set>
+#include <type_traits>
 
 namespace recovery {
 // Transactional, additive transfer. Preserve every field and order; only an
@@ -12,9 +14,12 @@ AppendAnnotations(std::vector<Annotation> *destination,
   if (!destination || !annot_stage_replay::ValidList(*destination) ||
       !annot_stage_replay::ValidList(source))
     return false;
-  auto next = *destination;
+  if (source.size() > destination->max_size() - destination->size())
+    return false;
+  std::vector<Annotation> additions;
+  additions.reserve(source.size());
   std::set<std::wstring> existing, reserved;
-  for (const auto &annotation : next)
+  for (const auto &annotation : *destination)
     existing.insert(annotation.id);
   reserved = existing;
   for (const auto &annotation : source)
@@ -31,11 +36,12 @@ AppendAnnotations(std::vector<Annotation> *destination,
     }
     existing.insert(copy.id);
     reserved.insert(copy.id);
-    next.push_back(std::move(copy));
+    additions.push_back(std::move(copy));
   }
-  if (!annot_stage_replay::ValidList(next))
-    return false;
-  destination->swap(next);
+  static_assert(std::is_nothrow_move_constructible_v<Annotation>);
+  destination->insert(destination->end(),
+                      std::make_move_iterator(additions.begin()),
+                      std::make_move_iterator(additions.end()));
   return true;
 }
 } // namespace recovery

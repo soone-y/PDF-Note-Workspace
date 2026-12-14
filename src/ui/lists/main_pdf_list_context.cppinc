@@ -56,7 +56,8 @@ static bool ShowPdfListContextMenu(HWND list, LPARAM lParam) {
     const std::wstring hierarchyLabel = workspace_display::FilenameOrPath(hierarchyRoot);
     const bool canShowHierarchy = !hierarchyRoot.empty();
     const bool officeFile = !isNoteList && IsOfficeFileListPath(file.path);
-    const bool canRename = isNoteList || (!officeFile && file.isPdf);
+    const bool imageFile = !isNoteList && IsImageFile(selectedPath);
+    const bool canRename = isNoteList || imageFile || (!officeFile && file.isPdf);
     const bool canDeleteEmptyClro = isNoteList && IsEmptyClroNoteEligibleForDeletion(selectedPath);
     const bool isPinnedTemporaryPath = IsPinnedTemporaryFilePath(file.path, isNoteList);
     const bool isTemporaryPath = IsTemporaryFilePathInCurrentList(file.path, isNoteList);
@@ -81,8 +82,6 @@ static bool ShowPdfListContextMenu(HWND list, LPARAM lParam) {
     constexpr UINT kCmdCloseFile = 27;
     constexpr UINT kCmdReload = 28;
     constexpr UINT kCmdCopyName = 29;
-    const bool imageFile = !isNoteList && IsImageFile(selectedPath);
-
     AppendMenuW(menu.get(), MF_STRING, kCmdOpenInApp,
                 officeFile
                     ? (localization::Text(L"ui.pdf_list.7470105ed551").c_str())

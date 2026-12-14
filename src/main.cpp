@@ -46,6 +46,7 @@
 #include "ui/page_number.h"
 #include "ui/office_conversion_progress.h"
 #include "ui/noop_nav_guard.h"
+#include "ui/owner_draw_checkbox.h"
 #include "clrop/bridge.h"
 #include "ui/splitter.h"
 #include "core/atomic_write.h"
@@ -53,7 +54,9 @@
 #include "diagnostics/managed_abnormal_exit_report.h"
 #include "diagnostics/about_application.h"
 #include "diagnostics/open_work_counters.h"
+#include "diagnostics/sound_event_log.h"
 #include "workspace/workspace_config_io.h"
+#include "ui/core/edit_beep_guard.h"
 #include "ui/core/main_window_api.h"
 #include "ui/core/setup_file_verification.h"
 #include "workspace/temp_external_lectures.h"
@@ -2380,6 +2383,7 @@ static void MoveListboxSelOnly(HWND list, int delta) {
     int newSel = std::clamp(baseSel + delta, 0, count - 1);
     if (curSel == newSel) return;
     SendMessageW(list, LB_SETCURSEL, newSel, 0);
+    if (list == g_hSessionList && UnlistedSessionFileAt(newSel)) OnSessionSelChange(GetParent(list));
 }
 
 static bool HandleHjklListNavigation(HWND list, UINT msg, WPARAM wParam) {
@@ -2510,6 +2514,8 @@ static bool OpenSelectedPdf(HWND owner) {
     return !selected.empty() && selected == CurrentLogicalPdfPath();
 }
 
+[[nodiscard]] static bool ActivateUnlistedSessionRow(HWND list);
+
 static bool OpenSelectionForList(HWND list) {
     HWND owner = list ? GetParent(list) : nullptr;
     if (!owner) return false;
@@ -2522,6 +2528,7 @@ static bool OpenSelectionForList(HWND list) {
         return opened;
     }
     if (list == g_hSessionList) {
+        if (ActivateUnlistedSessionRow(list)) return true;
         const bool opened = OpenSelectedSession(owner);
         // A session switch can auto-open its sole note.  Keep that note ready
         // for keyboard editing instead of moving the focus back to the PDF list.
@@ -2714,6 +2721,7 @@ static bool CloseSessionDisplayFromContext(HWND owner, const std::wstring& path)
 
     ClearPdfAndNoteSelection();
     g_currentSessionPath.clear();
+    ClearUnlistedSessionFiles();
     g_pdfFiles.clear();
     g_noteFiles.clear();
     if (g_hSessionList) SendMessageW(g_hSessionList, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
@@ -3252,10 +3260,20 @@ static LRESULT CALLBACK DirectoryListProc(HWND hWnd, UINT msg, WPARAM wParam, LP
         if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 && IsCtrlPaneNavChar(wParam)) {
             return 0;
         }
+        if (hWnd == g_hSessionList && wParam == VK_RETURN && ActivateUnlistedSessionRow(hWnd)) return 0;
         break;
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN: {
         ResetDirectoryListDblClick(hWnd, dblClick);
+        if (hWnd == g_hSessionList) {
+            bool outside = false;
+            const int row = ListboxItemFromClientPoint(hWnd, lParam, &outside);
+            if (!outside && ToggleUnlistedSessionFiles(row)) {
+                SetFocus(hWnd);
+                return 0;
+            }
+        }
         break;
+    }
     case WM_LBUTTONDBLCLK: {
         if (!dblClick) return 0;
         bool outside = false;
@@ -3264,6 +3282,7 @@ static LRESULT CALLBACK DirectoryListProc(HWND hWnd, UINT msg, WPARAM wParam, LP
             ResetDirectoryListDblClick(hWnd, dblClick);
             return 0;
         }
+        if (hWnd == g_hSessionList && IsUnlistedSessionFilesHeading(idx)) return 0;
         dblClick->pending = true;
         dblClick->cancelled = false;
         dblClick->hitIndex = idx;
@@ -3650,6 +3669,8 @@ void SyncToolbarFontSizeCombo(bool activeSizeOnly) {
 
 static void EnableOwnerDrawButton(HWND hWnd) {
     if (!hWnd) return;
+    // A checkbox that cannot keep its state stays native rather than going dead.
+    if (!ui::owner_draw_checkbox::Attach(hWnd)) return;
     LONG_PTR style = GetWindowLongPtrW(hWnd, GWL_STYLE);
     style &= ~BS_TYPEMASK;
     style |= BS_OWNERDRAW;
@@ -3664,6 +3685,7 @@ static void RestoreButtonType(HWND hWnd, LONG_PTR typeStyle) {
     style &= ~BS_TYPEMASK;
     style |= (typeStyle & BS_TYPEMASK);
     SetWindowLongPtrW(hWnd, GWL_STYLE, style);
+    ui::owner_draw_checkbox::Detach(hWnd);
     SetWindowPos(hWnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
@@ -4003,6 +4025,14 @@ static void OnLectureSelChange(HWND hWnd) {
 }
 
 static void OnSessionSelChange(HWND hWnd) {
+    const int sel = static_cast<int>(SendMessageW(g_hSessionList, LB_GETCURSEL, 0, 0));
+    if (sel < 0 || sel >= static_cast<int>(g_sessions.size())) {
+        const auto unlisted = UnlistedSessionFileAt(sel);
+        if (unlisted && unlisted->hasSameNamedPdf) {
+            ShowSoftNotice(hWnd, localization::Text(L"ui.directory_list.possibly_converted"));
+        }
+        return;
+    }
     const std::wstring previousLecturePath = g_currentLecturePath;
     const std::wstring previousSessionPath = g_currentSessionPath;
     const std::wstring previousPdfPath = CurrentLogicalPdfPath();
@@ -4010,8 +4040,6 @@ static void OnSessionSelChange(HWND hWnd) {
     const ULONGLONG startTick = preview_trace::TickNow();
     try {
     fault_injection::MaybeThrow(L"OnSessionSelChange:start");
-    int sel = static_cast<int>(SendMessageW(g_hSessionList, LB_GETCURSEL, 0, 0));
-    if (sel < 0 || sel >= static_cast<int>(g_sessions.size())) return;
     const auto target = g_sessions[static_cast<size_t>(sel)];
     SwitchTimingScope timing(L"session_switch", target.path);
     timing.Mark(L"selected");
@@ -4087,6 +4115,7 @@ static void OnLectureDblClk(HWND hWnd) {
 }
 
 static void OnSessionDblClk(HWND hWnd) {
+    if (ActivateUnlistedSessionRow(g_hSessionList)) return;
     OnSessionSelChange(hWnd);
 }
 
@@ -4918,12 +4947,14 @@ static bool SyncShapeDrawModeCombo(ShapeDrawMode mode) {
 }
 
 static bool ImageViewAllowsPdfTool(ToolMode mode) {
-    return mode == ToolMode::Select || mode == ToolMode::Pan || mode == ToolMode::Magnifier;
+    return !IsMarkerTextMode(mode);
 }
 
 // Document/save safety is independent of the annotation bar's visibility policy.
 static bool ToolModeAvailableForCurrentPdfView(ToolMode mode) {
     if (!FindAnnotToolDetailDescriptor(mode)) return false;
+    if (!clrop_bridge::CanEditCurrentAnnotations() &&
+        mode != ToolMode::Select && mode != ToolMode::Pan && mode != ToolMode::Magnifier) return false;
     if (g_pdf.kind == DocKind::Image && !ImageViewAllowsPdfTool(mode)) return false;
     if (IsSaveTransactionRunning()) return false;
     return true;
@@ -4963,10 +4994,7 @@ static bool FirstEnabledModeForFamily(AnnotToolFamily family, ToolMode& out) {
 static AnnotToolUiState EffectiveToolUiStateForCurrentPdfView(ToolMode mode) {
     AnnotToolUiState state = AnnotToolModeUiStateFor(mode);
     if (state == AnnotToolUiState::Hidden) return state;
-    if (g_pdf.kind == DocKind::Image && !ImageViewAllowsPdfTool(mode)) {
-        return AnnotToolUiState::Disabled;
-    }
-    if (IsSaveTransactionRunning()) {
+    if (!ToolModeAvailableForCurrentPdfView(mode)) {
         return AnnotToolUiState::Disabled;
     }
     return state;
@@ -5458,6 +5486,7 @@ void RefreshMainWindowUiState(HWND hWnd) {
             L" depth=" + std::to_wstring(s_deferredMainWindowUiRefreshDepth));
         return;
     }
+    ReconcileUnlistedSessionFileRows();
     ClearHierarchyTemporaryFileDisplaysIfSafe();
     const ULONGLONG startTick = preview_trace::TickNow();
     preview_trace::Append(
@@ -5847,7 +5876,8 @@ static void DeleteWorkspaceLogFiles(HWND owner) {
 }
 
 static bool AreAllDebugLogsEnabled(const AppDebugLogConfig& cfg) {
-    return cfg.previewTrace && cfg.switchTiming && cfg.crash && cfg.startupWatchdog && cfg.officeConversion;
+    return cfg.previewTrace && cfg.switchTiming && cfg.crash && cfg.startupWatchdog && cfg.officeConversion &&
+           cfg.sound;
 }
 
 static void ToggleAllDebugLogs(HWND owner) {
@@ -5865,6 +5895,7 @@ static void ToggleAllDebugLogs(HWND owner) {
     next.debugLogs.crash = enable;
     next.debugLogs.startupWatchdog = enable;
     next.debugLogs.officeConversion = enable;
+    next.debugLogs.sound = enable;
 
     const std::filesystem::path configPath = std::filesystem::path(g_workspaceRoot) / L"workspace.json";
     if (!SaveWorkspaceConfigToFile(configPath, next)) {
@@ -6078,7 +6109,17 @@ bool HandleAnnotToolShortcutInLoop(HWND owner, const MSG& msg) {
     if (!MainLoopShortcutMessageBelongsToOwner(owner, msg)) return false;
     AnnotToolShortcutBinding binding;
     if (!ResolveAnnotToolShortcut(msg, &binding)) return false;
-    if (ShouldSuppressAnnotToolShortcutForFocus(msg)) return false;
+    if (ShouldSuppressAnnotToolShortcutForFocus(msg)) {
+        const bool digit = (binding.vk >= '0' && binding.vk <= '9') ||
+                           (binding.vk >= VK_NUMPAD0 && binding.vk <= VK_NUMPAD9);
+        if (!digit || !binding.ctrl || binding.alt || binding.shift || !g_pdf.editingText ||
+            !g_hPdfView || msg.hwnd != g_hPdfView || GetFocus() != g_hPdfView ||
+            g_pdf.imeComposing || IsImeComposingOnWindow(g_hPdfView) ||
+            IsNoteCmdlineActive() || IsNoteImeComposing() || IsSaveTransactionRunning()) return false;
+        // Reselecting the current tool must also finish editing. A re-edit can
+        // restore the previous tool on commit, so dispatch the shortcut afterward.
+        EndInlineTextEditing(g_hPdfView, true);
+    }
     if (binding.targetKind == AnnotToolShortcutTargetKind::Category) {
         SelectAnnotToolFamily(owner, binding.family, false, false);
     } else if (binding.targetKind == AnnotToolShortcutTargetKind::ShapeGroup) {
@@ -6104,22 +6145,38 @@ bool HandleAnnotColorCycleShortcutInLoop(HWND owner, const MSG& msg) {
 }
 
 bool HandleMainPdfZoomShortcutInLoop(HWND owner, const MSG& msg) {
-    if (msg.message != WM_KEYDOWN) return false;
+    if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) return false;
     if ((GetKeyState(VK_CONTROL) & 0x8000) == 0) return false;
-    if ((GetKeyState(VK_MENU) & 0x8000) != 0) return false;
-    if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) return false;
+    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    if (!alt && (msg.message != WM_KEYDOWN || shift)) return false;
+    const bool zoomIn = msg.wParam == VK_OEM_PLUS || msg.wParam == VK_ADD;
+    const bool zoomOut = msg.wParam == VK_OEM_MINUS || msg.wParam == VK_SUBTRACT;
+    if (!zoomIn && !zoomOut) return false;
     if (!g_hPdfView || !IsWindow(g_hPdfView) || g_pdf.kind == DocKind::None) return false;
-    if (g_pdf.editingText || IsNoteCmdlineActive() || IsNoteImeComposing()) return false;
+    if (IsNoteCmdlineActive() || IsNoteImeComposing()) return false;
 
     HWND targetRoot = msg.hwnd ? GetAncestor(msg.hwnd, GA_ROOT) : nullptr;
     if (owner && targetRoot && targetRoot != owner) return false;
     HWND focus = GetFocus();
+
+    if (alt) {
+        // On keyboards with a shared =/+ key, Shift can be part of typing +.
+        if (shift && msg.wParam != VK_OEM_PLUS) return false;
+        if ((GetKeyState(VK_RMENU) & 0x8000) ||
+            (GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) return false;
+        if (!owner || !IsWindowEnabled(owner) || msg.hwnd != focus ||
+            (focus != g_hPdfView && focus != g_hAnnotList)) return false;
+        AnnotToolShortcutBinding custom;
+        if (ResolveAnnotToolShortcut(msg, &custom)) return false;
+        if (g_pdf.imeComposing || IsImeComposingOnWindow(focus)) return false;
+        if (!IsSaveTransactionRunning() && GetCapture() != g_hPdfView)
+            ResizePdfOrSelectedTextBox(g_hPdfView, zoomIn);
+        return true;
+    }
+    if (g_pdf.editingText) return false;
     if (IsExplicitImeTargetWindow(focus) || IsExplicitImeTargetWindow(msg.hwnd)) return false;
     if (focus && g_hNoteEdit && (focus == g_hNoteEdit || IsChild(g_hNoteEdit, focus))) return false;
-
-    const bool zoomIn = (msg.wParam == VK_OEM_PLUS) || (msg.wParam == VK_ADD);
-    const bool zoomOut = (msg.wParam == VK_OEM_MINUS) || (msg.wParam == VK_SUBTRACT);
-    if (!zoomIn && !zoomOut) return false;
 
     RECT rc{};
     GetClientRect(g_hPdfView, &rc);
@@ -6161,7 +6218,8 @@ bool HandleMainPdfZoomShortcutInLoop(HWND owner, const MSG& msg) {
     // Consume repeats only for an eligible application command. Native word
     // selection in text fields must keep receiving every repeated arrow key.
     if ((msg.lParam & 0x40000000) != 0) return true;
-    if (binding->pdfOnly && g_pdf.kind != DocKind::Pdf) return true;
+    if (binding->pdfOnly && g_pdf.kind != DocKind::Pdf &&
+        !(binding->action == Action::ToggleAnnotations && g_pdf.kind == DocKind::Image)) return true;
     int command = 0;
     switch (binding->action) {
     case Action::JumpPage: command = ID_VIEW_JUMP_PAGE; break;

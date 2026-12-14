@@ -1,12 +1,12 @@
-LibreOffice 26.2.7.3
+LibreOffice 26.8.3.1
 Custom Windows x86_64 runtime
-Official core source archive SHA256 61E16D05D18A55C9DCBCA84836E1204D73A674FDDA2CC62E8CA06032A0C7C4E4
-Custom patch series 0001 through 0016, 0018 through 0041 and 0043 through 0051 (0017 withdrawn and 0042 reserved; not applied)
-Runtime soffice.bin SHA256 8D590140E4D8933C50A016A73BCF20B569B05EB4A08E87688EF34F6DDF92873A
-Runtime deployment.dll SHA256 E6252812F1D9E6CCE69CF2BBC76C2238B364A94649ADB1B5F0D187B606F11F14
+Official core source archive SHA256 83006A81376988D04A73EAA4DCF44F6F12774A81FD763726406A831905A9DE28
+Custom patch series 0001 through 0016, 0018 through 0041, 0043, 0044, 0046 through 0049 and 0051 through 0054 (0017, 0045 and 0050 withdrawn and 0042 reserved; not applied)
+Runtime soffice.bin SHA256 EAF5328B2F1DAFA496EA4E324BEF868E98D128B80B0590089FC3E965345EC514
+Runtime deployment.dll SHA256 F8925D6F16C083E3E031881374E7CBA5CFC249A5DE7D4603586634F3D10B993E
 LO-024: --enable-readonly-installset suppresses the shared extension-cache write probe.
-Embedded MD4C 0.5.3 includes allocation-failure cleanup/propagation backport 0050.
+Embedded MD4C 0.6.0 includes the upstream allocation-failure cleanup/propagation fixes; backport 0050 withdrawn.
 Embedded libxml2 2.15.4 has no HTTP client; nanohttp.c contains ABI stubs only and LIBXML2_WITH_HTTP is OFF.
 Built with communication, update, crash-reporting, AVMedia, OpenCL, PDFium, Poppler, and scripting features disabled.
 Long local Windows paths: patch 0051 fixes URL/native conversion, directory enumeration and owned temporary-file reservation.
-Runtime sal3.dll SHA256 5E9BD326663FF595B3FBD5E4482D72C84B240B07A1419B8152D08C9D8FD40957
+Runtime sal3.dll SHA256 C467DC094C62729D7B879F144CBBD8A87551A3D084C873131126A1B3498A1D99

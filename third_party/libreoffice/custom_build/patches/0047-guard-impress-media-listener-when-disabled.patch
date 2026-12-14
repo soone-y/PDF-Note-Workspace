@@ -1,28 +1,8 @@
---- a/sd/source/ui/inc/View.hxx
-+++ b/sd/source/ui/inc/View.hxx
-@@ -39,7 +39,9 @@ class ImageMap;
- class Graphic;
- class SdrOutliner;
- 
-+#if HAVE_FEATURE_AVMEDIA
- namespace avmedia { class PlayerListener; }
-+#endif
- 
- namespace sd {
- 
-@@ -268,7 +270,9 @@ protected:
-     sal_Int8                mnAction;
-     Idle                    maDropErrorIdle;
-     Idle                    maDropInsertFileIdle;
-+#if HAVE_FEATURE_AVMEDIA
-     rtl::Reference<avmedia::PlayerListener> mxDropMediaSizeListener;
-+#endif
-     sal_uInt16              mnLockRedrawSmph;
-     bool                    mbIsDropAllowed;
- 
+diff --git a/sd/inc/pch/precompiled_sd.hxx b/sd/inc/pch/precompiled_sd.hxx
+index 4a8a383..700c288 100644
 --- a/sd/inc/pch/precompiled_sd.hxx
 +++ b/sd/inc/pch/precompiled_sd.hxx
-@@ -125,8 +125,10 @@
+@@ -124,8 +124,10 @@
  #include <vcl/wrkwin.hxx>
  #endif // PCH_LEVEL >= 2
  #if PCH_LEVEL >= 3
@@ -33,3 +13,17 @@
  #include <basegfx/basegfxdllapi.h>
  #include <basegfx/color/bcolor.hxx>
  #include <basegfx/matrix/b2dhommatrix.hxx>
+diff --git a/sd/source/ui/inc/View.hxx b/sd/source/ui/inc/View.hxx
+index ccdadc4..3844479 100644
+--- a/sd/source/ui/inc/View.hxx
++++ b/sd/source/ui/inc/View.hxx
+@@ -41,7 +41,9 @@ class ImageMap;
+ class Graphic;
+ class SdrOutliner;
+ 
++#if HAVE_FEATURE_AVMEDIA
+ namespace avmedia { class PlayerListener; }
++#endif
+ 
+ namespace sd {
+ 

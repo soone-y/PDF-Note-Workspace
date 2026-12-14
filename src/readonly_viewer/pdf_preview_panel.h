@@ -1,11 +1,16 @@
 #pragma once
 
+#include "clrop/types.h"
 #include "core/theme_types.h"
 
 #include <windows.h>
 #include <string>
 
 namespace readonly_viewer {
+
+// Paint verified image-space annotations using the reader's CLROP renderer.
+void DrawImageAnnotations(HDC dc, const RECT& imageRect, double widthPt, double heightPt,
+                          const std::vector<clrop::Item>& items);
 
 // Register the Window Class for the PDF preview panel
 bool RegisterPdfPreviewPanelClass(HINSTANCE hInstance);

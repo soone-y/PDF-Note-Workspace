@@ -274,11 +274,13 @@ static void CheckPaletteLayout(HWND page) {
     Require(GetClientRect(page, &client), "measure actual palette page");
     std::vector<RECT> bounds;
     // Combo-box rectangle is the closed selector; its drop-down has a separate window.
-    for (const int id : {5260, 5261, 5262, 5263, 5264, 5265, 5266, 5267, 5250, 5251, 5252, 5253, 5254, 5255, 5256,
-        5270, 5271, 5272, 5273, 5217, 5218, 5280, 5282, 5283}) {
+    for (const int id : {5200, 5201, 5202, 5203, 5204, 5205, 5206, 5207, 5217, 5218, 5219, 5220, 5221, 5222,
+        5224, 5227, 5240, 5241, 5242, 5250, 5251, 5252, 5253, 5254, 5255, 5256, 5260, 5261, 5262,
+        5263, 5264, 5265, 5266, 5267, 5270, 5271, 5272, 5273, 5280, 5282, 5283, 5284}) {
         const HWND control = GetDlgItem(page, id);
         RECT rect{};
         Require(control && GetWindowRect(control, &rect), "palette preset and stock controls all exist");
+        if (id == 5251 && !IsWindowVisible(control)) continue; // The stock notice appears only on load failure.
         MapWindowPoints(nullptr, page, reinterpret_cast<POINT*>(&rect), 2);
         Require(rect.left >= 0 && rect.right <= client.right && rect.right > rect.left && rect.bottom > rect.top,
             "palette management controls fit the actual page width");
@@ -292,17 +294,17 @@ static void CheckPaletteLayout(HWND page) {
     RECT last{};
     Require(GetWindowRect(GetDlgItem(page, 5256), &last), "measure last stock operation");
     MapWindowPoints(nullptr, page, reinterpret_cast<POINT*>(&last), 2);
-    // On narrow screens the color editor follows stock. This checks content
-    // coverage only; physical focus scrolling remains a separate manual check.
+    // This checks content coverage; physical focus scrolling remains a separate manual check.
     SCROLLINFO scroll{sizeof(scroll), SIF_ALL};
     Require(GetScrollInfo(page, SB_VERT, &scroll) && last.top + scroll.nPos >= 0 &&
         last.bottom + scroll.nPos <= scroll.nMax + 1, "palette scrollbar covers every management action");
     Send(page, WM_VSCROLL, SB_TOP);
 }
-static void WaitAutoPalette(HWND page, const fs::path& path, std::string& bytes) {
+static void ApplyAndReadPalette(HWND page, const fs::path& path, std::string& bytes) {
+    Send(page, WM_COMMAND, 5282);
     Require(Until([&] {
         return WindowText(GetDlgItem(page, 5280)).find(L"保存済み") == 0 && ReadFileBytesWin32(path, bytes);
-    }), "numeric palette changes auto-save without a save button");
+    }), "explicitly applying palette changes saves the active file");
 }
 static HWND DescendantId(HWND parent, int id) {
     struct Search { int id; HWND found = nullptr; } search{id};
@@ -413,7 +415,7 @@ int main(int argc, char** argv) {
             Require(!palette_active::Save(staleAttempt, stale.colors) && Equals(path, state.bytes), "stale active palette cannot overwrite newer colors");
             bool backup = false;
             for (const auto& entry : fs::directory_iterator(activeRoot / L"__pdf_note_workspace__" / L"__backup__")) backup |= Equals(entry.path(), first);
-            Require(backup, "active auto-save retains previous palette bytes");
+            Require(backup, "active palette save retains previous palette bytes");
             auto parsed = colors;
             for (const auto& bad : {std::string("{}"), std::string("{\"colors\":[]}"),
                 std::string("{\"colors\":[\"#12345Z\"]}"), state.bytes + "x", std::string(65537, ' ')})
@@ -484,14 +486,21 @@ int main(int argc, char** argv) {
                 doc.users[i] = colors;
             }
             std::string json;
-            Require(palette_presets::Serialize(doc, json), "serialize five user palette sets and immutable initial set");
+            Require(palette_presets::Serialize(doc, json), "serialize six user palette sets and immutable initial set");
             palette_presets::Document parsed;
-            Require(palette_presets::Parse(json, parsed) && parsed.users == doc.users,
-                "six palette sets round trip with repeated colors");
+            Require(json.find("\"version\": 2") != std::string::npos && palette_presets::Parse(json, parsed) &&
+                parsed.users == doc.users, "six user palette sets round trip with repeated colors");
+            auto legacy = doc;
+            legacy.users.back().reset();
+            std::string legacyJson;
+            palette_presets::Document loadedLegacy;
+            Require(palette_presets::Serialize(legacy, legacyJson) && legacyJson.find("\"version\": 1") != std::string::npos &&
+                palette_presets::Parse(legacyJson, loadedLegacy) && loadedLegacy.users == legacy.users,
+                "legacy five-slot preset files load with a sixth empty slot and retain all colors");
             auto alteredInitial = json;
             alteredInitial.replace(alteredInitial.find("#FF8C00"), 7, "#FF8C01");
-            auto sixthUser = json;
-            sixthUser.insert(sixthUser.rfind("\n  ]"), ", null");
+            auto seventhUser = json;
+            seventhUser.insert(seventhUser.rfind("\n  ]"), ", null");
             auto shortSet = json;
             shortSet.erase(shortSet.find(", \"#012238\""), 11);
             auto unknown = json;
@@ -499,8 +508,10 @@ int main(int argc, char** argv) {
             auto duplicate = json;
             duplicate.insert(duplicate.rfind('}'), ", \"version\": 1");
             auto unsupported = json;
-            unsupported.replace(unsupported.find("\"version\": 1"), 12, "\"version\": 2");
-            for (const auto& bad : {alteredInitial, sixthUser, shortSet, unknown, duplicate, unsupported,
+            unsupported.replace(unsupported.find("\"version\": 2"), 12, "\"version\": 3");
+            auto mismatchedVersion = json;
+            mismatchedVersion.replace(mismatchedVersion.find("\"version\": 2"), 12, "\"version\": 1");
+            for (const auto& bad : {alteredInitial, seventhUser, shortSet, unknown, duplicate, unsupported, mismatchedVersion,
                     json + "x", std::string(65537, ' ')}) {
                 Require(!palette_presets::Parse(bad, parsed) && parsed.users == doc.users,
                     "invalid palette collection preserves parsed users and immutable initial set");
@@ -514,8 +525,8 @@ int main(int argc, char** argv) {
             const auto presetRoot = root / L"palette_presets_fixture";
             Require(palette_presets::Load(presetRoot, state) && !state.exists &&
                     state.colors.users == palette_presets::Document{}.users,
-                "missing palette collection starts with five empty user slots");
-            Require(palette_presets::Save(state, doc), "save all five palette user slots in one file");
+                "missing palette collection starts with six empty user slots");
+            Require(palette_presets::Save(state, doc), "save all six palette user slots in one file");
             auto stale = state;
             const auto firstBytes = state.bytes;
             doc.users[4].reset();
@@ -540,7 +551,7 @@ int main(int argc, char** argv) {
                 Require(denied == INVALID_HANDLE_VALUE && deniedError == ERROR_ACCESS_DENIED,
                     "native write probe confirms backup denial is active");
                 Require(!saved && state.bytes == beforeBackupFailure.bytes && state.colors.users == beforeBackupFailure.colors.users &&
-                    Equals(path, beforeBackupFailure.bytes), "backup creation failure preserves preset file and all five user slots");
+                    Equals(path, beforeBackupFailure.bytes), "backup creation failure preserves preset file and all six user slots");
             }
             // Use the exact running driver, not a stale executable guessed from PATH.
             std::wstring driver(512, L'\0');
@@ -746,9 +757,9 @@ int main(int argc, char** argv) {
         HWND palette = Descendant(settings, L"PaletteSettingsDlgClass");
         Require(palette && GetDlgItem(palette, 5220), "color editor belongs to settings, not another dialog");
         Type(GetDlgItem(palette, 5220), L"999");
-        Send(settings, WM_COMMAND, IDOK);
+        Send(palette, WM_COMMAND, 5282);
         Require(IsWindow(settings) && WindowText(GetDlgItem(palette, 5220)) == L"999",
-                "invalid RGB blocks save-and-close and preserves the draft");
+                "invalid RGB blocks applying the color and preserves the draft");
         Type(GetDlgItem(palette, 5220), L"12");
         Send(GetDlgItem(palette, 5220), EM_SETSEL, 1, 1);
         Send(GetDlgItem(palette, 5220), WM_CHAR, L'0');
@@ -756,7 +767,7 @@ int main(int argc, char** argv) {
                 LOWORD(Send(GetDlgItem(palette, 5220), EM_GETSEL)) == 2,
                 "live RGB synchronization preserves insertion and caret position");
         Type(GetDlgItem(palette, 5224), L"#A1");
-        Send(settings, WM_COMMAND, IDOK);
+        Send(palette, WM_COMMAND, 5282);
         Require(IsWindow(settings) && WindowText(GetDlgItem(palette, 5224)) == L"#A1",
                 "incomplete HEX is not silently replaced by the last valid color");
         Send(palette, WM_COMMAND, 5201);
@@ -769,7 +780,8 @@ int main(int argc, char** argv) {
             << L" hex=" << WindowText(GetDlgItem(palette, 5224)) << L'\n';
         Require(inlineHexReady,
                 "HEX typing creates a color inline without rewriting the active field");
-        Send(settings, WM_COMMAND, IDOK);
+        Send(palette, WM_COMMAND, 5282);
+        Send(settings, WM_COMMAND, IDCANCEL);
         const bool inlineSaved = Until([&] { return !IsWindow(settings); });
         if (!inlineSaved) {
             std::wcerr << L"Inline Save state: R=" << WindowText(GetDlgItem(palette, 5220))
@@ -787,18 +799,14 @@ int main(int argc, char** argv) {
         Require(!IsWindowVisible(GetDlgItem(settings, IDOK)) && !IsWindowVisible(GetDlgItem(settings, 7101)) &&
             !IsWindowVisible(GetDlgItem(settings, 7102)) && WindowText(GetDlgItem(settings, IDCANCEL)) == L"閉じる",
             "palette footer contains the current exit action only");
-        HWND paletteFooter = FindWindowExW(settings, nullptr, L"STATIC", nullptr);
-        while (paletteFooter && WindowText(paletteFooter).find(L"パレットの変更は自動保存されます。") != 0)
-            paletteFooter = FindWindowExW(settings, paletteFooter, L"STATIC", nullptr);
-        Require(paletteFooter && IsWindowVisible(paletteFooter) &&
-            WindowText(paletteFooter).find(L"保存状態") != std::wstring::npos &&
-            WindowText(paletteFooter).find(L"破棄") == std::wstring::npos,
-            "normal palette footer explains automatic saving without a discard claim");
+        Require(IsWindowVisible(GetDlgItem(palette, 5282)) &&
+            WindowText(GetDlgItem(palette, 5282)) == L"変更を反映",
+            "palette presents a dedicated apply button inside the editor");
         Require((GetWindowLongPtrW(palette, GWL_STYLE) & WS_CLIPCHILDREN) != 0,
             "palette background repaint excludes its child controls");
         HWND gradient = GetDlgItem(palette, 5271);
         RECT gradientRect{}; Require(gradient && GetClientRect(gradient, &gradientRect), "saturation brightness gradient exists inline");
-        Type(GetDlgItem(palette, 5224), L"#FF0000"); WaitAutoPalette(palette, palettePath, paletteBytes);
+        Type(GetDlgItem(palette, 5224), L"#FF0000"); ApplyAndReadPalette(palette, palettePath, paletteBytes);
         const auto beforeDrag = paletteBytes;
         const auto beforeDragHex = WindowText(GetDlgItem(palette, 5224));
         Send(gradient, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(gradientRect.right / 2, gradientRect.bottom / 2));
@@ -809,17 +817,26 @@ int main(int argc, char** argv) {
             "gradient Escape restores exact color without saving");
         Send(gradient, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(gradientRect.right / 2, gradientRect.bottom / 2));
         Send(gradient, WM_LBUTTONUP, 0, MAKELPARAM(gradientRect.right / 2, gradientRect.bottom / 2));
-        WaitAutoPalette(palette, palettePath, paletteBytes);
-        Require(paletteBytes != beforeDrag, "gradient release auto-saves the chosen color");
+        Require(Equals(palettePath, beforeDrag), "gradient release leaves the saved color intact");
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
+        Require(paletteBytes != beforeDrag, "explicit apply saves the color from the gradient");
         const auto beforeArrow = paletteBytes;
-        Send(gradient, WM_KEYDOWN, VK_RIGHT); WaitAutoPalette(palette, palettePath, paletteBytes);
-        Require(paletteBytes != beforeArrow, "gradient arrows select and save colors");
+        Send(gradient, WM_KEYDOWN, VK_RIGHT);
+        Require(Equals(palettePath, beforeArrow), "gradient arrow keys adjust only the draft");
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
+        Require(paletteBytes != beforeArrow, "explicit apply saves the arrow-key adjustment");
         Type(GetDlgItem(palette, 5224), L"#A1");
-        Send(palette, WM_TIMER, 1);
-        Require(Equals(palettePath, paletteBytes), "incomplete numeric input never auto-saves");
-        Type(GetDlgItem(palette, 5224), L"#123456"); WaitAutoPalette(palette, palettePath, paletteBytes);
+        Send(palette, WM_COMMAND, 5282);
+        Require(Equals(palettePath, paletteBytes), "incomplete numeric input cannot be applied");
+        Type(GetDlgItem(palette, 5224), L"#123456");
+        Sleep(650); // Exceed the old 500 ms autosave interval.
+        Send(palette, WM_COMMAND, 5201);
+        Send(palette, WM_COMMAND, 5200);
+        Require(Equals(palettePath, paletteBytes) && WindowText(GetDlgItem(palette, 5224)) == L"#123456",
+            "focus, time and selecting another slot preserve the draft without saving");
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
         Send(settings, WM_COMMAND, IDCANCEL);
-        Require(Until([&] { return !IsWindow(settings); }) && Equals(palettePath, paletteBytes), "Close keeps automatically saved colors");
+        Require(Until([&] { return !IsWindow(settings); }) && Equals(palettePath, paletteBytes), "Close keeps explicitly applied colors");
         Require(PostMessageW(main, WM_COMMAND, ID_TOOL_COLOR_CUSTOM, 0), "open annotation palette through full settings");
         settings = WaitWindow(L"UnifiedSettingsShellClass");
         palette = Descendant(settings, L"PaletteSettingsDlgClass");
@@ -832,21 +849,21 @@ int main(int argc, char** argv) {
         Require(WindowText(GetDlgItem(palette, 5224)) == originalCustomHex,
                 "annotation entry initially selects custom palette slot eight");
         Type(GetDlgItem(palette, 5224), L"#2468AC");
-        WaitAutoPalette(palette, palettePath, paletteBytes);
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
         Send(settings, WM_COMMAND, IDCANCEL);
         Require(Until([&] { return !IsWindow(settings); }) && Equals(palettePath, paletteBytes),
-                "annotation palette Close preserves immediately saved colors");
+                "annotation palette Close preserves explicitly applied colors");
 
         Require(PostMessageW(main, WM_COMMAND, ID_TOOL_COLOR_CUSTOM, 0), "reopen annotation palette for explicit save");
         settings = WaitWindow(L"UnifiedSettingsShellClass");
         palette = Descendant(settings, L"PaletteSettingsDlgClass");
         Require(palette && WindowText(GetDlgItem(palette, 5224)) == L"#2468AC",
-                "automatic custom color persists on reopen");
+                "explicitly applied custom color persists on reopen");
         Type(GetDlgItem(palette, 5224), L"#13579B");
-        WaitAutoPalette(palette, palettePath, paletteBytes);
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
         Require(IsWindow(settings) && !IsWindowEnabled(main) && ReadFileBytesWin32(palettePath, paletteBytes) &&
                 paletteBytes.find("#13579B") != std::string::npos,
-                "annotation palette automatic save keeps settings open and writes the custom color");
+                "applying the custom color keeps settings open and saves the color");
         Type(GetDlgItem(palette, 5224), L"#AB");
         Require(PostMessageW(palette, WM_COMMAND, 5283, 0), "reload incomplete input asynchronously");
         HWND reloadConfirm = WaitWindow(L"SilentDialogClass");
@@ -862,14 +879,13 @@ int main(int argc, char** argv) {
         palette = Descendant(settings, L"PaletteSettingsDlgClass");
         HWND setsList = GetDlgItem(palette, 5262);
         const auto setsPath = palette_presets::FilePath(workspace);
-        Require(setsList && Send(setsList, CB_GETCOUNT) == 6 && !IsWindowEnabled(GetDlgItem(palette, 5265)) &&
-                !IsWindowEnabled(GetDlgItem(palette, 5266)), "initial palette set is read only alongside five user slots");
+        Require(setsList && Send(setsList, CB_GETCOUNT) == 7 && !IsWindowEnabled(GetDlgItem(palette, 5265)) &&
+                !IsWindowEnabled(GetDlgItem(palette, 5266)), "initial palette set is read only alongside six user slots");
         Send(palette, WM_COMMAND, 5265); // Bypass disabled button: backend must still refuse the initial set.
         Require(!fs::exists(setsPath), "initial palette set cannot be overwritten through a direct command");
         Send(setsList, CB_SETCURSEL, 1);
         Send(palette, WM_COMMAND, MAKEWPARAM(5262, CBN_SELCHANGE), reinterpret_cast<LPARAM>(setsList));
         Type(GetDlgItem(palette, 5224), L"#224466");
-        WaitAutoPalette(palette, palettePath, paletteBytes);
         Send(palette, WM_COMMAND, 5265);
         std::string setsBytes;
         Require(ReadFileBytesWin32(setsPath, setsBytes) && setsBytes.find("#224466") != std::string::npos &&
@@ -878,7 +894,6 @@ int main(int argc, char** argv) {
         Type(GetDlgItem(palette, 5224), L"#010203");
         Send(palette, WM_COMMAND, 5200);
         Type(GetDlgItem(palette, 5224), L"#6688AA");
-        WaitAutoPalette(palette, palettePath, paletteBytes);
         Require(PostMessageW(palette, WM_COMMAND, 5265, 0), "request preset overwrite asynchronously");
         HWND setConfirm = WaitWindow(L"SilentDialogClass");
         Send(setConfirm, WM_COMMAND, IDCANCEL);
@@ -889,7 +904,7 @@ int main(int argc, char** argv) {
         setConfirm = WaitWindow(L"SilentDialogClass");
         Send(setConfirm, WM_COMMAND, IDOK); // Default action is No, not Apply.
         Require(Until([&] { return !IsWindow(setConfirm); }) && WindowText(GetDlgItem(palette, 5224)) == L"#6688AA" &&
-                Equals(palettePath, paletteBytes), "default confirmation preserves automatically saved palette edits");
+                Equals(palettePath, paletteBytes), "default confirmation preserves unsaved palette adjustments");
         Require(PostMessageW(palette, WM_COMMAND, 5264, 0), "apply saved palette set asynchronously");
         setConfirm = WaitWindow(L"SilentDialogClass");
         Send(setConfirm, WM_COMMAND, 5102); // Explicit Yes action; Enter defaults to No.
@@ -897,9 +912,9 @@ int main(int argc, char** argv) {
         // palette handler. Observe completed application, not merely closure.
         Require(Until([&] { return !IsWindow(setConfirm) &&
                 WindowText(GetDlgItem(palette, 5224)) == L"#224466" &&
-                WindowText(GetDlgItem(palette, 5280)).find(L"保存済み") == 0; }),
-                "palette preset applies and immediately saves eight slots");
-        WaitAutoPalette(palette, palettePath, paletteBytes);
+                WindowText(GetDlgItem(palette, 5280)) == L"未反映"; }) && Equals(palettePath, paletteBytes),
+                "loading a palette preset stages eight slots without changing the active palette");
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
         Send(palette, WM_COMMAND, 5207);
         Require(WindowText(GetDlgItem(palette, 5224)) == L"#13579B", "applying a palette preset also restores the eighth draft slot");
         Send(palette, WM_COMMAND, 5200);
@@ -938,9 +953,9 @@ int main(int argc, char** argv) {
         Require(atomic_write::AtomicWriteUtf8(setsPath, setsBytes, setsPath.parent_path(),
             workspace / L"__pdf_note_workspace__" / L"__failed__", &error), "restore owned palette collection after reload test");
         Send(palette, WM_COMMAND, 5267);
-        Send(setsList, CB_SETCURSEL, 5);
+        Send(setsList, CB_SETCURSEL, 6);
         Send(palette, WM_COMMAND, MAKEWPARAM(5262, CBN_SELCHANGE), reinterpret_cast<LPARAM>(setsList));
-        Require(IsWindowEnabled(GetDlgItem(palette, 5265)), "explicit preset reload restores fifth user slot access");
+        Require(IsWindowEnabled(GetDlgItem(palette, 5265)), "explicit preset reload restores sixth user slot access");
         palette_presets::Document expectedUserSets;
         // Save through the real buttons, including every editable slot in every user set.
         for (size_t user = 0; user < palette_presets::kUserCount; ++user) {
@@ -951,7 +966,6 @@ int main(int argc, char** argv) {
                 Send(palette, WM_COMMAND, 5200 + slot);
                 Type(GetDlgItem(palette, 5224), PresetColorText(colors[slot]).c_str());
             }
-            WaitAutoPalette(palette, palettePath, paletteBytes);
             Send(palette, WM_COMMAND, 5265);
             expectedUserSets.users[user] = colors;
             palette_presets::Snapshot persisted;
@@ -961,9 +975,9 @@ int main(int argc, char** argv) {
         SelectPaletteSet(palette, 2);
         Send(palette, WM_COMMAND, 5200);
         Type(GetDlgItem(palette, 5224), L"#CC8844");
-        // The editor still contains user set 5 here. An overwrite intentionally
+        // The editor still contains user set 6 here. An overwrite intentionally
         // captures all eight draft slots, not just the currently selected color.
-        auto overwritten = *expectedUserSets.users[4];
+        auto overwritten = *expectedUserSets.users.back();
         overwritten[0] = RGB(204, 136, 68);
         expectedUserSets.users[1] = overwritten;
         ConfirmPaletteAction(palette, 5265, true, [&] {
@@ -973,21 +987,26 @@ int main(int argc, char** argv) {
         palette_presets::Snapshot overwrittenState;
         Require(palette_presets::Load(workspace, overwrittenState) && overwrittenState.colors.users == expectedUserSets.users,
             "confirmed UI overwrite replaces all eight colors in only the chosen user set");
-        Require(ReadFileBytesWin32(setsPath, setsBytes), "capture five populated user sets");
+        Require(ReadFileBytesWin32(setsPath, setsBytes), "capture six populated user sets");
         for (size_t user = 0; user < palette_presets::kUserCount; ++user) {
             const auto draftBeforeSelection = WindowText(GetDlgItem(palette, 5224));
             SelectPaletteSet(palette, static_cast<int>(user + 1));
             Require(WindowText(GetDlgItem(palette, 5224)) == draftBeforeSelection, "selecting a set previews without changing draft colors");
             Send(palette, WM_COMMAND, 5200);
-            ConfirmPaletteAction(palette, 5264, true, [&] {
-                return WindowText(GetDlgItem(palette, 5224)) == PresetColorText((*expectedUserSets.users[user])[0]);
-            });
+            if (user == 0) {
+                ConfirmPaletteAction(palette, 5264, true, [&] {
+                    return WindowText(GetDlgItem(palette, 5224)) == PresetColorText((*expectedUserSets.users[user])[0]);
+                });
+            } else {
+                Send(palette, WM_COMMAND, 5264);
+            }
+            Require(Equals(palettePath, paletteBytes), "loading each user set leaves the saved palette intact");
             for (size_t slot = 0; slot < palette_presets::kSlotCount; ++slot) {
                 Send(palette, WM_COMMAND, 5200 + slot);
                 Require(WindowText(GetDlgItem(palette, 5224)) == PresetColorText((*expectedUserSets.users[user])[slot]),
-                    "UI applies every color from all five user sets");
+                    "UI applies every color from all six user sets");
             }
-            WaitAutoPalette(palette, palettePath, paletteBytes);
+            ApplyAndReadPalette(palette, palettePath, paletteBytes);
             std::vector<COLORREF> activeColors;
             Require(palette_active::Parse(paletteBytes, activeColors) && activeColors.size() == 24 &&
                 std::equal(expectedUserSets.users[user]->begin(), expectedUserSets.users[user]->end(), activeColors.begin()) &&
@@ -995,7 +1014,7 @@ int main(int argc, char** argv) {
         }
         RECT paletteFrame{};
         Require(GetWindowRect(settings, &paletteFrame), "capture palette settings dimensions");
-        for (const int width : {900, 640}) {
+        for (const int width : {1040, 640}) {
             Require(SetWindowPos(settings, nullptr, 0, 0, width, 540, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),
                 "resize palette settings through wide and narrow layouts");
             CheckPaletteLayout(palette);
@@ -1021,22 +1040,27 @@ int main(int argc, char** argv) {
         const auto stockPath = workspace / L"__pdf_note_workspace__" / L"__settings__" / L"color_stock.json";
         std::string stockBytes;
         Require(Send(stockList, LB_GETCOUNT) == 1 && ReadFileBytesWin32(stockPath, stockBytes) &&
-                stockBytes.find("#556677") != std::string::npos, "stock add saves immediately");
+                stockBytes.find("#556677") != std::string::npos && Equals(palettePath, paletteBytes),
+                "sending an adjusted color to stock preserves the saved palette");
         Send(palette, WM_COMMAND, 5253);
         Require(Send(stockList, LB_GETCOUNT) == 1 && Equals(stockPath, stockBytes), "stock duplicate is selected without a second entry");
         Type(GetDlgItem(palette, 5224), L"#778899");
         Send(palette, WM_COMMAND, 5253);
         Require(Send(stockList, LB_GETCOUNT) == 2, "multiple stock colors coexist with eight palette slots");
         Send(palette, WM_COMMAND, 5202);
+        Require(WindowText(GetDlgItem(palette, 5217)) == L"編集中の枠 3" &&
+                WindowText(GetDlgItem(palette, 5254)) == L"枠 3 へ入れる",
+                "editor and stock action name the same destination slot");
         Send(stockList, LB_SETCURSEL, 0);
         Type(GetDlgItem(palette, 5224), L"#A1");
         Send(palette, WM_COMMAND, 5254);
         Require(WindowText(GetDlgItem(palette, 5224)) == L"#A1", "stock loading cannot discard incomplete color input");
         Type(GetDlgItem(palette, 5224), L"#000000");
         Send(palette, WM_COMMAND, 5254);
-        WaitAutoPalette(palette, palettePath, paletteBytes);
-        Require(WindowText(GetDlgItem(palette, 5224)) == L"#556677" && paletteBytes.find("#556677") != std::string::npos,
-                "stock color immediately saves the selected palette slot");
+        Require(WindowText(GetDlgItem(palette, 5224)) == L"#556677" && Equals(palettePath, paletteBytes),
+                "stock color adjusts the selected slot until explicitly applied");
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
+        Require(paletteBytes.find("#556677") != std::string::npos, "explicit apply saves the selected stock color");
         Send(settings, WM_COMMAND, IDCANCEL);
         Require(Until([&] { return !IsWindow(settings); }) && Equals(palettePath, paletteBytes), "stock usage survives Close");
 
@@ -1058,9 +1082,8 @@ int main(int argc, char** argv) {
         CloseHandle(lockedStock);
         Require(Send(stockList, LB_GETCOUNT) == 1 && Equals(stockPath, stockBytes) &&
                 WindowText(GetDlgItem(palette, 5224)) == L"#ABCDEF", "stock write failure retains saved list and editable draft");
-        Send(settings, WM_COMMAND, IDCANCEL);
-        Require(Until([&] { return !IsWindow(settings); }), "close stock failure editor");
-        Require(ReadFileBytesWin32(palettePath, paletteBytes), "capture auto-saved palette independent of stock failure");
+        ConfirmPaletteAction(settings, IDCANCEL, true, [&] { return !IsWindow(settings); });
+        Require(Equals(palettePath, paletteBytes), "discarding adjustments after a stock failure preserves the active palette");
         Require(atomic_write::AtomicWriteUtf8(stockPath, "broken", stockPath.parent_path(), &error), "prepare corrupt UI stock fixture");
         Require(PostMessageW(main, WM_COMMAND, ID_SETTINGS_PALETTE, 0), "open palette with corrupt color stock");
         settings = WaitWindow(L"UnifiedSettingsShellClass");
@@ -1080,15 +1103,14 @@ int main(int argc, char** argv) {
                                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         Require(lockedPalette != INVALID_HANDLE_VALUE, "lock only owned palette against replacement");
         Type(GetDlgItem(palette, 5224), L"#ABCDEF");
-        Send(settings, WM_COMMAND, IDOK);
+        Send(palette, WM_COMMAND, 5282);
         const bool paletteHeldOpen = IsWindow(settings);
         CloseHandle(lockedPalette);
         Require(paletteHeldOpen && Equals(palettePath, paletteBytes) &&
                 WindowText(GetDlgItem(palette, 5224)) == L"#ABCDEF",
                 "palette write failure preserves the file and editable color draft");
-        Send(palette, WM_COMMAND, 5282);
-        WaitAutoPalette(palette, palettePath, paletteBytes);
-        Require(paletteBytes.find("#ABCDEF") != std::string::npos, "failed auto-save retries without losing the edited color");
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
+        Require(paletteBytes.find("#ABCDEF") != std::string::npos, "failed palette save retries without losing the edited color");
         Send(settings, WM_COMMAND, IDCANCEL);
         Require(Until([&] { return !IsWindow(settings); }), "close after retrying failed palette save");
         Require(PostMessageW(main, WM_COMMAND, ID_SETTINGS_PALETTE, 0), "reopen palette after failed save exit");
@@ -1100,34 +1122,34 @@ int main(int argc, char** argv) {
         auto competingColors = competing.colors; competingColors[0] = RGB(152,118,84);
         Require(palette_active::Save(competing, competingColors), "save competing palette update outside the dialog");
         Type(GetDlgItem(palette, 5224), L"#654321");
-        Send(palette, WM_TIMER, 1);
+        Send(palette, WM_COMMAND, 5282);
         Require(Equals(palettePath, competing.bytes) && WindowText(GetDlgItem(palette, 5224)) == L"#654321",
-            "stale UI auto-save preserves competing bytes and edited color");
+            "stale UI apply preserves competing bytes and edited color");
         Require(PostMessageW(palette, WM_COMMAND, 5283, 0), "reload competing palette asynchronously");
         reloadConfirm = WaitWindow(L"SilentDialogClass"); Send(reloadConfirm, WM_COMMAND, 5102);
         Require(Until([&] { return !IsWindow(reloadConfirm) && WindowText(GetDlgItem(palette, 5224)) == L"#987654"; }),
             "explicit reload accepts competing palette without overwriting it");
-        WaitAutoPalette(palette, palettePath, paletteBytes);
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
         const auto relatedConfigPath = workspace / L"workspace.json";
         std::string relatedConfig;
         Require(ReadFileBytesWin32(relatedConfigPath, relatedConfig), "capture related config before partial save failure");
         HANDLE relatedLock = CreateFileW(relatedConfigPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         Require(relatedLock != INVALID_HANDLE_VALUE, "lock related palette config only");
         Type(GetDlgItem(palette, 5224), L"#456789");
-        Send(palette, WM_TIMER, 1);
+        Send(palette, WM_COMMAND, 5282);
         Require(ReadFileBytesWin32(palettePath, paletteBytes) && paletteBytes.find("#456789") != std::string::npos &&
             Equals(relatedConfigPath, relatedConfig) && WindowText(GetDlgItem(palette, 5280)).find(L"関連設定") != std::wstring::npos,
             "palette file success and related config failure are reported separately");
         CloseHandle(relatedLock);
         const auto alreadySavedPalette = paletteBytes;
-        Send(palette, WM_COMMAND, 5282); WaitAutoPalette(palette, palettePath, paletteBytes);
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
         Require(paletteBytes == alreadySavedPalette, "runtime retry does not rewrite the already saved palette");
         Send(settings, WM_COMMAND, IDCANCEL);
         Require(Until([&] { return !IsWindow(settings); }), "close unchanged palette");
         Require(atomic_write::AtomicWriteUtf8(palettePath, "broken", palettePath.parent_path(), &error), "prepare owned corrupt palette for UI safety");
         Require(PostMessageW(main, WM_COMMAND, ID_SETTINGS_PALETTE, 0), "open corrupt active palette");
         settings = WaitWindow(L"UnifiedSettingsShellClass"); palette = Descendant(settings, L"PaletteSettingsDlgClass");
-        Type(GetDlgItem(palette, 5224), L"#050607"); Send(palette, WM_TIMER, 1);
+        Type(GetDlgItem(palette, 5224), L"#050607"); Send(palette, WM_COMMAND, 5282);
         Require(Equals(palettePath, "broken"), "corrupt UI palette cannot be silently replaced by edited defaults");
         Require(PostMessageW(settings, WM_COMMAND, IDCANCEL, 0), "request Close with unsaved color");
         HWND closeConfirm = WaitWindow(L"SilentDialogClass"); Send(closeConfirm, WM_COMMAND, IDOK);
@@ -1630,14 +1652,15 @@ int main(int argc, char** argv) {
         Require(PostMessageW(main, WM_COMMAND, ID_SETTINGS_PALETTE, 0), "open palette for persistence across app restart");
         settings = WaitWindow(L"UnifiedSettingsShellClass");
         palette = Descendant(settings, L"PaletteSettingsDlgClass");
-        SelectPaletteSet(palette, 5);
+        SelectPaletteSet(palette, static_cast<int>(palette_presets::kUserCount));
         Send(palette, WM_COMMAND, 5200);
-        ConfirmPaletteAction(palette, 5264, true, [&] {
-            return WindowText(GetDlgItem(palette, 5224)) == PresetColorText((*expectedUserSets.users[4])[0]);
-        });
+        Send(palette, WM_COMMAND, 5264);
+        Require(WindowText(GetDlgItem(palette, 5224)) == PresetColorText((*expectedUserSets.users.back())[0]) &&
+            Equals(palettePath, paletteBytes), "loading the sixth set adjusts the editor before applying");
         std::vector<std::string> previousTokens;
         Require(SavedPaletteTokens(paletteBytes, previousTokens), "capture legacy palette slots before committing a preset");
-        const auto expectedAppliedPalette = *expectedUserSets.users[4];
+        const auto expectedAppliedPalette = *expectedUserSets.users.back();
+        ApplyAndReadPalette(palette, palettePath, paletteBytes);
         std::vector<std::string> appliedColors;
         Require(ReadFileBytesWin32(palettePath, paletteBytes) && SavedPaletteTokens(paletteBytes, appliedColors),
             "read the palette saved after preset application");
@@ -1645,7 +1668,7 @@ int main(int argc, char** argv) {
         for (size_t slot = 0; slot < expectedAppliedPalette.size(); ++slot) {
             const auto expected = PresetColorText(expectedAppliedPalette[slot]);
             Require(appliedColors[slot] == std::string(expected.begin(), expected.end()),
-                "automatic save persists all eight colors of the applied preset");
+                "explicit apply persists all eight colors of the loaded preset");
         }
         Require(previousTokens.size() == appliedColors.size() && std::equal(previousTokens.begin() + 8, previousTokens.end(),
             appliedColors.begin() + 8), "applying a preset preserves every hidden legacy palette slot");
@@ -1679,7 +1702,7 @@ int main(int argc, char** argv) {
         }
         palette_presets::Snapshot reloadedSets;
         Require(palette_presets::Load(workspace, reloadedSets) && reloadedSets.colors.users == expectedUserSets.users &&
-            Equals(setsPath, setsBytes) && Equals(palettePath, paletteBytes), "all five user presets and committed palette survive restart unchanged");
+            Equals(setsPath, setsBytes) && Equals(palettePath, paletteBytes), "all six user presets and committed palette survive restart unchanged");
         Send(settings, WM_COMMAND, IDCANCEL);
         Require(Until([&] { return !IsWindow(settings); }), "close restarted palette checks");
         Require(PostMessageW(main, WM_CLOSE, 0, 0) && WaitForSingleObject(process.hProcess, 10000) == WAIT_OBJECT_0,

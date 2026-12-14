@@ -236,6 +236,132 @@ static void ForEachSessionFile(const std::filesystem::path& session, OnFile onFi
     }
 }
 
+struct ScannedSessionFiles {
+    std::vector<FileEntry> pdf;
+    std::vector<FileEntry> note;
+    std::vector<UnlistedSessionFile> unlisted;
+};
+
+[[nodiscard]] static ScannedSessionFiles ScanSessionFiles(const std::filesystem::path& session) {
+    ScannedSessionFiles files;
+    const auto local = identity_path_scope::LocalPath(session.wstring());
+    if (!local || !identity_path_scope::NoReparseAncestors(*local)) return files;
+
+    auto stemKey = [](const std::filesystem::path& path) {
+        auto key = path.stem().wstring();
+        std::transform(key.begin(), key.end(), key.begin(), ::towlower);
+        return key;
+    };
+    std::unordered_set<std::wstring> pdfStems;
+    std::vector<std::filesystem::path> officeSources;
+    ForEachSessionFile(session, [&](const auto& path) {
+        const bool pdf = IsPdfFile(path);
+        const bool image = IsImageFile(path);
+        const bool note = IsNoteFile(path);
+        const bool office = IsOfficeImportSourcePath(path);
+        if (pdf || image) {
+            files.pdf.push_back({path.wstring(), pdf});
+            if (pdf) pdfStems.insert(stemKey(path));
+        } else if (office) {
+            officeSources.push_back(path);
+        } else if (!note) {
+            files.unlisted.push_back({path, false});
+        }
+        if (note) files.note.push_back({path.wstring(), false});
+        return true;
+    });
+
+    for (const auto& path : officeSources) {
+        if (pdfStems.count(stemKey(path))) {
+            if (!IsNoteFile(path)) files.unlisted.push_back({path, true});
+        } else {
+            files.pdf.push_back({path.wstring(), false});
+        }
+    }
+    std::sort(files.unlisted.begin(), files.unlisted.end(), [](const auto& a, const auto& b) {
+        if (a.path.filename() != b.path.filename()) return a.path.filename() < b.path.filename();
+        return a.path < b.path;
+    });
+    return files;
+}
+
+namespace {
+std::vector<UnlistedSessionFile> s_unlistedFiles;
+std::wstring s_unlistedSessionPath;
+bool s_unlistedFilesExpanded = false;
+
+void UpdateUnlistedSessionFileRows() {
+    if (!g_hSessionList) return;
+    const auto first = static_cast<LRESULT>(g_sessions.size());
+    auto count = SendMessageW(g_hSessionList, LB_GETCOUNT, 0, 0);
+    const bool show = !s_unlistedFiles.empty() && g_currentSessionPath == s_unlistedSessionPath;
+    if (count < first || (count == first && !show)) return;
+    const ui::ListBoxUpdate update(g_hSessionList);
+    while (count > first) {
+        const auto remaining = SendMessageW(g_hSessionList, LB_DELETESTRING, count - 1, 0);
+        if (remaining == LB_ERR) break;
+        count = remaining;
+    }
+    if (count == first && show) {
+        const std::wstring heading = (s_unlistedFilesExpanded ? L"▾ " : L"▸ ") +
+            localization::Text(L"ui.directory_list.unlisted_files");
+        if (SendMessageW(g_hSessionList, LB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(heading.c_str())) == first && s_unlistedFilesExpanded) {
+            const std::filesystem::path session(s_unlistedSessionPath);
+            for (const auto& file : s_unlistedFiles) {
+                const std::wstring label = L"    " + file.path.lexically_relative(session).wstring();
+                if (SendMessageW(g_hSessionList, LB_ADDSTRING, 0,
+                                 reinterpret_cast<LPARAM>(label.c_str())) < 0) break;
+            }
+        }
+    }
+    ui::UpdateListBoxHorizontalExtent(g_hSessionList);
+}
+
+void SetUnlistedSessionFiles(const std::wstring& session, std::vector<UnlistedSessionFile> files) {
+    if (s_unlistedSessionPath != session || files.empty()) s_unlistedFilesExpanded = false;
+    s_unlistedSessionPath = session;
+    s_unlistedFiles = std::move(files);
+    UpdateUnlistedSessionFileRows();
+}
+} // namespace
+
+bool IsUnlistedSessionFilesHeading(int row) {
+    return row >= 0 && static_cast<size_t>(row) == g_sessions.size() &&
+        !s_unlistedFiles.empty() && g_currentSessionPath == s_unlistedSessionPath &&
+        SendMessageW(g_hSessionList, LB_GETCOUNT, 0, 0) > row;
+}
+
+bool ToggleUnlistedSessionFiles(int row) {
+    if (!IsUnlistedSessionFilesHeading(row)) return false;
+    s_unlistedFilesExpanded = !s_unlistedFilesExpanded;
+    UpdateUnlistedSessionFileRows();
+    SendMessageW(g_hSessionList, LB_SETCURSEL, row, 0);
+    return true;
+}
+
+std::optional<UnlistedSessionFile> UnlistedSessionFileAt(int row) {
+    const int heading = static_cast<int>(g_sessions.size());
+    if (row <= heading || !s_unlistedFilesExpanded || !IsUnlistedSessionFilesHeading(heading) ||
+        SendMessageW(g_hSessionList, LB_GETCOUNT, 0, 0) <= row) return std::nullopt;
+    const auto index = static_cast<size_t>(row - heading - 1);
+    if (index >= s_unlistedFiles.size()) return std::nullopt;
+    return s_unlistedFiles[index];
+}
+
+void ClearUnlistedSessionFiles() {
+    SetUnlistedSessionFiles({}, {});
+}
+
+void ReconcileUnlistedSessionFileRows() {
+    if (!g_hSessionList || s_unlistedFiles.empty()) return;
+    const bool hasRows = SendMessageW(g_hSessionList, LB_GETCOUNT, 0, 0) >
+        static_cast<LRESULT>(g_sessions.size());
+    if (hasRows != (g_currentSessionPath == s_unlistedSessionPath)) {
+        UpdateUnlistedSessionFileRows();
+    }
+}
+
 void LoadSessions(const std::wstring& lecturePath) {
     const ui::ListBoxUpdate update(g_hSessionList);
     ui::RememberOpenListIndex(g_hSessionList, -1);
@@ -267,9 +393,9 @@ void LoadSessions(const std::wstring& lecturePath) {
     const auto settingsKey = norm(kLectureSettingsDirName);
     const auto hasSessionFiles = [](const std::filesystem::path& dir) {
         bool found = false;
-        ForEachSessionFile(dir, [&](const auto& file) {
-            found = IsPdfFile(file) || IsImageFile(file) || IsNoteFile(file) || IsOfficeImportSourcePath(file);
-            return !found;
+        ForEachSessionFile(dir, [&](const auto&) {
+            found = true;
+            return false;
         });
         return found;
     };
@@ -345,46 +471,15 @@ void LoadFiles(const SessionEntry& session, std::wstring& preferredPdf, std::wst
 
     g_currentSessionPath = session.path;
     std::filesystem::path sessionRoot = std::filesystem::path(session.path);
-    std::vector<FileEntry> officePdfFiles;
-    std::unordered_set<std::wstring> pdfStemKeys;
-    auto stemKeyForSameNamePdf = [](const std::filesystem::path& p) {
-        std::wstring key = p.stem().wstring();
-        std::transform(key.begin(), key.end(), key.begin(), ::towlower);
-        return key;
-    };
-    auto addFile = [&](const std::filesystem::path& p) {
-        bool pdf  = IsPdfFile(p);
-        bool image = IsImageFile(p);
-        bool note = IsNoteFile(p);
-        bool office = IsOfficeImportSourcePath(p);
-        if (!pdf && !image && !note && !office) return;
-        if (pdf || image) {
-            g_pdfFiles.push_back({ p.wstring(), pdf });
-            if (pdf) {
-                pdfStemKeys.insert(stemKeyForSameNamePdf(p));
-            }
-        } else if (office) {
-            officePdfFiles.push_back({ p.wstring(), false });
-        }
-        if (note) {
-            g_noteFiles.push_back({ p.wstring(), false });
-        }
-    };
 
     const auto localSession = identity_path_scope::LocalPath(session.path);
     if (localSession && identity_path_scope::NoReparseAncestors(*localSession)) {
         RecoverPendingFileOperationTransactionsForSession(g_hMainWnd, sessionRoot);
-        ForEachSessionFile(sessionRoot, [&](const auto& path) {
-            addFile(path);
-            return true;
-        });
     }
-
-    for (const auto& officeFile : officePdfFiles) {
-        std::filesystem::path officePath(officeFile.path);
-        if (pdfStemKeys.find(stemKeyForSameNamePdf(officePath)) != pdfStemKeys.end()) continue;
-        g_pdfFiles.push_back(officeFile);
-    }
+    auto files = ScanSessionFiles(sessionRoot);
+    g_pdfFiles = std::move(files.pdf);
+    g_noteFiles = std::move(files.note);
+    SetUnlistedSessionFiles(session.path, std::move(files.unlisted));
 
     // If no explicit preference, align PDF/Note to whichever was updated most recently.
     // - Newest note vs newest PDF decides the "anchor".
@@ -499,6 +594,8 @@ bool RefreshWorkspaceList(HWND list) {
         const auto sessionPath = g_currentSessionPath;
         LoadSessions(g_currentLecturePath);
         g_currentSessionPath = sessionPath;
+        auto files = ScanSessionFiles(std::filesystem::path(sessionPath));
+        SetUnlistedSessionFiles(sessionPath, std::move(files.unlisted));
     } else if (list == g_hPdfList || list == g_hNoteList) {
         if (!RefreshCurrentSessionFiles()) return false;
     } else {

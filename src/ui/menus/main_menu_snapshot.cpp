@@ -15,11 +15,13 @@
 namespace {
 
 bool AreAllDebugLogsEnabled(const AppDebugLogConfig& cfg) {
-    return cfg.previewTrace && cfg.switchTiming && cfg.crash && cfg.startupWatchdog && cfg.officeConversion;
+    return cfg.previewTrace && cfg.switchTiming && cfg.crash && cfg.startupWatchdog && cfg.officeConversion &&
+           cfg.sound;
 }
 
 bool AreAnyDebugLogsEnabled(const AppDebugLogConfig& cfg) {
-    return cfg.previewTrace || cfg.switchTiming || cfg.crash || cfg.startupWatchdog || cfg.officeConversion;
+    return cfg.previewTrace || cfg.switchTiming || cfg.crash || cfg.startupWatchdog || cfg.officeConversion ||
+           cfg.sound;
 }
 
 bool HasExportablePdf() {
@@ -50,6 +52,8 @@ MainMenuStateSnapshot CaptureMainMenuStateSnapshot() {
     state.hasCurrentPdf = HasExportablePdf();
     state.hasCurrentImage = g_pdf.kind == DocKind::Image;
     state.hasCurrentNote = !g_currentNotePath.empty();
+    state.hasCurrentLecture = !g_currentLecturePath.empty();
+    state.hasCurrentSession = !g_currentSessionPath.empty();
     const auto stagedDiffs = file_output::ListStagedDiffEntries();
     state.hasStagedDiffs = !stagedDiffs.empty();
     preview_trace::Append(

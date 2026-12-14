@@ -273,6 +273,21 @@ class LibreOfficeConversionCorpusTests(unittest.TestCase):
         self.assertEqual(taskkill.call_args.args[0], ["taskkill", "/PID", "123", "/T", "/F"])
         process.kill.assert_called_once()
 
+    def test_owned_conversion_decodes_utf8_and_ansi_console_output(self):
+        # LibreOffice 26.8 writes UTF-8; 26.2 wrote the ANSI code page.
+        utf8 = "convert C:\\x\\図形.pptx -> C:\\o\\図形.pdf\r\n".encode("utf-8")
+        process = mock.Mock(pid=123, returncode=0)
+        process.communicate.return_value = (utf8, None)
+        with mock.patch.object(upstream.smoke.subprocess, "Popen", return_value=process) as popen:
+            completed = upstream.smoke.run_owned_conversion(["converter"], self.root, {}, 1)
+        self.assertNotIn("text", popen.call_args.kwargs)
+        self.assertIn("図形.pdf", completed.stdout)
+        self.assertEqual(upstream.smoke.decode_converter_output(None), "")
+        ansi = upstream.smoke.decode_converter_output(b"convert \x90}\x8c`.pptx\r\n")
+        self.assertTrue(ansi.startswith("convert "))
+        refusal = upstream.smoke.NormalLoadRefusal.diagnostic
+        self.assertEqual(upstream.smoke.decode_converter_output(refusal.encode("ascii")), refusal)
+
     def test_repeatable_random_seed_changes_child_environment_only(self):
         import os
         output = self.root / "seed_output"

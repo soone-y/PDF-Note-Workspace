@@ -199,7 +199,12 @@ inline bool ReadFileBytesWin32(const std::filesystem::path& path, std::string& o
         return false;
     }
 
-    out.resize(static_cast<size_t>(size.QuadPart));
+    try {
+        out.resize(static_cast<size_t>(size.QuadPart));
+    } catch (...) {
+        CloseHandle(handle);
+        return false;
+    }
     size_t total = 0;
     while (total < out.size()) {
         const DWORD requested = static_cast<DWORD>(

@@ -193,7 +193,7 @@ $workspaceJson = @'
 }
 '@
 if ($ConfigUnknownFieldOnly) {
-    $workspaceJson = '{"classesDir":".","language":"en","pdfBitmapBudgetMiB":32,"pointerOffsetX":17,"pointerOffsetY":-13,"debugLogPreviewTrace":true,"debugLogSwitchTiming":true,"debugLogCrash":false,"debugLogStartupWatchdog":false,"debugLogOfficeConversion":false,"futureVersionOption":{"keep":true}}'
+    $workspaceJson = '{"classesDir":".","language":"en","pdfBitmapBudgetMiB":32,"pointerOffsetX":17,"pointerOffsetY":-13,"debugLogPreviewTrace":true,"debugLogSwitchTiming":true,"debugLogCrash":false,"debugLogStartupWatchdog":false,"debugLogOfficeConversion":false,"debugLogSound":false,"futureVersionOption":{"keep":true}}'
 } elseif ($ConfigRecoveryOnly) {
     $workspaceJson = '{"classesDir":".","language":"en"'
 } elseif ($LogContractOnly) {
@@ -204,7 +204,8 @@ if ($ConfigUnknownFieldOnly) {
   "debugLogSwitchTiming": false,
   "debugLogCrash": true,
   "debugLogStartupWatchdog": false,
-  "debugLogOfficeConversion": false
+  "debugLogOfficeConversion": false,
+  "debugLogSound": false
 }
 '@
 } elseif ($MathRenderOnly -or $InputAssistOnly -or $OpenWorkOnly) {
@@ -415,6 +416,12 @@ try {
         if ($traceText -notmatch '(?m)^annotation_shortcuts:independent_ok cases=34$') {
             throw 'Direct annotation shortcuts did not complete all hidden/disabled tool cases and persistence checks.'
         }
+        if ($traceText -notmatch '(?m)^image_annotations:edit_stage_integrate_reopen_ok$') {
+            throw 'Image annotation editing, source identity, staging, integration and reopening were not verified.'
+        }
+        if ($traceText -notmatch '(?m)^pdf_sidecars:merge_and_safe_failure_ok cases=4$') {
+            throw 'PDF sidecar consolidation and safe continuation on conflicting, locked or damaged inputs were not verified.'
+        }
         if ($traceText -notmatch '(?m)^annotation_shortcuts:selector_ok cases=688$') {
             throw 'Shortcut key catalog did not round-trip all 86 keys and eight modifier combinations through the persistence parser.'
         }
@@ -569,7 +576,7 @@ try {
     foreach ($property in @(
         "language", "pdfBitmapBudgetMiB", "pointerOffsetX", "pointerOffsetY",
         "debugLogPreviewTrace", "debugLogSwitchTiming", "debugLogCrash",
-        "debugLogStartupWatchdog", "debugLogOfficeConversion"
+        "debugLogStartupWatchdog", "debugLogOfficeConversion", "debugLogSound"
     )) {
         if ($null -eq $workspaceConfig.PSObject.Properties[$property]) {
             throw "UI automation workspace.json is missing required property: $property"
@@ -608,7 +615,7 @@ try {
                 throw "Enabled app log did not contain the contract token: $name"
             }
         }
-        foreach ($name in @("switch_timing.log", "startup_watchdog.log", "office_conversion.log")) {
+        foreach ($name in @("switch_timing.log", "startup_watchdog.log", "office_conversion.log", "sound_events.log")) {
             $path = Join-Path $logDir $name
             if ((Test-Path -LiteralPath $path) -and
                 (Get-Content -LiteralPath $path -Raw -Encoding UTF8) -match [regex]::Escape($token)) {
@@ -621,15 +628,14 @@ try {
         if ($traceText -notmatch "(?m)^automation:workspace_config_recovery_ok$") {
             throw "UI automation did not complete the workspace configuration recovery scenario."
         }
-        if (Test-Path -LiteralPath $workspaceConfigPath) {
-            throw "Corrupt workspace.json was recreated during the recovery test."
+        # Without the user's decision the damaged file stays exactly as it was.
+        if (-not (Test-Path -LiteralPath $workspaceConfigPath) -or
+            (Get-Content -LiteralPath $workspaceConfigPath -Raw -Encoding UTF8) -ne $expectedCorruptWorkspaceJson) {
+            throw "Damaged workspace.json was changed or removed without a user decision."
         }
         $escapeFiles = Get-ChildItem -LiteralPath (Join-Path $workspaceRoot "__pdf_note_workspace__\__failed__") -File -ErrorAction SilentlyContinue
-        if (-not $escapeFiles) {
-            throw "Corrupt workspace.json was not quarantined."
-        }
-        if (-not ($escapeFiles | Where-Object { (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8) -eq $expectedCorruptWorkspaceJson })) {
-            throw "Quarantined workspace.json did not preserve the original corrupt bytes."
+        if ($escapeFiles) {
+            throw "Damaged workspace.json was copied without a user decision."
         }
     }
     if ($ConfigUnknownFieldOnly -and

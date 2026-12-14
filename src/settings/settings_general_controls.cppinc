@@ -891,6 +891,10 @@ static bool ApplyGeneralSettings(GeneralSettingsCtx* ctx) {
         g_config.debugLogs.startupWatchdog =
             (SendMessageW(ctx->chkDebugLogStartupWatchdog, BM_GETCHECK, 0, 0) == BST_CHECKED);
     }
+    if (ctx->chkDebugLogSound) {
+        g_config.debugLogs.sound =
+            (SendMessageW(ctx->chkDebugLogSound, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    }
     if (ctx->cbNoteSystem) ApplyNoteSystem(ctx->owner);
     if (ctx->cbPdfFlowMode) SetPdfFlowMode(g_hPdfView, selectedPdfFlowMode);
     if (ctx->cbPdfFlowMode) UpdateScrollDirectionMenuChecks();

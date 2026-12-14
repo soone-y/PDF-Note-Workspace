@@ -610,9 +610,21 @@ void ApplyThemeToButtons(HWND root);
 bool DrawThemeButton(const DRAWITEMSTRUCT* dis);
 LRESULT ThemeCtlColorPanel(HWND ctl, HDC hdc);
 void ApplyThemeToDialog(HWND hWnd);
+// Answers WM_THEMECHANGED, WM_ERASEBKGND and WM_CTLCOLOR* the way every themed
+// dialog does. Call it only for those messages.
+LRESULT HandleThemedDialogMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+// Registers a window class with the arrow cursor and the current theme window
+// background. Returns RegisterClassW's result.
+ATOM RegisterThemedWindowClass(const wchar_t* className, WNDPROC windowProc);
 void EnsureOwnerDrawUi(HWND owner);
 // Theme helpers (safe, local-only)
 bool CreateThemeFromCurrent(HWND owner, const std::wstring& displayName, std::wstring* outThemeId, std::wstring* err);
+// Reads the colors stored in a theme file. out->name is the theme id (file name).
+// Catalog entries only hold menu metadata, so editors must start from this.
+bool LoadThemeFileForEdit(const std::wstring& themeId, ThemeColors* out, std::wstring* err);
+// Writes edited colors back to that theme file, keeping its display names, and
+// applies the theme. On failure err explains why; an unwritten file is unchanged.
+bool SaveEditedThemeFile(HWND owner, const ThemeColors& edited, std::wstring* err);
 
 COLORREF ToolColorForMode(ToolMode mode);
 

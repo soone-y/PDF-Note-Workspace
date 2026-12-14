@@ -855,7 +855,7 @@ foreach ($script:case in @('default', 'skip_ui', 'missing', 'partial', 'failed',
 
     @unittest.skipUnless((shutil.which("powershell.exe") or shutil.which("powershell")) and shutil.which("rg"),
                          "requires PowerShell and ripgrep")
-    def test_safety_scan_allows_only_exact_parser_url_fixtures(self):
+    def test_safety_scan_allows_only_exact_reviewed_url_lines(self):
         with tempfile.TemporaryDirectory(prefix="pdf_note_scan_") as temporary:
             root = Path(temporary)
             script = root / "scan_contract.ps1"
@@ -918,6 +918,31 @@ $cases = @{
     $results[$relativeFixture] = $fixtureResults
     Remove-Item -LiteralPath $fixturePath
 }
+
+$publisherLine = @'
+$originPattern = '^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)' + [regex]::Escape($Repository) + '(?:\.git)?/?$'
+'@
+$publisherFixtures = @{
+    'publish.ps1' = $publisherLine
+    'tests/scripts/run_publish_version_history_tests.ps1' = '$fetchUrl = "https://github.com/$repository.git"'
+}
+foreach ($relativePath in $publisherFixtures.Keys) {
+    $path = Join-Path $scanRoot $relativePath
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+    [IO.File]::WriteAllText($path, $publisherFixtures[$relativePath] + [Environment]::NewLine)
+}
+Invoke-SafetyScans
+$resultPublisher = @{}
+foreach ($relativePath in $publisherFixtures.Keys) {
+    $path = Join-Path $scanRoot $relativePath
+    $line = $publisherFixtures[$relativePath]
+    [IO.File]::WriteAllText($path, $line + ' # https://other.invalid/' + [Environment]::NewLine)
+    $failure = ''
+    try { Invoke-SafetyScans } catch { $failure = $_.Exception.Message }
+    $resultPublisher[$relativePath] = $failure
+    [IO.File]::WriteAllText($path, $line + [Environment]::NewLine)
+}
+$results['publisher'] = $resultPublisher
 } finally { Pop-Location }
 Write-Output ('RESULT:' + ($results | ConvertTo-Json -Depth 4 -Compress))
 ''', encoding="utf-8")
@@ -930,6 +955,10 @@ Write-Output ('RESULT:' + ($results | ConvertTo-Json -Depth 4 -Compress))
             self.assertEqual(result.returncode, 0, result.stderr)
             data = json.loads(next(line[len("RESULT:"):] for line in result.stdout.splitlines()
                                    if line.startswith("RESULT:")))
+            self.assertEqual(data.pop("publisher"), {
+                "publish.ps1": "Safety scan failed: Network URL literal scan",
+                "tests/scripts/run_publish_version_history_tests.ps1": "Safety scan failed: Network URL literal scan",
+            })
             expected = {"exact_fixture": False, "changed_url": True, "extra_url": True,
                         "extra_line": True, "network_api": True, "sound_api": True,
                         "other_file": True, "retired_fixture": True}
@@ -1040,6 +1069,8 @@ $cases = [ordered]@{
     safe_reviewed_apis = @{ path = 'ui/theme_presentation.cpp'; text = (@('void safe() {', '    s_uxtheme = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);', '    CreateProcessW(app, args, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);', '    RegOpenKeyExW(root, key, 0, KEY_READ, &handle);', '}') -join [Environment]::NewLine) }
     process_shortcut = @{ path = 'process.cpp'; text = 'void unsafe() { system("command"); }' }
     multiline_shortcut = @{ path = 'process_lines.cpp'; text = ('system' + [Environment]::NewLine + '("command");') }
+    browser_handoff = @{ path = 'core/browser_handoff.cpp'; text = '    return ShellExecuteExW(&request) ? Result::Opened : Result::Failed;' }
+    unreviewed_browser_handoff = @{ path = 'core/other.cpp'; text = '    return ShellExecuteExW(&request) ? Result::Opened : Result::Failed;' }
     privileged_process_launch = @{ path = 'process_privileged.cpp'; text = 'CreateProcessWithLogonW(user, domain, password, flags, app, command, options, environment, cwd, &startup, &info);' }
     unsafe_dll_search = @{ path = 'dll.cppinc'; text = 'auto module = LoadLibraryW(name);' }
     unsafe_dll_search_flags = @{ path = 'dll_flags.cpp'; text = 'auto module = LoadLibraryExW(name, nullptr, 0);' }
@@ -1125,6 +1156,8 @@ Write-Output ('RESULT:' + ($results | ConvertTo-Json -Compress))
                 "safe_reviewed_apis": "",
                 "process_shortcut": "Safety scan failed: Unsafe process-launch shortcut scan",
                 "multiline_shortcut": "Safety scan failed: Unsafe process-launch shortcut scan",
+                "browser_handoff": "",
+                "unreviewed_browser_handoff": "Safety scan failed: Unsafe process-launch shortcut scan",
                 "privileged_process_launch": "Safety scan failed: Unsafe process-launch shortcut scan",
                 "unsafe_dll_search": "Safety scan failed: Unsafe DLL search-path scan",
                 "unsafe_dll_search_flags": "Safety scan failed: Unsafe DLL search-path scan",
@@ -1374,13 +1407,19 @@ Write-Output ('RESULT:' + ($results | ConvertTo-Json -Depth 4 -Compress))
                 self.assertIn("Office reduction acceptance", result.stderr)
 
 
-    def test_export_and_note_recovery_gates_track_current_contracts(self):
+    def test_annotation_export_and_recovery_gates_track_current_contracts(self):
         validator = load_module("shared_annotation_validator", "tests/python/validate_codebase.py")
         for check in (validator.find_existing_pdf_annotation_policy_regressions,
                       validator.find_slide_crop_export_regressions,
-                      validator.find_annotation_shortcut_regressions):
+                      validator.find_annotation_shortcut_regressions,
+                      validator.find_palette_regressions,
+                      validator.find_link_workflow_regressions):
             self.assertEqual(check(), [])
         read_text = Path.read_text
+        link_add = "RecordAnnotAdd(static_cast<int>(g_annots.size() - 1), g_annots.back());"
+        link_dirty = "MarkAnnotsDirty(GetParent(hwnd));"
+        link_track = "RememberPendingLinkPdfPath(CurrentLogicalPdfPath());"
+        indent = "\n                "
         cases = (
             ("src/file_output/file_output.cpp", "IsSamePath(target, CurrentLogicalPdfPath())", "false",
              (validator.find_existing_pdf_annotation_policy_regressions, validator.find_slide_crop_export_regressions)),
@@ -1399,6 +1438,17 @@ Write-Output ('RESULT:' + ($results | ConvertTo-Json -Depth 4 -Compress))
              "true", (validator.find_annotation_shortcut_regressions,)),
             ("src/note_view/note_view_note_ops.cppinc", "options.defaultResult = SilentDialogResult::No;",
              "options.defaultResult = SilentDialogResult::Yes;", (validator.find_annotation_shortcut_regressions,)),
+            ("src/ui/dialogs/export_dialog.cpp", 'localization::Text(L"export.page_spec_example")',
+             'localization::Text(L"export.page_number_example")', (validator.find_slide_crop_export_regressions,)),
+            ("locales/ja.json", "1[0:0:360:540]", "1", (validator.find_slide_crop_export_regressions,)),
+            ("locales/en.json", "1[0:0:360:540]", "1", (validator.find_slide_crop_export_regressions,)),
+            ("src/settings/settings_palette.cppinc", "if (!ValidatePaletteSettingsEditor(page, ctx)) return;",
+             "", (validator.find_palette_regressions,)),
+            ("src/settings/settings_shell.cppinc",
+             "if (!CanClosePaletteEditor(ctx->childPalette, ctx->paletteCtx.get())) return false;",
+             "", (validator.find_palette_regressions,)),
+            ("src/pdf_view/input.cppinc", indent.join((link_add, link_dirty, link_track)),
+             indent.join((link_dirty, link_add, link_track)), (validator.find_link_workflow_regressions,)),
         )
         for relative, before, after, checks in cases:
             target = REPO_ROOT / relative

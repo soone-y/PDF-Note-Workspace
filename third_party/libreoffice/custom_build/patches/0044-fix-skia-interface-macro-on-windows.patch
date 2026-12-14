@@ -10,17 +10,16 @@
  # use binary flag so patch from git-bash won't choke on mixed line-endings in patches
 --- /dev/null
 +++ b/external/skia/windows-avoid-interface-macro.patch.1
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,16 @@
 +--- a/src/gpu/vk/vulkanmemoryallocator/VulkanAMDMemoryAllocator.cpp
 ++++ b/src/gpu/vk/vulkanmemoryallocator/VulkanAMDMemoryAllocator.cpp
-+@@ -26,11 +26,11 @@ sk_sp<VulkanMemoryAllocator> VulkanAMDMemoryAllocator::Make(VkInstance instance,
++@@ -26,10 +26,10 @@ sk_sp<VulkanMemoryAllocator> VulkanAMDMemoryAllocator::Make(VkInstance instance,
 +                                                             VkDevice device,
 +                                                             uint32_t physicalDeviceVersion,
 +                                                             const VulkanExtensions* extensions,
 +-                                                            const VulkanInterface* interface,
 ++                                                            const VulkanInterface* vinterface,
-+                                                             ThreadSafe threadSafe,
-+                                                             std::optional<VkDeviceSize> blockSize) {
++                                                             ThreadSafe threadSafe) {
 +-#define SKGPU_COPY_FUNCTION(NAME) functions.vk##NAME = interface->fFunctions.f##NAME
 +-#define SKGPU_COPY_FUNCTION_KHR(NAME) functions.vk##NAME##KHR = interface->fFunctions.f##NAME
 ++#define SKGPU_COPY_FUNCTION(NAME) functions.vk##NAME = vinterface->fFunctions.f##NAME

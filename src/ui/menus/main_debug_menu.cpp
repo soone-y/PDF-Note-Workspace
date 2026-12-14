@@ -859,22 +859,10 @@ static LRESULT CALLBACK DebugResourceMonitorWndProc(HWND hWnd, UINT msg, WPARAM 
         LayoutDebugResourceMonitorWindow(hWnd, ctx);
         return 0;
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
-    case WM_CTLCOLOREDIT: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLOREDIT:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_TIMER:
         if (wParam == kDebugResourceMonitorTimerId) {
             if (!ctx || !ctx->owner || !IsWindow(ctx->owner)) {

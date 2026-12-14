@@ -501,6 +501,10 @@ static void RefreshLocalPathBrowserList(LocalPathBrowserState* state) {
     }
     LayoutLocalBrowserLists(state);
     int highlightedItem = LB_ERR;
+    // Repainting and updating the scroll bar per row blocks the UI for seconds
+    // in folders with thousands of entries. This list is always visible, so
+    // WM_SETREDRAW cannot reveal a hidden control.
+    SendMessageW(state->list, WM_SETREDRAW, FALSE, 0);
     for (size_t index = 0; index < state->entries.size(); ++index) {
         const std::wstring label = DisplayNameForBrowserEntry(state->entries[index]);
         LRESULT item = SendMessageW(state->list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
@@ -516,6 +520,8 @@ static void RefreshLocalPathBrowserList(LocalPathBrowserState* state) {
                      state->allowMultiple ? TRUE : static_cast<WPARAM>(item), state->allowMultiple ? item : 0);
         SendMessageW(list, LB_SETCARETINDEX, static_cast<WPARAM>(item), FALSE);
     }
+    SendMessageW(state->list, WM_SETREDRAW, TRUE, 0);
+    RedrawWindow(state->list, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE);
     UpdateLocalPathBrowserStatus(state);
 }
 

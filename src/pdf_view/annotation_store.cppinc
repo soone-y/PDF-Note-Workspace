@@ -981,7 +981,7 @@ bool SaveAnnotationsIfDirty(HWND owner) {
         L" editingText=" + preview_trace::Bool(g_pdf.editingText) +
         L" annotsDirty=" + preview_trace::Bool(g_annotsDirty) +
         L" annotHistoryDirty=" + preview_trace::Bool(g_annotHistoryDirty));
-    if (g_pdf.kind != DocKind::Pdf) {
+    if (g_pdf.kind == DocKind::None) {
         preview_trace::Append(
             L"PdfSaveAnnotationsIfDirty",
             L"skip=no_pdf elapsed_ms=" + preview_trace::ElapsedMs(startTick));
@@ -1007,7 +1007,7 @@ void InvalidateAnnotHistoryForPath(const std::wstring& path) {
     if (path.empty()) return;
     // Legacy history is evidence, not a disposable cache. Integration,
     // recovery, or a move must never remove it automatically.
-    if (g_pdf.kind == DocKind::Pdf && !g_pdf.path.empty()) {
+    if (g_pdf.kind != DocKind::None && !g_pdf.path.empty()) {
         std::filesystem::path currentPdf(g_pdf.path);
         std::filesystem::path currentClrop = clrop_bridge::ClropPathForPdf(g_pdf.path);
         if (path == currentPdf.wstring() || path == currentClrop.wstring()) {
@@ -1160,7 +1160,7 @@ static bool StageMergeAnnotationEquals(const Annotation& a, const Annotation& b)
                                                                    bool notifyRecovered,
                                                                    bool* outApplied = nullptr) {
     if (outApplied) *outApplied = false;
-    if (g_pdf.kind != DocKind::Pdf || g_pdf.path.empty()) return true;
+    if (g_pdf.kind == DocKind::None || g_pdf.path.empty()) return true;
 
     const auto stage = file_output::FindLatestStagedClropPathForPdf(g_pdf.path);
     if (stage.empty() || !PathExistsWin32(stage)) return true;
@@ -1211,7 +1211,7 @@ static void RestorePreviousDocumentAfterOpenFailure(HWND owner,
             return;
         }
     } else if (previousKind == DocKind::Image) {
-        if (LoadImageDocument(g_hPdfView, previousPath)) {
+        if (LoadImageDocument(g_hPdfView, previousPath) && LoadAnnotationsForCurrentPdf(owner)) {
             g_toolMode = ToolMode::Pan;
             SetModeButtons();
             UpdateToolbarUI(g_hMainWnd);
@@ -1235,7 +1235,8 @@ bool LoadAnnotationsForCurrentPdf(HWND owner) {
     g_annotsDirty = false;
     g_annotsNeedsIntegrate = false;
     ClearLoadedAnnotationIdentityState();
-    if (g_pdf.kind != DocKind::Pdf) {
+    clrop_bridge::SetCurrentAnnotationSidecar(std::nullopt);
+    if (g_pdf.kind == DocKind::None) {
         ClearPdfAnnotationHistory();
         RefreshAnnotPanel();
         preview_trace::Append(
@@ -1250,7 +1251,52 @@ bool LoadAnnotationsForCurrentPdf(HWND owner) {
             L"skip=no_path elapsed_ms=" + preview_trace::ElapsedMs(startTick));
         return true;
     }
+    const std::filesystem::path source(g_pdf.path);
+    const bool isImage = g_pdf.kind == DocKind::Image;
+    const auto full = annotation_sidecar::PathFor(source);
+    const auto legacy = annotation_sidecar::LegacyPdfPathFor(source);
+    const bool legacyExists = !isImage && !annotation_sidecar::HasOtherSourceForLegacyPdfPath(source) &&
+                              PathExistsWin32(legacy);
+    const bool fullExists = PathExistsWin32(full);
+    const bool fullHasOtherPossibleOwner =
+        fullExists && PathExistsWin32(std::filesystem::path(g_pdf.path + L".pdf"));
+    bool useVerifiedFallback = fullHasOtherPossibleOwner;
+    if (legacyExists && fullExists) {
+        useVerifiedFallback = !file_output::ConsolidatePdfAnnotationSidecars(source);
+    }
+
     std::wstring clropPath = clrop_bridge::ClropPathForPdf(g_pdf.path);
+    bool mismatch = false;
+    std::wstring err;
+    clrop::PdfId loadedId;
+    std::vector<Annotation> loaded;
+    if (useVerifiedFallback) {
+        const auto id = clrop::ComputePdfId(g_pdf.path);
+        const auto loadVerified = [&](const std::filesystem::path& candidate, bool requiresRecordedName) {
+            if (!clrop_bridge::LoadAnnotations(candidate.wstring(), g_pdf.path, loaded, mismatch,
+                    &loadedId, err, clrop_bridge::LoadAnnotationsValidation::Strong, &id,
+                    clrop_bridge::CorruptFileHandling::KeepOriginal) || mismatch) return false;
+            return !requiresRecordedName || IsSameDocumentPath(loadedId.path, g_pdf.path);
+        };
+        if (legacyExists && loadVerified(legacy, false)) {
+            clropPath = legacy.wstring();
+        } else if (fullExists && loadVerified(full, fullHasOtherPossibleOwner)) {
+            clropPath = full.wstring();
+        } else {
+            clropPath.clear();
+        }
+        clrop_bridge::SetCurrentAnnotationSidecar(clropPath);
+        ShowPdfSoftNotice(owner, localization::Text(clropPath.empty()
+            ? L"pdf.annotation_sidecar.read_only" : L"pdf.annotation_sidecar.merge_deferred"),
+            SoftNoticeKind::Warning);
+        if (clropPath.empty()) {
+            // A damaged or contested sidecar must not block opening the document.
+            // Keep any pending edit data for recovery and prevent overwriting it.
+            RefreshAnnotPanel();
+            return true;
+        }
+    }
+    clrop_bridge::SetCurrentAnnotationSidecar(clropPath);
     if (!PathExistsWin32(std::filesystem::path(clropPath))) {
         bool recovered = false;
         if (!TryRecoverStagedAnnotationsForCurrentPdf(owner, /*promptBeforeApply=*/false,
@@ -1273,14 +1319,12 @@ bool LoadAnnotationsForCurrentPdf(HWND owner) {
             L"end no_clrop elapsed_ms=" + preview_trace::ElapsedMs(startTick));
         return true;
     }
-    bool mismatch = false;
-    std::wstring err;
-    clrop::PdfId loadedId;
-    std::vector<Annotation> loaded;
-    const clrop::PdfId expectedFastId = BuildCurrentOpenPdfFastId();
-    if (!clrop_bridge::LoadAnnotations(clropPath, g_pdf.path, loaded, mismatch, &loadedId, err,
-                                       clrop_bridge::LoadAnnotationsValidation::Fast,
-                                       &expectedFastId)) {
+    const clrop::PdfId expectedId = isImage ? clrop::ComputePdfId(g_pdf.path) : BuildCurrentOpenPdfFastId();
+    const auto validation = isImage ? clrop_bridge::LoadAnnotationsValidation::Strong
+                                    : clrop_bridge::LoadAnnotationsValidation::Fast;
+    if (!useVerifiedFallback &&
+        !clrop_bridge::LoadAnnotations(clropPath, g_pdf.path, loaded, mismatch, &loadedId, err,
+                                       validation, &expectedId)) {
         bool recovered = false;
         if (!TryRecoverStagedAnnotationsForCurrentPdf(owner, /*promptBeforeApply=*/false,
                                                       /*notifyRecovered=*/true, &recovered)) {
@@ -1307,9 +1351,14 @@ bool LoadAnnotationsForCurrentPdf(HWND owner) {
             L" err=" + err);
         return false;
     }
+    if (isImage && mismatch) {
+        ShowPdfMessageDialog(owner, L"clrop", localization::Text(L"pdf.image_annotations.identity_failed"),
+                             SoftNoticeKind::Error, {{L"", g_pdf.path}, {L"", clropPath}});
+        return false;
+    }
     if (mismatch) {
         // Describe exactly the identity used by the comparison, not a second query.
-        std::wstring msg = BuildMismatchMessage(loadedId, expectedFastId);
+        std::wstring msg = BuildMismatchMessage(loadedId, expectedId);
         SilentDialogOptions options;
         options.title = L"clrop";
         options.message = msg;
@@ -1405,6 +1454,7 @@ struct CurrentPdfAnnotationReloadSnapshot {
     std::vector<AnnotCommand> redo;
     std::vector<AnnotCommand> pendingStageCommands;
     std::wstring pendingStageTargetPath;
+    std::optional<std::wstring> sidecarOverride;
     clrop::PdfId loadedPdfId;
     bool annotsDirty = false;
     bool annotsNeedsIntegrate = false;
@@ -1414,7 +1464,8 @@ struct CurrentPdfAnnotationReloadSnapshot {
     bool historyDirty = false;
     bool historyLoadWarned = false;
 
-    void Capture() noexcept {
+    void Capture() {
+        sidecarOverride = clrop_bridge::CurrentAnnotationSidecarOverride();
         annots.swap(g_annots);
         undo.swap(g_annotUndo);
         redo.swap(g_annotRedo);
@@ -1431,8 +1482,9 @@ struct CurrentPdfAnnotationReloadSnapshot {
         active = true;
     }
 
-    void Restore() noexcept {
+    void Restore() {
         if (!active) return;
+        clrop_bridge::SetCurrentAnnotationSidecar(std::move(sidecarOverride));
         annots.swap(g_annots);
         undo.swap(g_annotUndo);
         redo.swap(g_annotRedo);
@@ -1614,15 +1666,31 @@ struct CurrentPdfAnnotationReloadSnapshot {
             return true;
         }
         if (IsImageFile(path)) {
-            if (!LoadImageDocument(g_hPdfView, path)) {
+            const bool reopeningCurrentImage =
+                previousKind == DocKind::Image && IsSameDocumentPath(path, previousPath);
+            if (reopeningCurrentImage) {
+                reloadSnapshot.Capture();
+                samePdfReloadWasCaptured = true;
+            }
+            if ((!reopeningCurrentImage && !LoadImageDocument(g_hPdfView, path)) ||
+                !LoadAnnotationsForCurrentPdf(owner)) {
+                if (reopeningCurrentImage) {
+                    reloadSnapshot.Restore();
+                    RefreshAnnotPanel();
+                    if (g_hPdfView) InvalidateRect(g_hPdfView, nullptr, FALSE);
+                    syncOwnerUi();
+                    return false;
+                }
                 RestorePreviousDocumentAfterOpenFailure(owner, previousKind, previousPath, previousPasswordUtf8);
                 preview_trace::Append(
                     L"OpenPdfWithAnnotations",
                     L"abort=load_image_failed elapsed_ms=" + preview_trace::ElapsedMs(startTick));
                 return false;
             }
-            g_toolMode = ToolMode::Pan;
-            SetModeButtons();
+            if (IsMarkerTextMode(g_toolMode)) {
+                g_toolMode = ToolMode::Pan;
+                g_activeColor = ToolColorForMode(g_toolMode);
+            }
             UpdateToolbarUI(g_hMainWnd);
             SyncLeftPaneSelection();
             UpdateSessionLastOpenTargetsAfterOpen();

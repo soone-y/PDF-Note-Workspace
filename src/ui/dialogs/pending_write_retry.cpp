@@ -1,6 +1,8 @@
 #include "ui/dialogs/pending_write_retry.h"
+#include "core/clipboard_text.h"
 
 #include "core/command_ids.h"
+#include "core/explorer_path_text.h"
 #include "app/startup_instance.h"
 #include "core/localization.h"
 #include "core/ui_notify.h"
@@ -121,20 +123,7 @@ void LayoutWindow(HWND window) {
 }
 
 bool CopyText(HWND owner, const std::wstring& text) {
-    if (text.empty()) return false;
-    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!data) return false;
-    void* memory = GlobalLock(data);
-    if (!memory) { GlobalFree(data); return false; }
-    memcpy(memory, text.c_str(), bytes);
-    GlobalUnlock(data);
-    if (!OpenClipboard(owner)) { GlobalFree(data); return false; }
-    EmptyClipboard();
-    const bool copied = SetClipboardData(CF_UNICODETEXT, data) != nullptr;
-    CloseClipboard();
-    if (!copied) GlobalFree(data);
-    return copied;
+    return !text.empty() && clipboard_text::SetUnicodeText(owner, text);
 }
 
 void FinishRetry(const std::wstring& key, Result result, std::wstring error) {
@@ -204,7 +193,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         if (id == kHide) { ShowWindow(window, SW_HIDE); return 0; }
         const int index = SelectedIndex();
         if (index < 0) return 0;
-        if (id == kCopyPath) { (void)CopyText(window, g_attempts[index].targetPath); return 0; }
+        if (id == kCopyPath) { (void)CopyText(window, explorer_path_text::ForPaste(g_attempts[index].targetPath)); return 0; }
         if (id == kCopyContent) { (void)CopyText(window, g_attempts[index].content); return 0; }
         if (id == kRetry && !g_retrying && !g_attempts[index].inFlight && g_attempts[index].retryable) {
             g_retrying = true;

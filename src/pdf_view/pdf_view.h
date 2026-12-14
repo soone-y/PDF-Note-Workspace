@@ -27,6 +27,7 @@ void DismissPdfStartupGuide();
 [[nodiscard]] bool ApplyPdfTextBoxWritingMode(HWND pdfWnd, TextWritingMode mode);
 void BuildPageCaches(HWND pdfWnd);
 bool LoadPdfDocument(HWND pdfWnd, const std::wstring& path);
+[[nodiscard]] bool LoadImageDocument(HWND pdfWnd, const std::wstring& path);
 // UI-thread only, after a successful open with stable client geometry.
 // False means deferred/not pending; the existing posted fit remains available.
 [[nodiscard]] bool StartPendingPdfInitialRender(HWND pdfWnd);
@@ -43,6 +44,7 @@ bool LoadPdfDocument(HWND pdfWnd, const std::wstring& path);
                                          std::wstring* trace, std::wstring* outError);
 #endif
 void SetPdfScale(HWND pdfWnd, double newScale, POINT focusInClient);
+void ResizePdfOrSelectedTextBox(HWND pdfWnd, bool enlarge);
 // UI-thread view-only action. Keeps the current page/rotation; refuses active
 // editing/dragging and invalid viewport geometry without changing the view.
 [[nodiscard]] bool FitCurrentPdfPageToView(HWND pdfWnd);

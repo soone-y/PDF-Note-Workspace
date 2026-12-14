@@ -422,7 +422,7 @@ static void SuppressNextQuickAnnotContextMenu(HWND host) {
     g_suppressedQuickAnnotContextTick = GetTickCount();
 }
 
-static bool ConsumeSuppressedQuickAnnotContextMenu(HWND host) {
+bool ConsumeQuickAnnotDragContextMenu(HWND host) {
     if (!host || host != g_suppressedQuickAnnotContextHwnd) return false;
     DWORD now = GetTickCount();
     bool hit = (g_suppressedQuickAnnotContextTick != 0 &&
@@ -591,31 +591,7 @@ bool HandleQuickAnnotRightButtonDown(HWND host, const POINT* clientPt, bool allo
     }
     bool pressDrag = ShouldUseQuickAnnotPressDrag(host, clientPt, allowWithoutCtrl);
     if (!pressDrag) return false;
+    if (!ShowQuickAnnotToolMenu(host, clientPt, false)) return false;
     SuppressNextQuickAnnotContextMenu(host);
-    return ShowQuickAnnotToolMenu(host, clientPt, false);
-}
-
-bool HandleQuickAnnotContextMenu(HWND host, const POINT* screenPt, bool allowWithoutCtrl) {
-    if (!host) return false;
-    if (ConsumeSuppressedQuickAnnotContextMenu(host)) {
-        return true;
-    }
-    if (!allowWithoutCtrl && (GetKeyState(VK_CONTROL) & 0x8000) == 0) {
-        ResetQuickAnnotMenuSession(host, false);
-        return false;
-    }
-    ResetQuickAnnotMenuSession(host, false);
-
-    POINT pt{};
-    if (screenPt) {
-        pt = *screenPt;
-        if (pt.x == -1 && pt.y == -1) {
-            GetCursorPos(&pt);
-        }
-    } else {
-        GetCursorPos(&pt);
-    }
-    POINT clientPt = pt;
-    ScreenToClient(host, &clientPt);
-    return ShowQuickAnnotToolMenu(host, &clientPt, false);
+    return true;
 }

@@ -5,11 +5,12 @@
 #include <optional>
 #include <string>
 
-// Six fixed sets: the immutable initial palette plus five optional user sets.
+// The immutable initial palette and up to six user sets. Version 1 stores five user slots.
 // Duplicate colors are valid within a palette. No file access or application state.
 namespace palette_presets {
 inline constexpr size_t kSlotCount = 8;
-inline constexpr size_t kUserCount = 5;
+inline constexpr size_t kLegacyUserCount = 5;
+inline constexpr size_t kUserCount = 6;
 inline constexpr size_t kMaxBytes = 64 * 1024;
 using Colors = std::array<COLORREF, kSlotCount>;
 inline constexpr Colors kInitial{{RGB(255,140,0), RGB(255,255,0), RGB(255,0,0), RGB(0,160,255),
@@ -50,39 +51,42 @@ struct Document { std::array<std::optional<Colors>, kUserCount> users{}; };
         return take(']');
     };
     Document next;
-    bool version = false, initial = false, users = false;
+    int version = 0;
+    size_t userCount = 0;
+    bool initial = false;
     if (!take('{')) return false;
     for (;;) {
         skip();
         std::string key;
         if (!json_string::DecodeToken(bytes, &pos, &key) || !take(':')) return false;
         if (key == "version" && !version) {
-            if (!take('1')) return false;
-            version = true;
+            if (take('1')) version = 1;
+            else if (take('2')) version = 2;
+            else return false;
         } else if (key == "initial" && !initial) {
             Colors colors{};
             if (!readColors(colors) || colors != kInitial) return false; // Never trust an altered initial set.
             initial = true;
-        } else if (key == "users" && !users) {
+        } else if (key == "users" && !userCount) {
             if (!take('[')) return false;
-            for (size_t i = 0; i < kUserCount; ++i) {
-                if (i && !take(',')) return false;
+            do {
+                if (userCount == kUserCount) return false;
                 skip();
                 if (bytes.compare(pos, 4, "null") == 0) pos += 4;
                 else {
                     Colors colors{};
                     if (!readColors(colors)) return false;
-                    next.users[i] = colors;
+                    next.users[userCount] = colors;
                 }
-            }
+                ++userCount;
+            } while (take(','));
             if (!take(']')) return false;
-            users = true;
         } else return false; // Unknown/duplicate fields would be lost on save.
         skip();
         if (pos < bytes.size() && bytes[pos] == '}') break;
         if (!take(',')) return false;
     }
-    if (!take('}') || !version || !initial || !users) return false;
+    if (!take('}') || !version || !initial || userCount != (version == 1 ? kLegacyUserCount : kUserCount)) return false;
     skip();
     if (pos != bytes.size()) return false;
     out = std::move(next);
@@ -93,7 +97,11 @@ struct Document { std::array<std::optional<Colors>, kUserCount> users{}; };
 
 [[nodiscard]] inline bool Serialize(const Document& doc, std::string& out) try {
     constexpr char hex[] = "0123456789ABCDEF";
-    std::string bytes = "{\n  \"version\": 1,\n  \"initial\": ";
+    const bool expanded = doc.users.back().has_value();
+    const size_t userCount = expanded ? kUserCount : kLegacyUserCount;
+    std::string bytes = "{\n  \"version\": ";
+    bytes += expanded ? '2' : '1';
+    bytes += ",\n  \"initial\": ";
     const auto appendColors = [&](const Colors& colors) {
         bytes += '[';
         for (size_t i = 0; i < colors.size(); ++i) {
@@ -111,7 +119,7 @@ struct Document { std::array<std::optional<Colors>, kUserCount> users{}; };
     };
     if (!appendColors(kInitial)) return false;
     bytes += ",\n  \"users\": [\n    ";
-    for (size_t i = 0; i < kUserCount; ++i) {
+    for (size_t i = 0; i < userCount; ++i) {
         if (i) bytes += ",\n    ";
         if (doc.users[i]) { if (!appendColors(*doc.users[i])) return false; }
         else bytes += "null";

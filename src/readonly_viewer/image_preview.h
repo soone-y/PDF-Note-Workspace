@@ -1,5 +1,7 @@
 #pragma once
 
+#include "clrop/types.h"
+
 #include <windows.h>
 
 #include <memory>
@@ -33,6 +35,11 @@ public:
     int sourceHeight = 0;
     unsigned int frameCount = 1;
     bool reduced = false;
+    unsigned int orientation = 1;
+    double annotationWidthPt = 0.0;
+    double annotationHeightPt = 0.0;
+    std::vector<clrop::Item> annotations;
+    const wchar_t* annotationNoticeId = nullptr;
     std::vector<Level> levels; // levels[0] is full display size; later levels halve.
 };
 
@@ -56,6 +63,8 @@ public:
 
     [[nodiscard]] bool Create(HWND parent, HINSTANCE instance, int controlId);
     void SetImage(std::shared_ptr<const DecodedImage> image, std::wstring message);
+    void SetAnnotationsVisible(bool visible);
+    [[nodiscard]] bool HasAnnotations() const noexcept;
     void Clear();
     void SetVisible(bool visible);
     void SetBounds(int x, int y, int width, int height);
@@ -81,6 +90,7 @@ private:
 
     HWND hwnd_ = nullptr;
     std::shared_ptr<const DecodedImage> image_;
+    bool showAnnotations_ = false;
     std::wstring message_;
     double zoom_ = 1.0;
     bool fit_ = true;

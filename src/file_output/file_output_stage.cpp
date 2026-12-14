@@ -8,6 +8,7 @@
 #include "clrop/hash.h"
 #include "core/annot_commands.h"
 #include "core/annot_stage_replay.h"
+#include "core/annotation_sidecar_path.h"
 #include "core/atomic_write.h"
 #include "diagnostics/normal_operations.h"
 #include "diagnostics/open_work_counters.h"
@@ -1523,6 +1524,24 @@ std::filesystem::path DestinationPathFor(file_output::StagedDiffKind kind,
   return std::filesystem::path(clrop_bridge::ClropPathForPdf(targetPath));
 }
 
+[[nodiscard]] bool AnnotationDestinationBelongsToSource(const StageMeta& meta) {
+  const std::filesystem::path source(meta.targetPath);
+  if (IsPdfFile(source) && IsSamePath(meta.destPath, annotation_sidecar::LegacyPdfPathFor(source))) {
+    return !annotation_sidecar::HasOtherSourceForLegacyPdfPath(source);
+  }
+  if (!IsSamePath(meta.destPath, annotation_sidecar::PathFor(source))) return false;
+  if (!PathExistsWin32(meta.destPath) ||
+      !PathExistsWin32(std::filesystem::path(meta.targetPath + L".pdf"))) return true;
+  return clrop_bridge::SidecarNamesAndMatchesSource(meta.destPath, source);
+}
+
+[[nodiscard]] bool CanDeleteEmptyAnnotationDestination(const StageMeta& meta) {
+  // An empty file can still be authoritative when a second copy is present.
+  return !(IsPdfFile(meta.targetPath) &&
+           PathExistsWin32(annotation_sidecar::LegacyPdfPathFor(meta.targetPath)) &&
+           PathExistsWin32(annotation_sidecar::PathFor(meta.targetPath)));
+}
+
 std::filesystem::path BuildStagePath(file_output::StagedDiffKind kind,
                                      const std::wstring &targetPath,
                                      uint64_t revision) {
@@ -2051,6 +2070,21 @@ void TrimBackupGenerationsForDestination(
   }
 }
 
+[[nodiscard]] bool WriteBackupRecord(file_output::StagedDiffKind kind,
+                                     const std::filesystem::path &destPath,
+                                     const std::filesystem::path &bak,
+                                     std::wstring *outErr) {
+  const auto meta = StageMetaPath(bak);
+  std::ostringstream oss;
+  oss << "kind=" << WideToUTF8(StageKindName(kind)) << "\n";
+  oss << "dest=" << WideToUTF8(destPath.wstring()) << "\n";
+  oss << "backup=" << WideToUTF8(bak.wstring()) << "\n";
+  oss << "dest_record=" << RecordPathUtf8(destPath) << "\n";
+  oss << "backup_name=" << WideToUTF8(bak.filename().wstring()) << "\n";
+  return write_checks::ObservedWriteUtf8(std::filesystem::path(g_workspaceRoot), meta, oss.str(),
+                                        meta.parent_path(), WorkspaceQuarantineRoot(), outErr);
+}
+
 // Prepare recovery data without retiring any existing generation. The caller
 // may trim only after destination verification and any persistence commit
 // succeed; failed or interrupted saves deliberately leave extra backups.
@@ -2084,26 +2118,11 @@ void TrimBackupGenerationsForDestination(
     return false;
   }
 
-  std::filesystem::path meta = StageMetaPath(bak);
-  std::ostringstream oss;
-  oss << "kind=" << WideToUTF8(StageKindName(kind)) << "\n";
-  // `dest`/`backup` stay absolute for older versions; the record-form keys
-  // keep the backup usable after the workspace folder is renamed or moved.
-  oss << "dest=" << WideToUTF8(destPath.wstring()) << "\n";
-  oss << "backup=" << WideToUTF8(bak.wstring()) << "\n";
-  oss << "dest_record=" << RecordPathUtf8(destPath) << "\n";
-  oss << "backup_name=" << WideToUTF8(bak.filename().wstring()) << "\n";
-  std::wstring err;
-  if (!write_checks::ObservedWriteUtf8(std::filesystem::path{}, meta, oss.str(), meta.parent_path(),
-                                     WorkspaceQuarantineRoot(), &err)) {
-    if (outErr)
-      *outErr = err;
-    return false;
-  }
+  if (!WriteBackupRecord(kind, destPath, bak, outErr)) return false;
   if (outBackupPath)
     *outBackupPath = bak;
   if (outBackupMetaPath)
-    *outBackupMetaPath = meta;
+    *outBackupMetaPath = StageMetaPath(bak);
   return true;
 }
 
@@ -2143,9 +2162,7 @@ bool DeleteResolvedEmptyClropDestination(const StageMeta &meta,
                                          std::wstring *outErr = nullptr) {
   if (meta.kind != file_output::StagedDiffKind::Clrop ||
       meta.destPath.empty() || meta.targetPath.empty() ||
-      !IsSamePath(meta.destPath,
-                  DestinationPathFor(file_output::StagedDiffKind::Clrop,
-                                     meta.targetPath))) {
+      !AnnotationDestinationBelongsToSource(meta)) {
     if (outErr)
       *outErr = localization::Text(L"file_output.stage.empty_annotation_destination_invalid");
     return false;
@@ -2843,8 +2860,7 @@ bool StageResolvedContentMatchesOriginal(const StageMeta &meta) {
     if (!LoadResolvedStageAnnotationsForMeta(meta, &staged))
       return false;
 
-    const std::filesystem::path clropPath(
-        clrop_bridge::ClropPathForPdf(meta.targetPath));
+    const auto& clropPath = meta.destPath;
     std::error_code existsEc;
     const bool clropExists = !clropPath.empty() &&
                              std::filesystem::exists(clropPath, existsEc) &&
@@ -3210,6 +3226,10 @@ StageAnnotationCheckpointWithData(const std::wstring &pdfPath,
   meta.annotationNumericPrecision = AnnotNumericPrecision::RoundTrip17;
   meta.targetPath = pdfPath;
   meta.destPath = std::filesystem::path(clrop_bridge::ClropPathForPdf(pdfPath));
+  if (meta.destPath.empty() || !AnnotationDestinationBelongsToSource(meta)) {
+    if (outErr) *outErr = localization::Text(L"pdf.annotation_sidecar.read_only");
+    return std::nullopt;
+  }
   meta.revision = NextRevisionFor(meta.kind, meta.targetPath);
   bool destinationExisted = false;
   uint64_t destinationFingerprint = 0;
@@ -3446,7 +3466,22 @@ bool IntegrateStageMetaToDestination(HWND owner, const StageMeta &meta,
   }
   std::string bytesToWrite;
   bool deleteEmptyClrop = false;
+  std::optional<DocumentOpenLockCandidate> imageSource;
   if (meta.kind == file_output::StagedDiffKind::Clrop) {
+    if (!AnnotationDestinationBelongsToSource(meta)) {
+      if (outErr) *outErr = localization::Text(L"pdf.annotation_sidecar.read_only");
+      return false;
+    }
+    if (IsImageFile(meta.targetPath)) {
+      std::wstring error;
+      // A pending change can be integrated without its view being open.
+      // Hold the actual image stable from checkpoint validation to commit.
+      imageSource.emplace(meta.targetPath, &error);
+      if (!imageSource->acquired()) {
+        if (outErr) *outErr = localization::Text(L"pdf.image_annotations.identity_failed") + L"\n" + error;
+        return false;
+      }
+    }
     std::vector<Annotation> resolved;
     const ULONGLONG resolveStartTick = preview_trace::TickNow();
     if (!LoadResolvedStageAnnotationsForMeta(meta, &resolved, outErr)) {
@@ -3458,7 +3493,7 @@ bool IntegrateStageMetaToDestination(HWND owner, const StageMeta &meta,
     preview_trace::Append(L"IntegrateStage",
                           L"resolve_clrop elapsed_ms=" +
                               preview_trace::ElapsedMs(resolveStartTick));
-    deleteEmptyClrop = resolved.empty();
+    deleteEmptyClrop = resolved.empty() && CanDeleteEmptyAnnotationDestination(meta);
     if (!deleteEmptyClrop) {
       std::wstring serializeErr;
       const ULONGLONG serializeStartTick = preview_trace::TickNow();
@@ -3522,6 +3557,11 @@ bool IntegrateStageMetaToDestination(HWND owner, const StageMeta &meta,
 
   std::wstring writeErr;
   if (!notePersistence.destinationAlreadyWritten) {
+    if (meta.kind == file_output::StagedDiffKind::Clrop &&
+        !AnnotationDestinationBelongsToSource(meta)) {
+      if (outErr) *outErr = localization::Text(L"pdf.annotation_sidecar.read_only");
+      return false;
+    }
     if (!DestinationStillMatchesStageObservation(meta, &writeErr)) {
       if (outErr)
         *outErr = writeErr;
@@ -3660,6 +3700,10 @@ bool WriteStageMetaToDestinationOnWorker(const StageMeta &meta,
   std::string bytesToWrite;
   bool deleteEmptyClrop = false;
   if (meta.kind == file_output::StagedDiffKind::Clrop) {
+    if (!AnnotationDestinationBelongsToSource(meta)) {
+      if (outErr) *outErr = localization::Text(L"pdf.annotation_sidecar.read_only");
+      return false;
+    }
     std::vector<Annotation> resolved;
     if (!LoadResolvedStageAnnotationsForMeta(meta, &resolved, outErr)) {
       TraceSaveFailure(L"BackgroundSave", L"resolve_clrop_failed",
@@ -3667,7 +3711,7 @@ bool WriteStageMetaToDestinationOnWorker(const StageMeta &meta,
                        outErr ? *outErr : L"");
       return false;
     }
-    deleteEmptyClrop = resolved.empty();
+    deleteEmptyClrop = resolved.empty() && CanDeleteEmptyAnnotationDestination(meta);
     if (!deleteEmptyClrop) {
       std::wstring serializeErr;
       if (!clrop_bridge::SerializeAnnotations(meta.targetPath, resolved,
@@ -3725,6 +3769,11 @@ bool WriteStageMetaToDestinationOnWorker(const StageMeta &meta,
 
   std::wstring writeErr;
   if (!notePersistence.destinationAlreadyWritten) {
+    if (meta.kind == file_output::StagedDiffKind::Clrop &&
+        !AnnotationDestinationBelongsToSource(meta)) {
+      if (outErr) *outErr = localization::Text(L"pdf.annotation_sidecar.read_only");
+      return false;
+    }
     if (!DestinationStillMatchesStageObservation(meta, &writeErr)) {
       if (outErr)
         *outErr = writeErr;
@@ -3870,6 +3919,155 @@ bool StageDeferredCurrentNoteForExplicitSave(HWND owner) {
 } // namespace
 
 namespace file_output {
+
+namespace {
+
+constexpr std::uint64_t kAutoMergeSidecarLimit = 32ull * 1024 * 1024;
+
+[[nodiscard]] bool CanChangeAdjacentSidecar(const std::filesystem::path& path) {
+  const std::filesystem::path root(g_workspaceRoot);
+  return !root.empty() && IsPathUnderRoot(path, root) &&
+      write_checks::IsSafeLocalPath(path) &&
+      workspace_write_boundary::Allows(root, path, {}, {}, nullptr);
+}
+
+[[nodiscard]] bool SidecarBytesMatch(const std::filesystem::path& path,
+                                    const std::string& expected) {
+  std::string actual;
+  return ReadFileBytesNoFollowLimitedWin32(path, kAutoMergeSidecarLimit, actual) &&
+      actual == expected;
+}
+
+[[nodiscard]] bool MergeClropItems(clrop::Document& destination, clrop::Document& incoming,
+                                   int pageCount) {
+  using Location = std::pair<size_t, size_t>;
+  std::map<std::wstring, Location> ids;
+  std::map<int, size_t> pages;
+  auto normalize = [pageCount](clrop::Document& doc) {
+    std::set<int> pages;
+    std::set<std::wstring> ids;
+    for (auto& page : doc.pages) {
+      if (page.page < 0 || page.page >= pageCount || !pages.insert(page.page).second) return false;
+      for (auto& item : page.items) {
+        if (item.id.empty() || !ids.insert(item.id).second) return false;
+        if (doc.version == 1 && item.kind == clrop::Item::Kind::MarkerText &&
+            item.markerDisplayMode.empty()) item.markerDisplayMode = "legacy";
+      }
+    }
+    doc.version = 2;
+    return true;
+  };
+  if (!normalize(destination) || !normalize(incoming)) return false;
+  for (size_t p = 0; p < destination.pages.size(); ++p) {
+    auto& page = destination.pages[p];
+    pages.emplace(page.page, p);
+    for (size_t i = 0; i < page.items.size(); ++i) ids.emplace(page.items[i].id, Location{p, i});
+  }
+  auto equivalent = [](clrop::Item left, clrop::Item right) {
+    clrop::Document lhs, rhs;
+    left.created.clear();
+    left.updated.clear();
+    right.created.clear();
+    right.updated.clear();
+    lhs.pages.push_back({0, {std::move(left)}});
+    rhs.pages.push_back({0, {std::move(right)}});
+    std::string leftBytes, rightBytes;
+    std::wstring error;
+    return clrop::SerializeClrop(lhs, leftBytes, error) &&
+        clrop::SerializeClrop(rhs, rightBytes, error) && leftBytes == rightBytes;
+  };
+  for (auto& source : incoming.pages) {
+    const auto [pageIndex, inserted] = pages.try_emplace(source.page, destination.pages.size());
+    if (inserted) destination.pages.push_back({source.page, {}});
+    auto& items = destination.pages[pageIndex->second].items;
+    for (auto& item : source.items) {
+      if (const auto id = ids.find(item.id); id != ids.end()) {
+        const auto [p, i] = id->second;
+        if (destination.pages[p].page != source.page ||
+            !equivalent(destination.pages[p].items[i], item)) return false;
+      } else {
+        items.push_back(std::move(item));
+      }
+    }
+  }
+  return true;
+}
+
+} // namespace
+
+bool ConsolidatePdfAnnotationSidecars(const std::filesystem::path& pdf) noexcept {
+  try {
+    const auto legacy = annotation_sidecar::LegacyPdfPathFor(pdf);
+    const auto full = annotation_sidecar::PathFor(pdf);
+    const auto kind = StagedDiffKind::Clrop;
+    if (annotation_sidecar::HasOtherSourceForLegacyPdfPath(pdf) ||
+        !CanChangeAdjacentSidecar(legacy) || !CanChangeAdjacentSidecar(full) ||
+        FindLatestStageMeta(kind, pdf.wstring())) return false;
+
+    std::string legacyBytes, fullBytes;
+    std::wstring error;
+    clrop::Document legacyDoc, fullDoc;
+    if (!ReadFileBytesNoFollowLimitedWin32(legacy, kAutoMergeSidecarLimit, legacyBytes) ||
+        !ReadFileBytesNoFollowLimitedWin32(full, kAutoMergeSidecarLimit, fullBytes) ||
+        !clrop::ParseClropFromJson(legacyBytes, legacyDoc, error) ||
+        !clrop::ParseClropFromJson(fullBytes, fullDoc, error)) return false;
+    const auto id = clrop::ComputePdfId(pdf.wstring());
+    const auto longerPdf = std::filesystem::path(pdf.wstring() + L".pdf");
+    if (!clrop::PdfIdStrongMatches(legacyDoc.pdfId, id) ||
+        !clrop::PdfIdStrongMatches(fullDoc.pdfId, id) ||
+        (PathExistsWin32(longerPdf) &&
+         !IsSamePath(fullDoc.pdfId.path, pdf)) ||
+        !MergeClropItems(legacyDoc, fullDoc, id.pageCount)) return false;
+    legacyDoc.pdfId = id;
+
+    const auto backupDir = BackupDir(kind);
+    if (!CanChangeAdjacentSidecar(backupDir) || !EnsureDir(backupDir)) return false;
+    const auto tag = L".merge-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+        std::to_wstring(GetTickCount64()) + L".bak";
+    const auto prior = atomic_write::MakeUniqueDestInDir(backupDir, legacy.filename().wstring() + tag);
+    const auto retired = atomic_write::MakeUniqueDestInDir(backupDir, full.filename().wstring() + tag);
+    write_checks::NormalOperation observation(std::filesystem::path(g_workspaceRoot), legacy);
+    std::string merged;
+    if (!clrop::SerializeClrop(legacyDoc, merged, error) || merged.size() > kAutoMergeSidecarLimit ||
+        !clrop::ParseClropFromJson(merged, fullDoc, error) ||
+        !WriteBackupRecord(kind, legacy, prior, &error) ||
+        !WriteBackupRecord(kind, full, retired, &error)) return false;
+
+    // ReplaceFile keeps the actual displaced file, including any intervening
+    // revision from outside the app. Retire the second file only after verifying
+    // the committed bytes and both inputs. A retry after interruption is additive.
+    std::filesystem::path temp;
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    if (!atomic_write::CreateUniqueTempFile(legacy, legacy.parent_path(), &temp, &handle, &error)) return false;
+    const auto tempPath = ToExtendedWin32PathIfAbsoluteLocal(temp);
+    const auto legacyPath = ToExtendedWin32PathIfAbsoluteLocal(legacy);
+    const auto priorPath = ToExtendedWin32PathIfAbsoluteLocal(prior);
+    const bool prepared = atomic_write::WriteAllBytesWin32(handle, temp, merged.data(), merged.size(), &error) &&
+        SidecarBytesMatch(legacy, legacyBytes) && SidecarBytesMatch(full, fullBytes) &&
+        CanChangeAdjacentSidecar(legacy) && CanChangeAdjacentSidecar(prior);
+    if (!prepared || !ReplaceFileW(legacyPath.c_str(), tempPath.c_str(), priorPath.c_str(), 0, nullptr, nullptr)) {
+      if (prepared && !PathExistsWin32(legacy) && PathExistsWin32(prior)) {
+        (void)MoveFileExW(priorPath.c_str(), legacyPath.c_str(), MOVEFILE_WRITE_THROUGH);
+      }
+      (void)DeleteFileW(tempPath.c_str());
+      return false;
+    }
+    if (!SidecarBytesMatch(prior, legacyBytes) || !SidecarBytesMatch(legacy, merged) ||
+        !SidecarBytesMatch(full, fullBytes) || !CanChangeAdjacentSidecar(full) ||
+        !CanChangeAdjacentSidecar(retired)) return false;
+    const auto fullPath = ToExtendedWin32PathIfAbsoluteLocal(full);
+    const auto retiredPath = ToExtendedWin32PathIfAbsoluteLocal(retired);
+    if (!MoveFileExW(fullPath.c_str(), retiredPath.c_str(), MOVEFILE_WRITE_THROUGH)) return false;
+    if (!SidecarBytesMatch(retired, fullBytes)) {
+      (void)MoveFileExW(retiredPath.c_str(), fullPath.c_str(), MOVEFILE_WRITE_THROUGH);
+      return false;
+    }
+    observation.Success();
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
 
 bool EnsureCurrentNotePathForStage(HWND owner) {
   return EnsureCurrentNotePathForStageImpl(owner);

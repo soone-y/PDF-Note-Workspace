@@ -641,7 +641,11 @@ function Invoke-SafetyScans {
         # MD4C test input only: callbacks consume parser data and never open links.
         # Match the complete fixture line; other URLs/APIs in this file still fail.
         '^\.[\\/]tests[\\/]unit[\\/]md4c_allocation_failure_tests\.c:\d+:\s*"https://example\.invalid/ test@example\.invalid\\n"\),\s*$',
-        '\\publish\.ps1:\d+:.*https://github\.com/\$Repository/commit/\$commitHash'
+        '\\publish\.ps1:\d+:.*https://github\.com/\$Repository/commit/\$commitHash',
+        # The developer-only publisher compares remote URL strings and its test mocks Git and GitHub.
+        ('^\.[\\/]publish\.ps1:\d+:\s*' +
+            [regex]::Escape('$originPattern = ''^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)'' + [regex]::Escape($Repository) + ''(?:\.git)?/?$''') + '$'),
+        '^\.[\\/]tests[\\/]scripts[\\/]run_publish_version_history_tests\.ps1:\d+:\s*\$fetchUrl = "https://github\.com/\$repository\.git"$'
     )
 
     # AGENTS.md permits OS standard file dialogs only for explicit user file operations.
@@ -736,7 +740,9 @@ function Invoke-SafetyScans {
             IncludeGlobs = $applicationSourceGlobs
             Multiline = $true
             Pattern = '\b(?:WinExec|_?wsystem|_?popen|_wpopen|_(?:w?spawn)[a-z]*|CreateProcessAsUser[AW]?|CreateProcessWithLogonW|CreateProcessWithTokenW|ShellExecuteEx[AW]?)\s*\(|\bsystem\s*\('
-            AllowLinePatterns = @()
+            AllowLinePatterns = @(
+                '^\.[\\/]src[\\/]core[\\/]browser_handoff\.cpp:\d+:\s*return ShellExecuteExW\(&request\) \? Result::Opened : Result::Failed;\s*$'
+            )
         },
         [pscustomobject]@{
             Label = "Unsafe DLL search-path scan"

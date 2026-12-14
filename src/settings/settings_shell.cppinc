@@ -141,7 +141,7 @@ static HWND EnsureUnifiedPalettePage(HWND parent, UnifiedSettingsShellCtx* shell
                 if (palette->colors[i] == initial) { palette->selectedSlot = i; break; }
             }
             // This is only a draft; selecting note/theme colors never saves it.
-            SetPaletteSettingsColor(shell->childPalette, palette, initial, false);
+            SetPaletteSettingsColor(shell->childPalette, palette, initial);
         } else {
             SyncPaletteSettingsEditor(shell->childPalette, palette, palette->colors[palette->selectedSlot]);
             UpdatePaletteSelectedInfo(palette);
@@ -213,6 +213,21 @@ static SettingsPageSnapshot CaptureUnifiedDraft(UnifiedSettingsShellCtx* ctx, in
 static bool UnifiedPageDirty(UnifiedSettingsShellCtx* ctx, int page) {
     return UnifiedPageWindow(ctx, page) && page != kSettingsNavPalette && CaptureUnifiedDraft(ctx, page) != ctx->baselines[page];
 }
+// Theme creation and editing save on their own. Take that one control as saved
+// and leave every other unsaved edit on the page pending.
+static void AcceptSavedControl(UnifiedSettingsShellCtx* ctx, HWND pageWindow, HWND control) {
+    const std::wstring key = std::to_wstring(reinterpret_cast<UINT_PTR>(control)) + L"=";
+    const auto isControl = [&](const std::wstring& value) { return value.compare(0, key.size(), key) == 0; };
+    for (int page = 0; page < settings_navigation::Count; ++page) {
+        if (!pageWindow || UnifiedPageWindow(ctx, page) != pageWindow) continue;
+        auto& baseline = ctx->baselines[page];
+        const auto draft = CaptureUnifiedDraft(ctx, page);
+        const auto saved = std::find_if(draft.begin(), draft.end(), isControl);
+        const auto target = std::find_if(baseline.begin(), baseline.end(), isControl);
+        if (saved != draft.end() && target != baseline.end()) *target = *saved;
+        return;
+    }
+}
 static bool UnifiedSettingsDirty(UnifiedSettingsShellCtx* ctx) {
     for (int page = 0; page < settings_navigation::Count; ++page) if (UnifiedPageDirty(ctx, page)) return true;
     return false;
@@ -241,8 +256,8 @@ static void LayoutUnifiedSettingsShell(HWND window, UnifiedSettingsShellCtx* ctx
     ShowWindow(ctx->btnRevert, selecting || paletteOnly ? SW_HIDE : SW_SHOW);
     ShowWindow(ctx->btnOk, selecting || paletteOnly ? SW_HIDE : SW_SHOW);
     EnableWindow(ctx->btnRevert, ctx->currentCategory != kSettingsNavPalette);
-    const auto hint = localization::Text(selecting ? L"settings.palette.select_hint" : ctx->dirty
-        ? L"settings.navigation.pending" : paletteOnly ? L"settings.navigation.palette_autosave" : L"settings.navigation.apply_hint");
+    const auto hint = selecting || paletteOnly ? std::wstring{} : localization::Text(ctx->dirty
+        ? L"settings.navigation.pending" : L"settings.navigation.apply_hint");
     SetWindowTextW(ctx->labelApplyHint, hint.c_str());
     SetWindowPos(ctx->labelApplyHint, nullptr, pad, footerTop, std::max(0, width - pad * 2), row, SWP_NOZORDER | SWP_NOACTIVATE);
     const std::pair<HWND, int> buttons[] = {{ctx->btnCancel,108}, {ctx->btnOk,140}, {ctx->btnApply,128}, {ctx->btnRevert,200}};
@@ -280,9 +295,9 @@ static void RevealUnifiedSettingsFocus(UnifiedSettingsShellCtx* ctx) {
     MapWindowPoints(nullptr, panel, reinterpret_cast<POINT*>(&control), 2);
     const int delta = control.top < 0 ? control.top : control.bottom > viewport.bottom ? control.bottom - viewport.bottom : 0;
     if (!delta) return;
-    if (ctx->generalPages[page]) ScrollGeneralSettingsTo(child, ctx->generalPages[page].get(), position + delta);
-    else if (page == kSettingsNavMarkup) ScrollMarkupSettingsTo(child, ctx->markupCtx.get(), position + delta);
-    else if (page == kSettingsNavAnnot) ScrollAnnotSettingsTo(child, ctx->annotCtx.get(), position + delta);
+    if (ctx->generalPages[page]) ScrollSettingsPageTo(child, ctx->generalPages[page].get(), position + delta);
+    else if (page == kSettingsNavMarkup) ScrollSettingsPageTo(child, ctx->markupCtx.get(), position + delta);
+    else if (page == kSettingsNavAnnot) ScrollSettingsPageTo(child, ctx->annotCtx.get(), position + delta);
 }
 static void ShowUnifiedSettingsPage(HWND window, UnifiedSettingsShellCtx* ctx, int requested) {
     const int page = IsUnifiedColorSelection(ctx) ? kSettingsNavPalette : std::clamp(requested, 0, settings_navigation::Count - 1);
@@ -354,12 +369,6 @@ static bool ApplyUnifiedSettings(HWND window, UnifiedSettingsShellCtx* ctx) {
             return false;
         }
     }
-    if (ctx->childPalette) {
-        if (!ValidatePaletteSettingsEditor(ctx->childPalette, ctx->paletteCtx.get())) {
-            ShowUnifiedSettingsPage(window, ctx, kSettingsNavPalette); return false;
-        }
-        if (!FlushPaletteAutoSave(ctx->childPalette, ctx->paletteCtx.get())) return false;
-    }
     constexpr int order[] = {0, 8, 9, 5, 1, 11, 2, 10, 3, 12, 6, 13, 7, 14, kSettingsNavBottomPane};
     for (int page : order) {
         // Explicit Save/Apply on this page also reapplies an unchanged saved
@@ -393,6 +402,7 @@ static void RevertUnifiedSettingsPage(HWND window, UnifiedSettingsShellCtx* ctx)
 }
 [[nodiscard]] static bool CloseUnifiedSettings(HWND window, UnifiedSettingsShellCtx* ctx) {
     if (!ctx) return false;
+    bool saveOtherSettings = false;
     if (!IsUnifiedColorSelection(ctx) && UnifiedSettingsDirty(ctx)) {
         SilentDialogOptions options;
         options.title = localization::Text(L"settings.navigation.unsaved_title");
@@ -404,9 +414,10 @@ static void RevertUnifiedSettingsPage(HWND window, UnifiedSettingsShellCtx* ctx)
         options.defaultResult = options.escapeResult = SilentDialogResult::Cancel;
         const auto result = ShowSilentDialog(window, options);
         if (result == SilentDialogResult::Cancel || result == SilentDialogResult::None) return false;
-        if (result == SilentDialogResult::Yes && !ApplyUnifiedSettings(window, ctx)) return false;
+        saveOtherSettings = result == SilentDialogResult::Yes;
     }
-    if (ctx->childPalette && !IsUnifiedColorSelection(ctx) && !FinishPaletteEditing(ctx->childPalette, ctx->paletteCtx.get(), true)) return false;
+    if (!CanClosePaletteEditor(ctx->childPalette, ctx->paletteCtx.get())) return false;
+    if (saveOtherSettings && !ApplyUnifiedSettings(window, ctx)) return false;
     ctx->done = true;
     RestoreOwnerAfterModal(ctx->owner);
     DestroyWindow(window);
@@ -489,7 +500,9 @@ static LRESULT CALLBACK UnifiedSettingsShellProc(HWND window, UINT message, WPAR
                 if (!ctx->childPalette || !ValidatePaletteSettingsEditor(ctx->childPalette, ctx->paletteCtx.get())) return 0;
                 COLORREF color{}; if (!ReadPaletteEditorColor(ctx->childPalette, &color)) return 0;
                 ctx->paletteRequest->selectedColor = color; ctx->paletteRequest->accepted = true;
-            } else if (!ApplyUnifiedSettings(window, ctx)) return 0;
+            } else if (!CanClosePaletteEditor(ctx->childPalette, ctx->paletteCtx.get()) || !ApplyUnifiedSettings(window, ctx)) {
+                return 0;
+            }
             ctx->done = true;
             RestoreOwnerAfterModal(ctx->owner);
             DestroyWindow(window);
@@ -508,8 +521,11 @@ static LRESULT CALLBACK UnifiedSettingsShellProc(HWND window, UINT message, WPAR
     case kUnifiedSettingsNavigateMsg:
         if (ctx) ShowUnifiedSettingsPage(window, ctx, static_cast<int>(wParam));
         return 0;
+    case kUnifiedSettingsControlSavedMsg:
     case kUnifiedSettingsDraftChangedMsg:
         if (ctx) {
+            if (message == kUnifiedSettingsControlSavedMsg)
+                AcceptSavedControl(ctx, reinterpret_cast<HWND>(wParam), reinterpret_cast<HWND>(lParam));
             const bool dirty = UnifiedSettingsDirty(ctx);
             if (dirty != ctx->dirty) { ctx->dirty = dirty; LayoutUnifiedSettingsShell(window, ctx); }
         }

@@ -1,3 +1,22 @@
+diff --git a/sw/source/core/text/itrform2.cxx b/sw/source/core/text/itrform2.cxx
+index 327abb6..0b529ac 100644
+--- a/sw/source/core/text/itrform2.cxx
++++ b/sw/source/core/text/itrform2.cxx
+@@ -875,7 +875,13 @@ void SwTextFormatter::CalcAscent( SwTextFormatInfo &rInf, SwLinePortion *pPor )
+         {
+             // tdf#129808: For Word layout compatibility, adjust ascent for fonts
+             // advertising support for certain CJK code pages.
+-            sal_uInt16 nAdjustedHeight = (nHeight * 127) / 100;
++            // Word uses substantially tighter metrics for Yu Gothic than the generic CJK
++            // compatibility correction. The generic 127% factor adds rows and pages to DOCX
++            // tables made by current Word versions.
++            const SwFont* pFnt = rInf.GetFont();
++            const bool bTightCjkFont
++                = pFnt && pFnt->GetName(pFnt->GetActual()).equalsIgnoreAsciiCase(u"Yu Gothic");
++            sal_uInt16 nAdjustedHeight = (nHeight * (bTightCjkFont ? 108 : 127)) / 100;
+             sal_uInt16 nAdjustedAscent = nAdjustedHeight - (nHeight - nAscent);
+             return std::make_tuple(nAdjustedHeight, nAdjustedAscent);
+         }
 diff --git a/sw/source/writerfilter/dmapper/DomainMapperTableManager.cxx b/sw/source/writerfilter/dmapper/DomainMapperTableManager.cxx
 index bc2595a..8d25dab 100644
 --- a/sw/source/writerfilter/dmapper/DomainMapperTableManager.cxx
@@ -82,19 +101,3 @@ index bc2595a..8d25dab 100644
      bool bIsIncompleteGrid = false;
      if( pTableGrid->size() == nGrids && m_nCell.back( ) > 0 )
      {
-diff --git a/sw/source/core/txtnode/fntcache.cxx b/sw/source/core/txtnode/fntcache.cxx
-index fcbce15..23af3dc 100644
---- a/sw/source/core/txtnode/fntcache.cxx
-+++ b/sw/source/core/txtnode/fntcache.cxx
-@@ -284,6 +284,11 @@ static sal_uInt16 lcl_ApplyCjkHeightAdjustment(sal_uInt16 nBase, const SwViewShe
-             || stCaps.oCodePageRange->test(vcl::CodePageCoverage::CP949)
-             || stCaps.oCodePageRange->test(vcl::CodePageCoverage::CP950))
-         {
-+            // Word uses substantially tighter metrics for Yu Gothic than the generic CJK
-+            // compatibility correction. The generic 127% factor adds rows and pages to DOCX
-+            // tables made by current Word versions.
-+            if (rDev.GetFont().GetFamilyName().equalsIgnoreAsciiCase(u"Yu Gothic"))
-+                return (nBase * 108) / 100;
-             return (nBase * 127) / 100;
-         }
-     }

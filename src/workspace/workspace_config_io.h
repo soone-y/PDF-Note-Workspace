@@ -25,6 +25,8 @@ bool VerifyDirReadableWritableForEditing(HWND owner, const std::filesystem::path
 [[nodiscard]] bool VerifyDirReadableWritableForEditing(HWND owner, const std::filesystem::path& dir,
                                                      const wchar_t* labelId, std::wstring* outError);
 bool TryOpenDirForList(const std::filesystem::path& dir, std::wstring* outErr);
+// Creates and deletes a hidden temporary file in dir to prove it is writable.
+[[nodiscard]] bool TryWriteTempDeleteOnCloseFile(const std::filesystem::path& dir, std::wstring* outErr);
 void ShowTempExternalLectureAccessWarning(HWND owner, const std::filesystem::path& dir, const std::wstring& readErr);
 void ForgetWritableProbe(const std::filesystem::path& dir);
 void RememberWritableProbe(const std::filesystem::path& dir);

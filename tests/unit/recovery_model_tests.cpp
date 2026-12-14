@@ -1,4 +1,6 @@
 #include "recovery/recovery_model.h"
+#include "recovery/annotation_history.h"
+#include "recovery/stage_recovery.h"
 #include "../../tools/recovery_demo/demo_reconnect.h"
 #include "../../tools/recovery_demo/demo_composition.h"
 #include "core/localization.h"
@@ -19,9 +21,60 @@ AnnotCommand Update(Annotation before,Annotation after) {
     command.beforeIndex=command.afterIndex=0;
     command.before=std::move(before); command.after=std::move(after); return command;
 }
+void CheckAnnotationHistory() {
+    const auto original = Text(L"original");
+    std::vector<Annotation> annotations{original};
+    auto newId = Text(L"new");
+    newId.id = L"new";
+    const std::vector<Annotation> addition{Text(L"first collision"), newId};
+    recovery::AnnotationHistory history;
+    using Result = recovery::AnnotationEditResult;
+    const auto allow = []() noexcept { return true; };
+    const auto deny = []() noexcept { return false; };
+    Check(history.Append(annotations, addition, deny) == Result::ProtectFailed &&
+          !history.CanUndo() && annotations.size() == 1 && AnnotationEquals(annotations[0], original),
+          "failed append retains the original without adding history");
+    Check(history.Append(annotations, addition, allow) == Result::Applied && annotations.size() == 3,
+          "group append records a single undo operation");
+    const auto first = annotations[1];
+    Check(history.Append(annotations, {Text(L"second collision")}, allow) == Result::Applied,
+          "another append preserves the existing undo operation");
+    const auto last = annotations.back();
+    Check(!history.Undo(annotations, deny) && !history.CanRedo() && annotations.size() == 4 &&
+          AnnotationEquals(annotations.back(), last), "failed undo retains the exact added annotation");
+    Check(history.Undo(annotations, allow) && history.Undo(annotations, allow) &&
+          !history.CanUndo() && annotations.size() == 1, "multiple undo steps restore the original in order");
+    Check(!history.Redo(annotations, deny) && !history.CanUndo() && annotations.size() == 1,
+          "failed redo restores the visible list and keeps the redo payload");
+    Check(history.Append(annotations, addition, deny) == Result::ProtectFailed && history.CanRedo(),
+          "a failed new append keeps redo history");
+    Check(history.Redo(annotations, allow) && annotations.size() == 3 &&
+          AnnotationEquals(annotations[1], first) && AnnotationEquals(annotations[2], newId) &&
+          history.Redo(annotations, allow) && AnnotationEquals(annotations.back(), last) &&
+          !history.CanRedo(), "redo keeps group order, geometry, text and assigned IDs");
+    Check(history.Undo(annotations, allow) &&
+          history.Append(annotations, {Text(L"new branch")}, allow) == Result::Applied &&
+          !history.CanRedo(), "a successful append after undo discards the old redo branch");
+}
+
+void CheckReviewTargetPaths() {
+    const std::filesystem::path workspace = LR"(C:\workspace)";
+    const recovery::ReviewTarget internal{LR"(C:\workspace\class\sample.pdf)", L"internal.stage"};
+    const recovery::ReviewTarget first{LR"(C:\first\class\sample.pdf)", L"first.stage"};
+    const recovery::ReviewTarget second{LR"(D:\second\class\sample.pdf)", L"second.stage"};
+    const recovery::ReviewTarget unavailable{{}, workspace / L"missing.stage"};
+    Check(internal.SelectionPath(workspace) == LR"(class\sample.pdf)" &&
+          first.SelectionPath(workspace) == first.document && second.SelectionPath(workspace) == second.document &&
+          first.SelectionPath(workspace) != second.SelectionPath(workspace),
+          "a relative workspace path and two external paths sharing a parent name remain distinct");
+    Check(unavailable.SelectionPath(workspace) == L"missing.stage",
+          "unavailable document identity falls back to its own stage name");
+}
 }
 int main() {
     try {
+        CheckAnnotationHistory();
+        CheckReviewTargetPaths();
         const auto before=Text(L"current"), expected=Text(L"expected"), after=Text(L"chosen");
         const auto next=Text(L"dependent");
         recovery::AnnotationPlan plan({before},AnnotNumericPrecision::RoundTrip17,{Update(expected,after),Update(after,next)});

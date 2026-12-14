@@ -8,6 +8,8 @@ struct MainMenuStateSnapshot {
     bool hasCurrentPdf = false;
     bool hasCurrentImage = false;
     bool hasCurrentNote = false;
+    bool hasCurrentLecture = false;
+    bool hasCurrentSession = false;
     bool hasStagedDiffs = false;
     bool noteEditorDirty = false;
     bool noteDirty = false;
@@ -35,6 +37,8 @@ struct MainMenuStateSnapshot {
                hasCurrentPdf == other.hasCurrentPdf &&
                hasCurrentImage == other.hasCurrentImage &&
                hasCurrentNote == other.hasCurrentNote &&
+               hasCurrentLecture == other.hasCurrentLecture &&
+               hasCurrentSession == other.hasCurrentSession &&
                hasStagedDiffs == other.hasStagedDiffs &&
                noteEditorDirty == other.noteEditorDirty &&
                noteDirty == other.noteDirty &&

@@ -8,6 +8,35 @@
 namespace note {
 namespace {
 
+[[nodiscard]] bool SameOwnerInput(const NotePresentationOwnerInput& a,
+                                 const NotePresentationOwnerInput& b) noexcept {
+    if (a.render_active != b.render_active ||
+        a.editor_text_core_current != b.editor_text_core_current ||
+        a.geometry_may_change != b.geometry_may_change || a.ime_preedit != b.ime_preedit ||
+        a.ime_preedit_can_reuse_committed_layout != b.ime_preedit_can_reuse_committed_layout ||
+        a.visible_lines.first != b.visible_lines.first ||
+        a.visible_lines.last_exclusive != b.visible_lines.last_exclusive ||
+        a.caret_line != b.caret_line ||
+        a.requested_editor_lines.size() != b.requested_editor_lines.size()) return false;
+    for (size_t i = 0; i < a.requested_editor_lines.size(); ++i) {
+        if (a.requested_editor_lines[i].first != b.requested_editor_lines[i].first ||
+            a.requested_editor_lines[i].last_exclusive != b.requested_editor_lines[i].last_exclusive)
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool SameMeasurementOptions(const NoteRenderFinalGdiMeasurementOptions& a,
+                                         const NoteRenderFinalGdiMeasurementOptions& b) noexcept {
+    return a.minimum_left_padding_px == b.minimum_left_padding_px &&
+        a.minimum_right_padding_px == b.minimum_right_padding_px &&
+        a.list_continuation_columns == b.list_continuation_columns &&
+        a.quote_gutter_columns == b.quote_gutter_columns &&
+        a.code_block_inset_columns == b.code_block_inset_columns &&
+        a.inline_math_vertical_alignment == b.inline_math_vertical_alignment &&
+        a.math_cache == b.math_cache;
+}
+
 [[nodiscard]] bool IsValidEditorRange(Span range, size_t textLength) noexcept {
     return range.start <= range.end && range.end.value <= textLength;
 }
@@ -177,7 +206,7 @@ NoteRenderFinalWin32AdapterState::Refresh(
     // which the current frame cannot be proven. The retained structural
     // publication remains private and can only be used as local-patch input
     // when its identity establishes the immediately preceding revision.
-    frame_.reset();
+    auto previousFrame = std::move(frame_);
     if (!IsStateInputWellFormed(input)) {
         return NoteRenderFinalWin32AdapterStateRefreshResult::InvalidInput;
     }
@@ -205,9 +234,30 @@ NoteRenderFinalWin32AdapterState::Refresh(
             if (acceptedLocalEdit.has_value()) {
                 return NoteRenderFinalWin32AdapterStateRefreshResult::InvalidInput;
             }
+            // KEYUP and post-native synchronization often repeat the exact
+            // committed input already published by KEYDOWN/EN_CHANGE. Avoid
+            // measuring the active raw row (or whole atomic code block) again.
+            // A withdrawn frame, changed source/layout, or any live preedit
+            // must still go through the normal publication boundary.
+            if (previousFrame && frame_owner_input_ && !input.ime_preedit &&
+                !previousFrame->presentation()->ime_preedit() &&
+                SameOwnerInput(*frame_owner_input_, input.owner_input) &&
+                SameMeasurementOptions(frame_measurement_options_, input.measurement_options) &&
+                previousFrame->editor_selection().start == input.editor_selection.start &&
+                previousFrame->editor_selection().end == input.editor_selection.end &&
+                previousFrame->editor_caret() == input.editor_caret &&
+                previousFrame->caret_affinity() == input.caret_affinity) {
+                frame_ = previousFrame;
+#if !defined(NDEBUG)
+                ++test_work_.complete_frame_reuses;
+#endif
+                return NoteRenderFinalWin32AdapterStateRefreshResult::PublishedReusedStructural;
+            }
+            previousFrame.reset();
             candidatePublication = structural_publication_;
             success = NoteRenderFinalWin32AdapterStateRefreshResult::PublishedReusedStructural;
         } else {
+            previousFrame.reset();
             NoteRenderFinalGdiMeasurementProvider measurement(
                 input.measurement_dc, input.measurement_options);
             if (acceptedLocalEdit.has_value() && structural_publication_) {
@@ -278,6 +328,11 @@ NoteRenderFinalWin32AdapterState::Refresh(
         // This is the sole publication point. A paint reader receives either
         // both current objects or none; there is no observable interval with
         // a new source/placement tree and an old owner/selection frame.
+        // Copy the potentially allocating owner ranges before publishing.
+        // Failure must leave no public frame, just like a failed build.
+        frame_owner_input_ = input.ime_preedit
+            ? std::nullopt : std::optional<NotePresentationOwnerInput>{input.owner_input};
+        frame_measurement_options_ = input.measurement_options;
         structural_publication_ = std::move(candidatePublication);
         frame_ = std::move(candidateFrame);
         return success;
@@ -290,11 +345,13 @@ NoteRenderFinalWin32AdapterState::Refresh(
 
 void NoteRenderFinalWin32AdapterState::Clear() noexcept {
     frame_.reset();
+    frame_owner_input_.reset();
     structural_publication_.reset();
 }
 
 void NoteRenderFinalWin32AdapterState::ClearFrame() noexcept {
     frame_.reset();
+    frame_owner_input_.reset();
 }
 
 } // namespace note

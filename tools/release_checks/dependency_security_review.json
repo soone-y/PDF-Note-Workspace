@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-11-27",
-  "review_valid_until": "2026-12-11",
+  "reviewed_on": "2026-12-11",
+  "review_valid_until": "2026-12-25",
   "release_decision": "pass",
   "components": [
     {
       "name": "PDFium",
-      "local_version": "160.0.8179.0",
+      "local_version": "161.0.8206.0",
       "evidence_file": "third_party/pdfium/VERSION",
       "artifacts": [
         {
           "path": "third_party/pdfium/bin/pdfium.dll",
-          "sha256": "b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965"
+          "sha256": "6cf559f7cfc9b780802a2416494b3b3043f67be8e09b08037a3b35e6a7002f8b"
         },
         {
           "path": "third_party/pdfium/lib/pdfium.dll.lib",
@@ -19,45 +19,47 @@
         }
       ],
       "sources": [
-        "https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8152",
-        "https://pdfium.googlesource.com/pdfium/+/6688c576fd851f4159c6fae39396da50939de110",
+        "https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8206",
+        "https://pdfium.googlesource.com/pdfium/+/589fed6554c785b8521e23162e071210ccdbe268",
+        "https://pdfium.googlesource.com/pdfium/+/2a42d28da20eafbe9d80f36a5eef12446d2e4630",
         "https://pdfium.googlesource.com/pdfium/+/4f93283fe3564aa8e5ef77f1b98969b1d9e2e5ac",
-        "https://pdfium.googlesource.com/pdfium/+/8fdce8e1b14def5d34f217c5099936ddcebe8b81",
-        "https://chromereleases.googleblog.com/2026/11/stable-channel-update-for-desktop.html"
+        "https://pdfium.googlesource.com/pdfium/+/1799c8d533c8",
+        "https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_01009249016.html"
       ],
       "decision": "pass",
-      "required_action": "2026-11-25: verified the chromium/8179 win-x64 archive digest and GitHub build attestation. The branch retains the reviewed November advisory fixes and the earlier CVE-2026-110155/CVE-2026-113212 commits. Chromium/8165-8179 add decoder rewind state resets, float-cast-overflow fixes, cycle-safe tree traversal and rejection of unsupported 192-bit AES keys; XFA/JS changes are outside this V8/XFA-disabled build. New annotations are stored as indirect /Annots objects. The V8/XFA-disabled build flags, import library and imported DLL names are unchanged. Public headers only add ScopedFPDFXObject. The upstream license inventory matches the previous package and the local IJG notice-link patch was reapplied. Release review validity is unchanged."
+      "required_action": "2026-12-11: adopted chromium/8206 after verifying the win-x64 archive digest and GitHub build attestation (source commit eef25553). The branch retains the earlier CVE-2026-110155/CVE-2026-113212 commits and the fixes for the four PDFium CVEs in the 2026-12-08 Chrome stable update (CVE-2026-147964/147868 are XFA-only; CVE-2026-147995 and CVE-2026-148027 fixes 1799c8d533c8 and 4f93283fe356 were already in 8179). Chromium/8193-8206 add /Crypt filter pipeline validation, FreeType outline limit checks, float-cast-overflow fixes, libjpeg rewind failure recording and a font-type check in content generation; XFA/V8 changes are outside this build. The V8/XFA-disabled build flags, import library and imported DLL names are unchanged. Public headers only change FPDFPath_GetPathSegment documentation. The license inventory matches the previous package apart from the bundled zlib version line, and the local IJG notice-link patch was reapplied."
     },
     {
       "name": "LibreOffice custom runtime",
-      "local_version": "26.2.7.3",
+      "local_version": "26.8.3.1",
       "evidence_file": "third_party/libreoffice/VERSION",
       "artifacts": [
         {
           "path": "third_party/libreoffice/custom_runtime/instdir/program/soffice.bin",
-          "sha256": "8d590140e4d8933c50a016a73bcf20b569b05eb4a08e87688ef34f6ddf92873a"
+          "sha256": "eaf5328b2f1dafa496ea4e324bef868e98d128b80b0590089fc3e965345ec514"
         },
         {
           "path": "third_party/libreoffice/custom_runtime/instdir/program/deployment.dll",
-          "sha256": "e6252812f1d9e6cce69cf2bbc76c2238b364a94649adb1b5f0d187b606f11f14"
+          "sha256": "f8925d6f16c083e3e031881374e7cba5cfc249a5de7d4603586634f3d10b993e"
         },
         {
           "path": "third_party/libreoffice/custom_runtime/instdir/program/sal3.dll",
-          "sha256": "5e9bd326663ff595b3fbd5e4482d72c84b240b07a1419b8152d08c9d8fd40957"
+          "sha256": "c467dc094c62729d7b879f144cbbd8a87551a3d084c873131126a1b3498a1d99"
         }
       ],
       "sources": [
         "https://www.libreoffice.org/about-us/security/advisories/",
-        "https://github.com/LibreOffice/core/blob/libreoffice-26.2.7.3/download.lst",
-        "https://github.com/LibreOffice/core/blob/libreoffice-26.2.7.3/external/libxml2/ExternalProject_libxml2.mk",
+        "https://www.libreoffice.org/security/",
+        "https://github.com/LibreOffice/core/blob/libreoffice-26.8.3.1/download.lst",
+        "https://github.com/LibreOffice/core/blob/libreoffice-26.8.3.1/external/libxml2/ExternalProject_libxml2.mk",
         "https://github.com/GNOME/libxml2/blob/v2.15.4/nanohttp.c",
-        "https://github.com/LibreOffice/core/blob/libreoffice-26.2.7.3/external/zlib/StaticLibrary_zlib.mk",
-        "https://github.com/LibreOffice/core/tree/libreoffice-26.2.7.3/package/source/zipapi",
-        "https://github.com/pnggroup/libpng/security/advisories/GHSA-qvg3-h654-xq3j",
+        "https://github.com/LibreOffice/core/blob/libreoffice-26.8.3.1/external/zlib/StaticLibrary_zlib.mk",
+        "https://github.com/LibreOffice/core/tree/libreoffice-26.8.3.1/package/source/zipapi",
+        "https://github.com/mity/md4c/compare/release-0.5.3...release-0.6.0",
         "https://zlib.net/"
       ],
       "decision": "pass",
-      "required_action": "2026-11-25: adopted the 26.2.7.3 custom runtime, which includes the 22 advisories published on 2026-11-16 that 26.2.6.3 lacked, among them PDF export CFF font conversion, ODF form control import, protected Basic library loading, PICT/HWP/UTF-16/DIF import and linked-image fetching. Macro, Java, HSQLDB/JDBC, PDF import, AVMedia and mail paths remain disabled in this build. The official core archive and five changed external archives (expat 2.9.0, hunspell 1.7.5, language-subtag-registry 2026-9-17, libxml2 2.15.4, libpng 1.6.59) matched download.lst hashes. libxml2 2.15.4 has no HTTP client; nanohttp.c holds ABI stubs only and LIBXML2_WITH_HTTP is OFF, so local patch 0017 was withdrawn. The embedded zlib remains 1.3.2; its ZIP use is unchanged from the 26.2.6.3 review. The reduced runtime passed the runtime gate, 121-binary network/audio import scan, embedded MD4C 344-case allocation test, fixture and staging smoke with unchanged originals, and direct comparison with 26.2.6.3 across 12 documents/89 pages and 11 official quick samples without differences. Fifteen new upstream regression inputs for the fixed areas converted or were rejected identically without crash or timeout; linked DOCX pictures are no longer loaded from outside the document. Full 3,256-file acceptance was not run by user decision. 2026-11-27: rechecked the official 11 quick samples against the retained 26.2.6.3 runtime (all PDF_EQUAL). Upstream state rechecked for all components: PDFium chromium/8179, MD4C pinned commit with no newer commits or advisories, zlib v1.4, MicroTeX openmath pinned commit, and LibreOffice 26.2.7.3 with no advisories published after 2026-11-16. Windows CI passed on dev after adoption (38913b60)."
+      "required_action": "2026-12-12: adopted the 26.8.3.1 custom runtime. The 26.2 series reached end of life on 2026-11-30; 26.8.3.1 includes the four advisories published that day (CVE-2026-126796 embedded Writer database registration, CVE-2026-104815 Calc data source read from a local folder, CVE-2026-5202 linked content loaded before link-update permission, CVE-2026-63271 local files copied through sound and SVG links). The official core archive and all 83 selected external archives matched download.lst hashes; twelve externals changed (boost 1.91.0, box2d 3.1.1, expat 2.10.0, fast_float 8.2.10, harfbuzz 14.2.1, hunspell 1.7.6, lcms2 2.20, md4c 0.6.0, mdds 3.2.1, skia m147, zlib 1.4, zxing-cpp 3.1.1). Patches 0045 and 0050 were withdrawn because upstream carries their fixes (the bundled MD4C 0.6.0 passed the 346-case allocation-failure test); 0053 fixes an MSVC 14.51 build error in mdds 3.2.1 and 0054 keeps the Yu Gothic/Yu Mincho line metric of the 26.2 runtime after upstream moved the CJK height adjustment. libxml2 2.15.4 still has no HTTP client (LIBXML2_WITH_HTTP OFF, no nanohttp export). The reduced runtime passed the runtime gate before and after adoption, the 121-binary network/audio import scan, fixture and C++ staging smoke with unchanged originals, and comparison with 26.2.7.3 across 12 documents/89 pages without structural or semantic differences. Seven of 11 official quick samples were PDF-equal; four differ by under 0.6% of pixels with identical text and pages. Twenty-one regression inputs (15 from the 26.2.7.3 review, two database forms and an invalid audio sample added upstream, and three DOCX files whose embedded SVG references a local file, an HTTP URL and a relative path) converted or were rejected identically to 26.2.7.3 without crash or timeout, left originals unchanged, and embedded no external image. Full 3,256-file acceptance was not run. Application-wide build and Windows CI after adoption are pending; the previous runtime is retained in instdir_before_26.8.3.1_20261212."
     },
     {
       "name": "MD4C",
@@ -80,7 +82,7 @@
         "https://osv.dev/vulnerability/OSV-2022-126"
       ],
       "decision": "pass",
-      "required_action": "The tracked upstream commit matches the upstream default-branch head at review time. The upstream security page listed no advisories. Keep the pinned UTF-16 source and the six required local patches. LibreOffice's separate UTF-8 MD4C retains its allocation-failure backport. 2026-11-16: extended patch 0002 with an independent explicit-list policy. Prefix probes are bounded by the source prefix, and quote-only implicit parent intervals have a separate cache. Literal block boundaries and allocation/callback ownership are retained. CLRO enables explicit-list/quote policy by preference; MD uses normal implicit continuation. Artifact hashes include this local change. The release security review validity date is unchanged. 2026-11-16: patch 0004 requires a literal ASCII pipe on CLRO table body rows. The probe stops at the current newline and uses no allocations or callback changes. Inline and tagged multiline ranges are preserved. Release review validity is unchanged. 2026-11-16: patch 0005 disables Setext look-behind heading inference for CLRO. Other callers keep their existing flag policy. The guard adds no allocations, callback changes or source rewrites. Release review validity is unchanged. 2026-11-17: patch 0006 adds exact fenced-code source extents, including empty/unclosed bodies. MD_BLOCK_CODE_DETAIL is an app-local ABI extension requiring a consistent parser/consumer rebuild. Internal leaf metadata gains one offset without new allocations or callbacks. Release review validity is unchanged."
+      "required_action": "The tracked upstream commit matches the upstream default-branch head at review time. The upstream security page listed no advisories. Keep the pinned UTF-16 source and the six required local patches. LibreOffice's separate UTF-8 MD4C is upstream 0.6.0 since the 26.8.3.1 runtime (2026-12-12), which contains the allocation-failure fixes, so its backport patch 0050 was withdrawn. 2026-11-16: extended patch 0002 with an independent explicit-list policy. Prefix probes are bounded by the source prefix, and quote-only implicit parent intervals have a separate cache. Literal block boundaries and allocation/callback ownership are retained. CLRO enables explicit-list/quote policy by preference; MD uses normal implicit continuation. Artifact hashes include this local change. The release security review validity date is unchanged. 2026-11-16: patch 0004 requires a literal ASCII pipe on CLRO table body rows. The probe stops at the current newline and uses no allocations or callback changes. Inline and tagged multiline ranges are preserved. Release review validity is unchanged. 2026-11-16: patch 0005 disables Setext look-behind heading inference for CLRO. Other callers keep their existing flag policy. The guard adds no allocations, callback changes or source rewrites. Release review validity is unchanged. 2026-11-17: patch 0006 adds exact fenced-code source extents, including empty/unclosed bodies. MD_BLOCK_CODE_DETAIL is an app-local ABI extension requiring a consistent parser/consumer rebuild. Internal leaf metadata gains one offset without new allocations or callbacks. Release review validity is unchanged. 2026-12-11: upstream rechecked; the pinned commit is still the default-branch head and no new advisory was listed."
     },
     {
       "name": "zlib runtime",
@@ -101,7 +103,7 @@
         "https://github.com/madler/zlib/commit/99623ef7097352da7993ba614161fd6a311e046e"
       ],
       "decision": "pass",
-      "required_action": "Verified the upstream source archive digest and rebuilt the Windows x64 DLL with UCRT64 GCC 15.2.0. This release includes the CVE-2026-85091 fix and other buffer-safety fixes. The upstream static and DLL sample checks passed. Keep headers and runtime paired because the default Windows z_off_t changed. Retain the application's restricted crc32_combine import check."
+      "required_action": "Verified the upstream source archive digest and rebuilt the Windows x64 DLL with UCRT64 GCC 15.2.0. This release includes the CVE-2026-85091 fix and other buffer-safety fixes. The upstream static and DLL sample checks passed. Keep headers and runtime paired because the default Windows z_off_t changed. Retain the application's restricted crc32_combine import check. 2026-12-11: upstream rechecked; v1.4 is still the latest release and no new advisory was listed."
     },
     {
       "name": "MicroTeX",
@@ -122,7 +124,7 @@
         "https://github.com/NanoMichael/MicroTeX/security/advisories"
       ],
       "decision": "pass",
-      "required_action": "2026-11-23: reviewed the pinned openmath C++17/Windows subset and XITS CLM2 input. The upstream advisory page displayed no published advisories; this does not establish absence of defects. Retain MIT and complete XITS OFL notices. Auto font discovery, logging and privileged addfont are disabled; the app verifies the exact CLM2 size/digest before parsing it. The compiled subset has no networking or process execution APIs. Local patches bound nesting and expansion, reject process-global user macro definitions, use locale-independent numeric conversion, check dimensions before integer conversion and complete Windows outline rendering/resource cleanup. Source inventory hashes cover every vendored file, configuration and local patch. This is a local integration review, not a comprehensive memory-safety audit. Existing review expiry remains unchanged."
+      "required_action": "2026-11-23: reviewed the pinned openmath C++17/Windows subset and XITS CLM2 input. The upstream advisory page displayed no published advisories; this does not establish absence of defects. Retain MIT and complete XITS OFL notices. Auto font discovery, logging and privileged addfont are disabled; the app verifies the exact CLM2 size/digest before parsing it. The compiled subset has no networking or process execution APIs. Local patches bound nesting and expansion, reject process-global user macro definitions, use locale-independent numeric conversion, check dimensions before integer conversion and complete Windows outline rendering/resource cleanup. Source inventory hashes cover every vendored file, configuration and local patch. This is a local integration review, not a comprehensive memory-safety audit. Existing review expiry remains unchanged. 2026-12-11: upstream rechecked; the pinned commit is still the openmath branch head and no new advisory was listed."
     }
   ]
 }

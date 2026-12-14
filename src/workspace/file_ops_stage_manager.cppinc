@@ -28,14 +28,14 @@ static bool StageDiffTargetsCurrentFile(const file_output::StagedDiffEntry& entr
         return !g_currentNotePath.empty() &&
                AreSameLocalPath(std::filesystem::path(entry.targetPath), std::filesystem::path(g_currentNotePath));
     }
-    return g_pdf.kind == DocKind::Pdf &&
+    return g_pdf.kind != DocKind::None &&
            !CurrentLogicalPdfPath().empty() &&
            AreSameLocalPath(std::filesystem::path(entry.targetPath), std::filesystem::path(CurrentLogicalPdfPath()));
 }
 
 static bool StageDiffCanMergeIntoCurrentPdf(const file_output::StagedDiffEntry& entry) {
     return entry.kind == file_output::StagedDiffKind::Clrop &&
-           g_pdf.kind == DocKind::Pdf &&
+           g_pdf.kind != DocKind::None &&
            !CurrentLogicalPdfPath().empty() &&
            AreSameLocalPath(std::filesystem::path(entry.targetPath), std::filesystem::path(CurrentLogicalPdfPath()));
 }
@@ -332,24 +332,12 @@ static LRESULT CALLBACK StageManagerDialogProc(HWND hWnd, UINT msg, WPARAM wPara
         return 0;
     }
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
         if (DrawThemeButton(dis)) return TRUE;

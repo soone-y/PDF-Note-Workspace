@@ -15,6 +15,7 @@ enum class AutoUpdateDecision {
 inline bool IsKnownTopLevelField(const std::string& key) {
     return key == "workspaceRoot" ||
            key == "workspaceRootMode" ||
+           key == "allowBrowserHandoff" ||
            key == "tempExternalLectureDirs" ||
            key == "tempExternalLecturePriorities" ||
            // Optional read-only viewer state. Keep it known so main-app setup

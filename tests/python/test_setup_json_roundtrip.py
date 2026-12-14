@@ -15,13 +15,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def production_sections(core_source: str, setup_source: str) -> str:
     # Exact function boundaries: fail if production code moves, never test a copy.
     ranges = [
-        ("static std::string ReadTextFileUtf8(const std::filesystem::path& p) {", "[[nodiscard]] static std::filesystem::path QuarantineCorruptSetupJson("),
+        ("static std::string ReadTextFileUtf8(const std::filesystem::path& p) {", "static std::filesystem::path SetupBackupName("),
         ("static bool SetupJsonHasUnknownTopLevelFields(", "static std::wstring SetupJsonAutoUpdateBlockedReason("),
-        ("[[nodiscard]] static std::filesystem::path QuarantineCorruptSetupJson(", "static bool SetupJsonHasUnknownTopLevelFields("),
+        ("static std::filesystem::path SetupBackupName(", "static bool SetupJsonHasUnknownTopLevelFields("),
         ("static setup_json_policy::AutoUpdateDecision ResolveSetupJsonAutoUpdateDecision(", "static bool ReadExistingSetupJsonForAutoUpdate("),
         ("static std::filesystem::path ResolveSetupJsonPath(", "static bool WriteSetupJsonFile("),
         ("std::vector<std::wstring> LoadSetupTempExternalLectureDirs() {", "bool PersistSetupTempExternalLectureDirs("),
-        ("static bool InsertJsonFieldAfterAnchor(", "bool PersistAnnotToolUiConfigToSetupJson("),
     ]
     sections = []
     for signature in ("std::string WideToUTF8(", "std::wstring UTF8ToWide("):
@@ -35,6 +34,14 @@ def production_sections(core_source: str, setup_source: str) -> str:
         first = source.index(start)
         last = source.index(end, first)
         sections.append(source[first:last])
+    # Extract these definitions individually. Other setup operations may share
+    # the helpers without being part of the round-trip fixture.
+    for signature in ("static bool InsertJsonFieldAfterAnchor(",
+                      "static bool ReplaceOrInsertJsonArrayFieldAfter(",
+                      "static bool ReplaceOrInsertJsonStringFieldAfter("):
+        start = setup_source.rindex(signature)
+        end = setup_source.index("\n}\n", start) + len("\n}\n")
+        sections.append(setup_source[start:end])
     return "\n".join(sections)
 
 
@@ -70,6 +77,7 @@ class SetupJsonRoundTripTests(unittest.TestCase):
 #include <vector>
 #include "core/atomic_write.h"
 #include "core/annot_tool_ui_config.h"
+#include "core/browser_handoff.h"
 #include "core/config_json_values.h"
 #include "core/json_fields.h"
 #include "core/save_operation_state.h"
@@ -88,7 +96,7 @@ class SetupJsonRoundTripTests(unittest.TestCase):
 #include "workspace/managed_config_write.h"
 #include "workspace/setup_workspace_path.h"
 WorkspaceConfig g_config;
-static constexpr std::uint64_t kMaxSetupJsonBytes = 256ull * 1024ull;
+static constexpr std::uint64_t kMaxSetupJsonBytes = browser_handoff::kSetupMaxBytes;
 using json_fields::CollectTopLevelJsonObjectKeys;
 using json_fields::IsSyntacticallyValidJsonLite;
 using json_fields::FindJsonFieldValueRange;
@@ -118,13 +126,13 @@ using json_fields::ReplaceOrInsertJsonStringField;
             subprocess.run([
                 compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                 "-Wno-unused-function", "-static-libgcc", "-static-libstdc++",
-                "-Isrc", str(generated), "src/core/json_fields.cpp",
+                "-Isrc", str(generated), "src/core/browser_handoff.cpp", "src/core/json_fields.cpp",
                 "src/core/config_json_values.cpp", "src/core/utf8_file_read.cpp",
                 "src/core/save_operation_state.cpp",
                 "src/workspace/setup_workspace_path.cpp", "src/workspace/managed_config_write.cpp",
                 "src/core/annot_tool_ui_config.cpp", "src/core/annot_tool_definition.cpp", "src/theme/theme_config_format.cpp",
                 "src/theme/theme_config_store.cpp",
-                "-o", str(executable),
+                "-lshell32", "-o", str(executable),
             ], cwd=REPO_ROOT, check=True, timeout=90)
             environment = dict(os.environ)
             environment["PATH"] = str(Path(compiler).parent) + os.pathsep + environment["PATH"]

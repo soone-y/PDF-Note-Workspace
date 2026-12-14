@@ -9,35 +9,35 @@ Statistics and generated Pages are excluded. Code/comment lines are approximate 
 private-history-allowlisted は非公開履歴から許可範囲相当だけを計測した値です。公開済みsnapshot自体の値とは区別します。
 private-history-allowlisted denotes aggregate measurements of an allowlisted subset of private history, not the published snapshot itself.
 
-対象版 / Candidate version: **0.9.705**
+対象版 / Candidate version: **0.9.706**
 
-計測日時 / Measured at: 2026-12-03T17:10:59.288842+00:00
+計測日時 / Measured at: 2026-12-13T15:54:29.291516+00:00
 
 | 指標 / Metric | 値 / Value |
 | --- | ---: |
-| 計測対象file / Measured files | 1,442 |
-| 計測対象byte / Measured bytes | 30,719,282 |
-| アプリsource file / Application source files | 637 |
-| アプリsource行 / Application source lines | 210,335 |
-| code / comment lines（対応source） | 188,370 / 8,149 |
-| 分類対応file / Classified source files | 637 / 637 |
-| 空行 / Application text blank lines | 13,816 |
-| 字句計測対象 / Lexically measured C/C++ files | 637 |
-| C/C++ literal source bytes | 571,577 |
+| 計測対象file / Measured files | 1,472 |
+| 計測対象byte / Measured bytes | 31,215,692 |
+| アプリsource file / Application source files | 658 |
+| アプリsource行 / Application source lines | 213,262 |
+| code / comment lines（対応source） | 190,673 / 8,478 |
+| 分類対応file / Classified source files | 658 / 658 |
+| 空行 / Application text blank lines | 14,111 |
+| 字句計測対象 / Lexically measured C/C++ files | 658 |
+| C/C++ literal source bytes | 579,052 |
 | 検証証跡 / Verification evidence | UNMEASURED |
 
 ## 配布物 / Packages
 
 | Locale | Edition | ZIP byte | 非圧縮byte / Unpacked byte | 状態 / Status |
 | --- | --- | ---: | ---: | --- |
-| en | full | 120,594,727 | 336071965 | COMPLETE |
-| en | lite | 16,432,114 | 40242223 | COMPLETE |
-| ja | full | 121,206,061 | 336623043 | COMPLETE |
-| ja | lite | 17,031,753 | 40780408 | COMPLETE |
+| en | full | 126,769,738 | 339601820 | COMPLETE |
+| en | lite | 17,055,507 | 40887021 | COMPLETE |
+| ja | full | 127,383,870 | 340153617 | COMPLETE |
+| ja | lite | 17,657,157 | 41425925 | COMPLETE |
 
-Input SHA-256: `ca2a9fc5c103f628fee3f0ade74d969cc9e204f7d1eba975da49dbf88b8be851`
+Input SHA-256: `92c9b9318338efc10d3cfc3494588fac4a6e3bc87a9ac70c466fe6634a72fc75`
 
-Profile: `a1057b22e8bf78e5acf00e0adde040daf0533123c79d7231908dfcd9f6a48483`
+Profile: `73cf4a0443f2c7f8d2773d8f97e4e804114e646c298ed37e366f81660f2986b3`
 
 ## 過去版 / History
 

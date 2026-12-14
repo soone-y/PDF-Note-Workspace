@@ -15,6 +15,38 @@
 namespace annotation_text {
 inline constexpr double kRasterDpi = 576.0;
 inline constexpr int kPad = 24; // Main editor's 4 px at 96 DPI.
+inline constexpr int kWrapEpsilon = 1;
+inline constexpr int kGlyphOverhangPad = 2;
+
+[[nodiscard]] inline bool IsHangingPunctuation(wchar_t ch) {
+    return ch == L'\u3001' || ch == L'\u3002';
+}
+
+[[nodiscard]] inline size_t MeasuredLineEnd(std::wstring_view text, const std::vector<int>& widths,
+    size_t start, int width) {
+    const int base = start ? widths[start - 1] : 0;
+    size_t end = start;
+    size_t lastSpace = start;
+    for (size_t i = start; i < text.size(); ++i) {
+        if (widths[i] - base > width + kWrapEpsilon) {
+            // Keep punctuation on the line it immediately follows, even if an earlier space
+            // would normally be preferred as a wrap point.
+            if (!IsHangingPunctuation(text[i]) && lastSpace > start) end = lastSpace;
+            break;
+        }
+        end = i + 1;
+        if (text[i] == L' ' || text[i] == L'\t') lastSpace = end;
+    }
+    end = std::max(start + 1, end);
+    size_t next = end;
+    while (next < text.size() && (text[next] == L' ' || text[next] == L'\t')) ++next;
+    while (next < text.size() && IsHangingPunctuation(text[next])) end = ++next;
+    return end;
+}
+
+[[nodiscard]] inline int FittedLineWidth(std::wstring_view text, int width, int available) {
+    return !text.empty() && IsHangingPunctuation(text.back()) ? std::min(width, std::max(1, available)) : width;
+}
 
 [[nodiscard]] inline int FontHeight(double pt) {
     if (!std::isfinite(pt) || pt<=0 || pt*kRasterDpi/72.0>100000) return 0;
@@ -38,15 +70,31 @@ inline void AdjustSpaces(std::wstring_view text, std::vector<int>& widths, int i
     }
 }
 
-inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideographic) {
+inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideographic, int available) {
     if (line.empty()) return;
     std::vector<int> advances(line.size()); SIZE size{};
     if (GetTextExtentExPointW(dc, line.data(), static_cast<int>(line.size()),
                              std::numeric_limits<int>::max(), nullptr, advances.data(), &size)) {
         AdjustSpaces(line, advances, ideographic);
+        const int naturalWidth = advances.back();
+        const int fittedWidth = FittedLineWidth(line, naturalWidth, available);
+        int saved = 0;
+        if (fittedWidth < naturalWidth) {
+            // If the right padding is exhausted, fit the entire line without changing its breaks.
+            saved = SaveDC(dc);
+            if (saved && SetGraphicsMode(dc, GM_ADVANCED)) {
+                const FLOAT scale = static_cast<FLOAT>(fittedWidth) / naturalWidth;
+                const XFORM transform{scale, 0, 0, 1, x * (1 - scale), 0};
+                if (!SetWorldTransform(dc, &transform)) {
+                    RestoreDC(dc, saved);
+                    saved = 0;
+                }
+            }
+        }
         int previous = 0;
         for (auto& advance : advances) { const int current = advance; advance -= previous; previous = current; }
         ExtTextOutW(dc, x, y, 0, nullptr, line.data(), static_cast<UINT>(line.size()), advances.data());
+        if (saved) RestoreDC(dc, saved);
     } else TextOutW(dc, x, y, line.data(), static_cast<int>(line.size()));
 }
 
@@ -73,15 +121,7 @@ inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideograph
             AdjustSpaces(line,widths,ideographic);
             size_t start=0;
             while (start<line.size()) {
-                size_t best=start, space=start;
-                const int base = start ? widths[start-1] : 0;
-                for (size_t i=start; i<line.size(); ++i) {
-                    if (widths[i]-base <= width+1) {
-                        best=i+1;
-                        if (line[i]==L' ' || line[i]==L'\t') space=i+1;
-                    } else { if (space>start) best=space; else if (best==start) best=i+1; break; }
-                }
-                if (best<=start) best=start+1;
+                const size_t best = MeasuredLineEnd(line, widths, start, width);
                 append(line.substr(start,best-start)); start=best;
                 while (start<line.size() && (line[start]==L' ' || line[start]==L'\t')) ++start;
             }
@@ -130,7 +170,8 @@ inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideograph
         while (start<=renderText.size() && y<height-kPad) {
             const size_t newline=renderText.find(L'\n',start);
             const size_t end=newline==std::wstring::npos ? renderText.size() : newline;
-            DrawLine(dc,kPad,y,std::wstring_view(renderText).substr(start,end-start),ideographic);
+            DrawLine(dc,kPad,y,std::wstring_view(renderText).substr(start,end-start),ideographic,
+                     width-kPad-kGlyphOverhangPad);
             y+=lineHeight;
             if (newline==std::wstring::npos) break;
             start=newline+1;

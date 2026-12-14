@@ -4,6 +4,7 @@
 #include "bridge/view_bridge.h"
 #include "core/font_list.h"
 #include "core/note_text_metadata.h"
+#include "ui/annotation_text_raster.h"
 #include "ui/vertical_text_gdi.h"
 #include "core/annotation_rotation.h"
 #include "math/math_render.h"
@@ -15,6 +16,9 @@
 #include "file_output/pdf_annotation_export.h"
 #include "file_output/pdf_annotation_detach.h"
 #include "file_output/shape_outline_pdf.h"
+#include "core/gdi_alpha_draw.h"
+#include "core/pdf_handle_read.h"
+#include "math/annotation_math_text.h"
 #include "ui/dashed_shape_outline.h"
 #include "ui/quarter_turn_bitmap.h"
 #include "note/note_export.h"
@@ -53,6 +57,12 @@
 #include <objbase.h>
 
 namespace {
+
+using gdi_alpha::DarkenColor;
+using gdi_alpha::FillRectAlpha;
+using gdi_alpha::BuildWavePointsPx;
+using gdi_alpha::DrawPolylineAlphaPx;
+using gdi_alpha::FillPolygonAlphaPx;
 
 template <class... Ts>
 struct Overloaded : Ts... { using Ts::operator()...; };
@@ -1301,7 +1311,10 @@ static bool RenderTextAnnotBitmap(const Annotation& ann, double widthPt, double 
     for (const auto& lineText : *lines) {
         if (ann.writingMode == TextWritingMode::VerticalRl) break;
         if (curY + tm.tmHeight > tr.bottom + tm.tmDescent + 2) break; // allow some overhang as in viewer
-        if (!lineText.empty()) {
+        if (!lineText.empty() && annotation_text::IsHangingPunctuation(lineText.back())) {
+            annotation_text::DrawLine(hdc, tr.left, curY, lineText, annotation_text::IdeographicWidth(hdc),
+                                      wPx - tr.left - annotation_text::kGlyphOverhangPad);
+        } else if (!lineText.empty()) {
             TextOutW(hdc, tr.left, curY, lineText.c_str(), static_cast<int>(lineText.size()));
         }
         curY += lineHeight;
@@ -1566,56 +1579,6 @@ static void AddTextAnnotation(PdfTextFontCache& fonts, FPDF_DOCUMENT dest, FPDF_
     }
 }
 
-static std::wstring StripMathDelims(const std::wstring& raw) {
-    if (raw.size() >= 4 && raw[0] == L'\\' && raw[1] == L'[' &&
-        raw[raw.size() - 2] == L'\\' && raw[raw.size() - 1] == L']') {
-        return raw.substr(2, raw.size() - 4);
-    }
-    if (raw.size() >= 4 && raw[0] == L'\\' && raw[1] == L'(' &&
-        raw[raw.size() - 2] == L'\\' && raw[raw.size() - 1] == L')') {
-        return raw.substr(2, raw.size() - 4);
-    }
-    if (raw.size() >= 2 && raw.front() == L'$' && raw.back() == L'$') {
-        if (raw.size() >= 4 && raw[1] == L'$' && raw[raw.size() - 2] == L'$') {
-            return raw.substr(2, raw.size() - 4);
-        }
-        return raw.substr(1, raw.size() - 2);
-    }
-    if (raw.size() >= 9 &&
-        (_wcsnicmp(raw.c_str(), L"<math>", 6) == 0) &&
-        (_wcsicmp(raw.c_str() + raw.size() - 3, L"</>") == 0)) {
-        return raw.substr(6, raw.size() - 9);
-    }
-    return raw;
-}
-
-static std::wstring StripMarkupTags(const std::wstring& s) {
-    std::wstring out;
-    out.reserve(s.size());
-    bool inTag = false;
-    for (wchar_t ch : s) {
-        if (ch == L'<') {
-            inTag = true;
-            continue;
-        }
-        if (ch == L'>' && inTag) {
-            inTag = false;
-            continue;
-        }
-        if (!inTag) out.push_back(ch);
-    }
-    return out;
-}
-
-static std::wstring NormalizeMathAnnotText(const Annotation& ann) {
-    std::wstring body = StripMathDelims(ann.text);
-    if (ann.mathKind == MathKind::Markup) {
-        body = StripMarkupTags(body);
-        body = mathrender::NormalizeMarkupSource(body);
-    }
-    return body;
-}
-
 static bool RenderMathAnnotBitmap(const Annotation& ann, double widthPt, double heightPt,
                                   double desiredDpi, double padScale,
                                   std::vector<uint8_t>& out, int& wPx, int& hPx, int& stride) {
@@ -1738,14 +1701,6 @@ static bool RenderMathAnnotBitmap(const Annotation& ann, double widthPt, double 
     }
     FPDFPage_InsertObject(page, img);
     return true;
-}
-
-static COLORREF DarkenColor(COLORREF c, double factor = 0.85) {
-    factor = std::clamp(factor, 0.0, 1.0);
-    int r = static_cast<int>(std::round(GetRValue(c) * factor));
-    int g = static_cast<int>(std::round(GetGValue(c) * factor));
-    int b = static_cast<int>(std::round(GetBValue(c) * factor));
-    return RGB(r, g, b);
 }
 
 static Annotation ScaleAnnotationForExport(const Annotation& src, double coordScale) {
@@ -2166,43 +2121,6 @@ static Annotation ScaleAnnotationForExport(const Annotation& src, double coordSc
     return true;
 }
 
-static void FillRectAlpha(HDC hdc, const RECT& r, COLORREF color, BYTE alpha) {
-    int w = r.right - r.left;
-    int h = r.bottom - r.top;
-    if (w <= 0 || h <= 0) return;
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    std::vector<DWORD> buf(static_cast<size_t>(w) * h, 0);
-    double a = alpha / 255.0;
-    BYTE rC = static_cast<BYTE>(std::round(GetRValue(color) * a));
-    BYTE gC = static_cast<BYTE>(std::round(GetGValue(color) * a));
-    BYTE bC = static_cast<BYTE>(std::round(GetBValue(color) * a));
-    DWORD premul = (static_cast<DWORD>(alpha) << 24) | (rC << 16) | (gC << 8) | bC;
-    for (int y = 0; y < h; ++y) {
-        DWORD* row = buf.data() + static_cast<size_t>(y) * w;
-        for (int x = 0; x < w; ++x) {
-            row[x] = premul;
-        }
-    }
-    HDC mem = CreateCompatibleDC(hdc);
-    void* bits = nullptr;
-    HBITMAP hbmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (hbmp) {
-        memcpy(bits, buf.data(), buf.size() * sizeof(DWORD));
-        HGDIOBJ old = SelectObject(mem, hbmp);
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        AlphaBlend(hdc, r.left, r.top, w, h, mem, 0, 0, w, h, bf);
-        SelectObject(mem, old);
-        DeleteObject(hbmp);
-    }
-    DeleteDC(mem);
-}
-
 static bool IsTextPixel(BYTE r, BYTE g, BYTE b) {
     int maxc = std::max(r, std::max(g, b));
     int minc = std::min(r, std::min(g, b));
@@ -2394,38 +2312,6 @@ static std::vector<RECT> BuildTextRectsForPage(const PageCache& page, double dpi
     return rects;
 }
 
-static std::vector<POINT> BuildWavePointsPx(const POINT& p1, const POINT& p2, double amplitude, double wavelength) {
-    std::vector<POINT> pts;
-    double dx = static_cast<double>(p2.x - p1.x);
-    double dy = static_cast<double>(p2.y - p1.y);
-    double len = std::hypot(dx, dy);
-    if (len < 1e-3) {
-        pts.push_back(p1);
-        pts.push_back(p2);
-        return pts;
-    }
-    double ux = dx / len;
-    double uy = dy / len;
-    double nx = -uy;
-    double ny = ux;
-    double wl = std::max(4.0, wavelength);
-    double amp = std::max(1.0, amplitude);
-    int steps = static_cast<int>(std::max(2.0, std::ceil(len / (wl / 4.0))));
-    pts.reserve(static_cast<size_t>(steps) + 1);
-    constexpr double kPi = 3.14159265358979323846;
-    for (int i = 0; i <= steps; ++i) {
-        double t = len * static_cast<double>(i) / static_cast<double>(steps);
-        double phase = (2.0 * kPi * t) / wl;
-        double offset = std::sin(phase) * amp;
-        double x = static_cast<double>(p1.x) + ux * t + nx * offset;
-        double y = static_cast<double>(p1.y) + uy * t + ny * offset;
-        pts.push_back(POINT{ static_cast<LONG>(std::lround(x)), static_cast<LONG>(std::lround(y)) });
-    }
-    return pts;
-}
-
-static void DrawPolylineAlphaPx(HDC hdc, const std::vector<POINT>& pts, int penW, COLORREF color, BYTE alpha);
-
 static void DrawArrowAlphaPx(HDC hdc, const POINT& p1, const POINT& p2, int penW, COLORREF color, BYTE alpha,
                              ArrowHead arrowHead) {
     double dx = static_cast<double>(p2.x - p1.x);
@@ -2463,148 +2349,6 @@ static void DrawWaveAlphaPx(HDC hdc, const POINT& p1, const POINT& p2, int penW,
     auto pts = BuildWavePointsPx(p1, p2, amplitude, wavelength);
     if (pts.size() < 2) return;
     DrawPolylineAlphaPx(hdc, pts, penW, color, alpha);
-}
-
-static void DrawPolylineAlphaPx(HDC hdc, const std::vector<POINT>& pts, int penW, COLORREF color, BYTE alpha) {
-    if (pts.size() < 2 || penW <= 0 || alpha == 0) return;
-    LONG minX = pts[0].x, maxX = pts[0].x;
-    LONG minY = pts[0].y, maxY = pts[0].y;
-    for (const auto& p : pts) {
-        minX = std::min<LONG>(minX, p.x);
-        maxX = std::max<LONG>(maxX, p.x);
-        minY = std::min<LONG>(minY, p.y);
-        maxY = std::max<LONG>(maxY, p.y);
-    }
-    int margin = penW / 2 + 2;
-    int w = (maxX - minX + 1) + margin * 2;
-    int h = (maxY - minY + 1) + margin * 2;
-    if (w <= 0 || h <= 0) return;
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!hbmp || !bits) {
-        if (hbmp) DeleteObject(hbmp);
-        return;
-    }
-    std::fill_n(static_cast<DWORD*>(bits), static_cast<size_t>(w) * h, 0);
-
-    HDC mem = CreateCompatibleDC(hdc);
-    HGDIOBJ oldBmp = SelectObject(mem, hbmp);
-    HPEN pen = CreatePen(PS_SOLID, penW, RGB(255, 255, 255));
-    HGDIOBJ oldPen = SelectObject(mem, pen);
-    std::vector<POINT> local;
-    local.reserve(pts.size());
-    for (const auto& p : pts) {
-        POINT lp{};
-        lp.x = p.x - minX + margin;
-        lp.y = p.y - minY + margin;
-        local.push_back(lp);
-    }
-    Polyline(mem, local.data(), static_cast<int>(local.size()));
-    SelectObject(mem, oldPen);
-    DeleteObject(pen);
-
-    DWORD* px = static_cast<DWORD*>(bits);
-    double a = alpha / 255.0;
-    BYTE rT = static_cast<BYTE>(std::round(GetRValue(color) * a));
-    BYTE gT = static_cast<BYTE>(std::round(GetGValue(color) * a));
-    BYTE bT = static_cast<BYTE>(std::round(GetBValue(color) * a));
-    for (int i = 0; i < w * h; ++i) {
-        if (px[i] == 0) {
-            px[i] = 0;
-            continue;
-        }
-        px[i] = (static_cast<DWORD>(alpha) << 24) | (static_cast<DWORD>(rT) << 16) |
-                (static_cast<DWORD>(gT) << 8) | bT;
-    }
-
-    BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    AlphaBlend(hdc, minX - margin, minY - margin, w, h, mem, 0, 0, w, h, bf);
-
-    SelectObject(mem, oldBmp);
-    DeleteObject(hbmp);
-    DeleteDC(mem);
-}
-
-static void FillPolygonAlphaPx(HDC hdc, const std::vector<POINT>& pts, COLORREF color, BYTE alpha) {
-    if (pts.size() < 3 || alpha == 0) return;
-    LONG minX = pts[0].x;
-    LONG maxX = pts[0].x;
-    LONG minY = pts[0].y;
-    LONG maxY = pts[0].y;
-    for (const auto& p : pts) {
-        minX = std::min(minX, p.x);
-        maxX = std::max(maxX, p.x);
-        minY = std::min(minY, p.y);
-        maxY = std::max(maxY, p.y);
-    }
-    int w = static_cast<int>(maxX - minX + 1);
-    int h = static_cast<int>(maxY - minY + 1);
-    if (w <= 0 || h <= 0) return;
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    std::vector<DWORD> buf(static_cast<size_t>(w) * h, 0);
-    const double a = alpha / 255.0;
-    const DWORD premul = (static_cast<DWORD>(alpha) << 24) |
-                         (static_cast<DWORD>(std::lround(GetRValue(color) * a)) << 16) |
-                         (static_cast<DWORD>(std::lround(GetGValue(color) * a)) << 8) |
-                         static_cast<DWORD>(std::lround(GetBValue(color) * a));
-
-    std::vector<POINT> local;
-    local.reserve(pts.size());
-    for (const auto& p : pts) {
-        local.push_back(POINT{ p.x - minX, p.y - minY });
-    }
-    auto inside = [&](double x, double y) {
-        bool hit = false;
-        size_t j = local.size() - 1;
-        for (size_t i = 0; i < local.size(); ++i) {
-            const double xi = static_cast<double>(local[i].x);
-            const double yi = static_cast<double>(local[i].y);
-            const double xj = static_cast<double>(local[j].x);
-            const double yj = static_cast<double>(local[j].y);
-            const bool intersect = ((yi > y) != (yj > y)) &&
-                                   (x < (xj - xi) * (y - yi) / ((yj - yi) == 0.0 ? 1.0 : (yj - yi)) + xi);
-            if (intersect) hit = !hit;
-            j = i;
-        }
-        return hit;
-    };
-
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            if (inside(static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5)) {
-                buf[static_cast<size_t>(y) * w + static_cast<size_t>(x)] = premul;
-            }
-        }
-    }
-
-    HDC mem = CreateCompatibleDC(hdc);
-    void* bits = nullptr;
-    HBITMAP hbmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (hbmp) {
-        memcpy(bits, buf.data(), buf.size() * sizeof(DWORD));
-        HGDIOBJ old = SelectObject(mem, hbmp);
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        AlphaBlend(hdc, minX, minY, w, h, mem, 0, 0, w, h, bf);
-        SelectObject(mem, old);
-        DeleteObject(hbmp);
-    }
-    DeleteDC(mem);
 }
 
 static void DrawShapeOutlineAlphaPx(HDC hdc, const RECT& rc, const std::vector<POINT>& polygon,
@@ -2942,41 +2686,9 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
         return false;
     }
 
-    auto toExtendedPathIfAbsolute = [](const std::wstring& path) -> std::wstring {
-        if (path.rfind(L"\\\\?\\", 0) == 0) return path;
-        if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\') {
-            return std::wstring(L"\\\\?\\UNC\\") + path.substr(2);
-        }
-        if (path.size() >= 3 && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) {
-            return std::wstring(L"\\\\?\\") + path;
-        }
-        return path;
-    };
-    auto readPdfBlock = [](void* param,
-                           unsigned long position,
-                           unsigned char* outBuffer,
-                           unsigned long size) -> int {
-        if (!param || !outBuffer || size == 0) return 0;
-        HANDLE h = reinterpret_cast<HANDLE>(param);
-        if (!h || h == INVALID_HANDLE_VALUE) return 0;
-        OVERLAPPED ov{};
-        ov.Offset = static_cast<DWORD>(position);
-        ov.OffsetHigh = static_cast<DWORD>(static_cast<unsigned long long>(position) >> 32);
-        DWORD read = 0;
-        if (ReadFile(h, outBuffer, size, &read, &ov)) {
-            return (read == size) ? 1 : 0;
-        }
-        DWORD e = GetLastError();
-        if (e == ERROR_IO_PENDING) {
-            if (GetOverlappedResult(h, &ov, &read, TRUE)) {
-                return (read == size) ? 1 : 0;
-            }
-        }
-        return 0;
-    };
     auto validatePdfFile = [&](const std::filesystem::path& pathToValidate,
                                const wchar_t* label) -> bool {
-        std::wstring openPath = toExtendedPathIfAbsolute(pathToValidate.wstring());
+        std::wstring openPath = pdf_handle_read::ToExtendedPathIfAbsolute(pathToValidate.wstring());
         HANDLE verifyFile = CreateFileW(openPath.c_str(),
                                         GENERIC_READ,
                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -3003,7 +2715,7 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
         }
         FPDF_FILEACCESS access{};
         access.m_FileLen = static_cast<unsigned long>(verifySize.QuadPart);
-        access.m_GetBlock = readPdfBlock;
+        access.m_GetBlock = pdf_handle_read::GetBlock;
         access.m_Param = reinterpret_cast<void*>(verifyFile);
         std::lock_guard<std::recursive_mutex> pdfiumLock(g_pdfiumMutex);
         FPDF_DOCUMENT verifyDoc = FPDF_LoadCustomDocument(&access, nullptr);
@@ -3464,7 +3176,7 @@ bool DetachPdfAnnotationsToCopy(HWND owner) {
         const auto pending = parent / (std::wstring(L".pnw-detach-") + guid + L".pending");
         const auto pendingPath = ToExtendedWin32PathIfAbsoluteLocal(pending);
         const auto pdf = pending / (stem + L".pdf");
-        const auto clrop = pending / (stem + L".clrop");
+        const auto clrop = pending / (stem + L".pdf.clrop");
         const auto finalPdf = published / pdf.filename();
         const auto pdfPath = ToExtendedWin32PathIfAbsoluteLocal(pdf);
         const auto clropPath = ToExtendedWin32PathIfAbsoluteLocal(clrop);
@@ -3701,6 +3413,74 @@ struct OpenedReservedPdf {
         return {};
     }
     return opened;
+}
+
+bool StreamPdfWithClrop(const std::filesystem::path& pdf, const std::filesystem::path& clrop,
+                        const workspace_zip::WriteBytes& write, std::wstring& error) {
+    OpenedReservedPdf source;
+    DWORD openError = 0;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const auto path = ToExtendedWin32PathIfAbsoluteLocal(pdf);
+    if (!source.file.Open(path, false, &openError) ||
+        !GetFileInformationByHandle(source.file.handle, &info) ||
+        info.nFileSizeHigh != 0 || info.nFileSizeLow == 0) {
+        error = localization::Text(L"export.reserved_pdf_open_failed");
+        return false;
+    }
+    const auto loadError = source.Load(info.nFileSizeLow, nullptr);
+    if (loadError != FPDF_ERR_SUCCESS) {
+        error = localization::Text(loadError == FPDF_ERR_PASSWORD ? L"pdf.permissions.encrypted_pdf"
+                                                                  : L"export.reserved_pdf_open_failed");
+        return false;
+    }
+    int pageCount = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_pdfiumMutex);
+        if (const auto* restriction = PdfExportRestriction(source.doc, pdf_permissions::Operation::ExportPdf)) {
+            error = localization::Text(restriction);
+            return false;
+        }
+        pageCount = FPDF_GetPageCount(source.doc);
+    }
+
+    std::vector<Annotation> annotations;
+    bool mismatch = false;
+    if (!clrop_bridge::LoadAnnotations(clrop.wstring(), pdf.wstring(), annotations, mismatch, nullptr, error,
+            clrop_bridge::LoadAnnotationsValidation::Strong, nullptr, clrop_bridge::CorruptFileHandling::KeepOriginal) ||
+        mismatch || std::any_of(annotations.begin(), annotations.end(), [&](const Annotation& annotation) {
+            return annotation.pageIndex < 0 || annotation.pageIndex >= pageCount;
+        })) {
+        if (error.empty()) error = localization::Text(L"export.zip.annotation_mismatch");
+        return false;
+    }
+    struct Writer : FPDF_FILEWRITE { const workspace_zip::WriteBytes* write; } writer{};
+    writer.version = 1;
+    writer.write = &write;
+    writer.WriteBlock = [](FPDF_FILEWRITE* writer, const void* bytes, unsigned long size) -> int {
+        return (*static_cast<Writer*>(writer)->write)(bytes, size) ? 1 : 0;
+    };
+    // Modify the private, read-only-opened document in memory. Saving a copy
+    // retains document features such as the outline, which page import drops.
+    const std::lock_guard<std::recursive_mutex> lock(g_pdfiumMutex);
+    std::vector<bool> annotatedPages(static_cast<size_t>(pageCount));
+    for (const auto& annotation : annotations) annotatedPages[annotation.pageIndex] = true;
+    PdfTextFontCache fonts;
+    for (int i = 0; i < pageCount; ++i) {
+        if (!annotatedPages[i]) continue;
+        FPDF_PAGE page = FPDF_LoadPage(source.doc, i);
+        const bool ok = page && AddAnnotationsToPage(annotations, fonts, source.doc, page, i,
+            /*standardTextAnnots=*/true, /*matchPdfPaneTextLayout=*/true, 1.0, 1.0, {}, /*embedEditableData=*/true) &&
+            pdf_annotation_export::Finalize(page);
+        if (page) FPDF_ClosePage(page);
+        if (!ok) {
+            ClosePdfTextFonts(fonts);
+            error = localization::Text(L"file_output.pdf.annotation_failed");
+            return false;
+        }
+    }
+    const bool saved = !!FPDF_SaveAsCopy(source.doc, &writer, FPDF_NO_INCREMENTAL);
+    ClosePdfTextFonts(fonts);
+    return saved;
 }
 
 bool ExportPdfParts(HWND owner, const std::vector<PdfExportPart>& parts,

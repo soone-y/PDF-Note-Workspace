@@ -22,7 +22,7 @@ if ($parseErrors.Count -ne 0) {
 }
 . (Join-Path $repoRoot 'scripts/release/release_version.ps1')
 
-foreach ($helperName in @("Get-Sha256", "Get-EffectiveAllowlistEntries", "Get-AllowlistDiffLines")) {
+foreach ($helperName in @("Get-Sha256", "Get-EffectiveAllowlistEntries", "Get-AllowlistDiffLines", "Assert-PublicRepository")) {
     $helperAst = @($publishAst.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -78,6 +78,44 @@ New-Item -ItemType Directory -Path $fixtureBase -Force | Out-Null
 $fixtureDirectory = Join-Path $fixtureBase ("pdf_note_publish_version_history_" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $fixtureDirectory | Out-Null
 try {
+    & {
+        $repository = 'soone-y/PDF-Note-Workspace'
+        $fetchUrl = "https://github.com/$repository.git"
+        $pushUrl = $fetchUrl
+        $remoteIdentity = @('1313105779', $repository, 'false')
+        function git {
+            $global:LASTEXITCODE = 0
+            switch -Wildcard ($args -join ' ') {
+                '* rev-parse --show-toplevel' { $fixtureDirectory }
+                '* status --porcelain' { }
+                '* branch --show-current' { 'main' }
+                '* remote get-url origin' { $fetchUrl }
+                '* remote get-url --push --all origin' { $pushUrl }
+                default { throw "Unexpected git arguments: $args" }
+            }
+        }
+        function gh {
+            $global:LASTEXITCODE = 0
+            $remoteIdentity
+        }
+        function Assert-PublicRepositoryRejected([string]$ExpectedError) {
+            try { Assert-PublicRepository $fixtureDirectory $repository | Out-Null }
+            catch {
+                if ($_.Exception.Message -like $ExpectedError) { return }
+                throw
+            }
+            throw "Public repository validation should have failed: $ExpectedError"
+        }
+
+        Assert-Equal -Actual (Assert-PublicRepository $fixtureDirectory $repository) `
+            -Expected $fixtureDirectory -Message 'The renamed public repository must pass its identity check.'
+        $remoteIdentity = @('1192876540', 'soone-y/DEV_PDF-Note-Workspace', 'true')
+        Assert-PublicRepositoryRejected '*expected public repository*'
+        $remoteIdentity = @('1313105779', $repository, 'false')
+        $pushUrl = "$fetchUrl-internal"
+        Assert-PublicRepositoryRejected 'origin push URLs must all point to*'
+    }
+
     $baseTime = Get-Date "2026-08-27T00:00:00"
     New-ChecklistFixture -Directory $fixtureDirectory `
         -Name "publish_公開前確認文書_pdf_note_workspace_release_set_0.9.501_legacy.txt" `

@@ -87,10 +87,17 @@ bool ReadSidecar(Work& work, const fs::path& path, Sidecar& out) {
     if (!out.id.sha256.empty() && (out.id.sha256.size() != 64 ||
         !std::all_of(out.id.sha256.begin(), out.id.sha256.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))) return false;
     out.path = path;
-    auto adjacent = path; adjacent.replace_extension(L".pdf");
-    const DWORD attrs = GetFileAttributesW(ToExtendedWin32PathIfAbsoluteLocal(adjacent).c_str());
-    out.orphan = attrs == INVALID_FILE_ATTRIBUTES ||
-        (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    auto exactSource = path;
+    exactSource.replace_extension();
+    auto legacySource = path;
+    legacySource.replace_extension(L".pdf");
+    const auto regularPdf = [](const fs::path& candidate) {
+        if (Lower(candidate.extension().wstring()) != L".pdf") return false;
+        const DWORD attrs = GetFileAttributesW(ToExtendedWin32PathIfAbsoluteLocal(candidate).c_str());
+        return attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
+    };
+    out.orphan = !regularPdf(exactSource) && !regularPdf(legacySource);
     return true;
 }
 int PdfBlock(void* context, unsigned long position, unsigned char* data, unsigned long count) {
@@ -143,7 +150,9 @@ bool Hash(Work& work, HANDLE handle, std::uint64_t size, std::string& out) {
 Row Compare(const Sidecar& source, const fs::path& path, const PdfId& actual) {
     Row row;
     row.clrop = source.path; row.pdf = path; row.orphan = source.orphan; row.preview = true;
-    row.sameName = Lower(path.stem().wstring()) == Lower(source.path.stem().wstring());
+    const auto sidecarStem = Lower(source.path.stem().wstring());
+    row.sameName = Lower(path.stem().wstring()) == sidecarStem ||
+        Lower(path.filename().wstring()) == sidecarStem;
     const auto& expected = source.id;
     row.expectedSize = expected.size; row.actualSize = actual.size;
     row.expectedPages = expected.pageCount; row.actualPages = actual.pageCount;

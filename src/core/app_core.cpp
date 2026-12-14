@@ -1,6 +1,7 @@
 #include <richedit.h>
 // file: core/app_core.cpp
 #include "core/app_core.h"
+#include "core/annotation_sidecar_path.h"
 #include "core/line_tool_styles.h"
 #include "core/localization.h"
 #include "core/text_encoding.h"
@@ -14,6 +15,8 @@
 #include "core/preview_trace.h"
 #include "core/ui_notify.h"
 #include "ui/soft_notice_appearance.h"
+#include "ui/core/edit_beep_guard.h"
+#include "ui/core/silent_input_filter.h"
 #include "settings/settings.h"
 #include "core/localization.h"
 #include "core/annot_tool_shortcut_runtime.h"
@@ -51,6 +54,8 @@ void ShowConfigurationMessage(HWND owner, const std::wstring& title,
         ShowAppCoreSoftNotice(owner, message, kind);
         return;
     }
+    // A startup message waiting for OK is not an absent main window.
+    ScopedStartupUserDecision waiting;
     ShowSilentMessageDialog(AppCoreDialogOwner(owner), title, message, kind);
 }
 
@@ -319,9 +324,7 @@ bool IsPdfFile(const std::filesystem::path& p) {
 }
 
 bool IsImageFile(const std::filesystem::path& p) {
-    auto ext = p.extension().wstring();
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
-    return ext == L".png" || ext == L".jpg" || ext == L".jpeg";
+    return annotation_sidecar::IsImageSource(p);
 }
 
 bool IsPdfOrImageFile(const std::filesystem::path& p) {
@@ -538,30 +541,10 @@ ui::SoftNoticeAppearance ui::CurrentSoftNoticeAppearance() {
 }
 
 // --- Global Beep Filter ---
-static HHOOK g_hBeepFilterHook = nullptr;
-
-static LRESULT CALLBACK BeepFilterHookProc(int code, WPARAM wParam, LPARAM lParam) {
-    if (code >= 0 && wParam == PM_REMOVE) {
-        MSG* msg = reinterpret_cast<MSG*>(lParam);
-        if (msg->message == WM_CHAR && (msg->wParam == L'\r' || msg->wParam == 27)) {
-            wchar_t cls[64]{};
-            if (GetClassNameW(msg->hwnd, cls, 63)) {
-                if (_wcsicmp(cls, L"Edit") == 0) {
-                    LONG_PTR style = GetWindowLongPtrW(msg->hwnd, GWL_STYLE);
-                    if ((style & ES_MULTILINE) == 0) {
-                        msg->message = WM_NULL;
-                    } else if (msg->wParam == 27) {
-                        msg->message = WM_NULL;
-                    }
-                }
-            }
-        }
-    }
-    return CallNextHookEx(g_hBeepFilterHook, code, wParam, lParam);
-}
-
+// Shared with standalone recovery and the read-only viewer; see
+// ui/core/silent_input_filter.h and ui/core/edit_beep_guard.h for the
+// silenced routes.  Rich edit modules loaded later call the guard again.
 void InstallGlobalBeepFilter() {
-    if (!g_hBeepFilterHook) {
-        g_hBeepFilterHook = SetWindowsHookExW(WH_GETMESSAGE, BeepFilterHookProc, nullptr, GetCurrentThreadId());
-    }
+    ui::silent_input::Install();
+    ui::edit_beep_guard::Install();
 }

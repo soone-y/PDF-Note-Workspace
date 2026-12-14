@@ -1,6 +1,8 @@
 #include "ui/lists/local_path_actions.h"
+#include "core/clipboard_text.h"
 
 #include "core/app_core.h"
+#include "core/explorer_path_text.h"
 #include "core/localization.h"
 #include "core/path_safety.h"
 #include "core/ui_notify.h"
@@ -42,11 +44,9 @@ static std::filesystem::path DialogExeDirectory() {
         if (len > 0 && len + 1 < exePath.size()) {
             return std::filesystem::path(std::wstring(exePath.data(), len)).parent_path();
         }
-        if (len == 0 || exePath.size() >= 32768) {
-            std::error_code ec;
-            auto cur = std::filesystem::current_path(ec);
-            return ec ? std::filesystem::path{} : cur;
-        }
+        // The inherited working directory is not a substitute: without the app
+        // folder the dialog opens with no initial folder.
+        if (len == 0 || exePath.size() >= 32768) return {};
         exePath.resize(exePath.size() * 2, L'\0');
     }
 }
@@ -199,38 +199,12 @@ std::vector<std::wstring> PickOfficeFilesUnder(HWND owner,
 }
 
 bool SetMainClipboardUnicodeText(HWND owner, const std::wstring& text) {
-    HWND clipOwner = owner ? owner : g_hMainWnd;
-    if (!OpenClipboard(clipOwner)) return false;
-    EmptyClipboard();
-
-    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!hmem) {
-        CloseClipboard();
-        return false;
-    }
-
-    void* dst = GlobalLock(hmem);
-    if (!dst) {
-        GlobalFree(hmem);
-        CloseClipboard();
-        return false;
-    }
-    memcpy(dst, text.c_str(), bytes);
-    GlobalUnlock(hmem);
-
-    if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
-        GlobalFree(hmem);
-        CloseClipboard();
-        return false;
-    }
-    CloseClipboard();
-    return true;
+    return clipboard_text::SetUnicodeText(owner ? owner : g_hMainWnd, text);
 }
 
 bool CopyPathToClipboard(HWND owner, const std::wstring& path) {
     if (path.empty()) return false;
-    if (!SetMainClipboardUnicodeText(owner, path)) {
+    if (!SetMainClipboardUnicodeText(owner, explorer_path_text::ForPaste(path))) {
         ShowSoftNotice(owner,
                        localization::Text(L"main.ui.ed39c29a1bfa").c_str(),
                        SoftNoticeKind::Warning);

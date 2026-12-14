@@ -63,7 +63,7 @@ bool IsShapeRotationHandle(HWND hwnd,const POINT& pt) {
 }
 bool ShapeRotationPointerDown(HWND hwnd,const POINT& pt,bool ctrlDown) {
     if(ctrlDown){ResetShapeRotation(hwnd);return false;}
-    if(IsSaveTransactionRunning() || g_pdf.kind!=DocKind::Pdf || !g_showAnnots ||
+    if(IsSaveTransactionRunning() || g_pdf.kind==DocKind::None || !g_showAnnots ||
         g_pdf.editingText || g_pdf.drawingAnnot || g_pdf.movingAnnot || g_pdf.panning || g_linkPending.active) {
         ResetShapeRotation(hwnd);return false;
     }

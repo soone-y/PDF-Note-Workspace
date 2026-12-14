@@ -1,6 +1,16 @@
 // file: settings/settings_general_dialog.cppinc
 // Included by settings_general.cppinc; contains general settings window procedure.
 
+// Shows the theme that creation or editing has just saved and applied.
+static void PublishSavedToneSelection(HWND hWnd, GeneralSettingsCtx* ctx) {
+    if (ctx->cbTone) FillToneComboFromCatalog(ctx->cbTone);
+    UpdateToneEditButtonEnabled(ctx);
+    if (ctx->embedded && ctx->cbTone) {
+        SendMessageW(GetParent(hWnd), kUnifiedSettingsControlSavedMsg,
+                     reinterpret_cast<WPARAM>(hWnd), reinterpret_cast<LPARAM>(ctx->cbTone));
+    }
+}
+
 static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* ctx = reinterpret_cast<GeneralSettingsCtx*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
     switch (msg) {
@@ -66,46 +76,10 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
         const int contentW = std::max(0, contentPaneW - pad * 2);
         int y = pad;
 
-        if (!ctx->embedded) {
-            const std::wstring headerTitle = SettingsCategoryDialogTitle(
-                showNoteSectionOnly ? kSettingsNavNote : kSettingsNavGeneral);
-            ctx->headerTitle = CreateWindowExW(0, L"STATIC", headerTitle.c_str(),
-                                               WS_CHILD | WS_VISIBLE,
-                                               pad, pad, clientW - pad * 2, titleH,
-                                               hWnd, nullptr, g_hInst, nullptr);
-            ctx->headerSubtitle = CreateWindowExW(0, L"STATIC", subtitle.c_str(),
-                                                  WS_CHILD | WS_VISIBLE,
-                                                  pad, pad + titleH, clientW - pad * 2, subtitleH,
-                                                  hWnd, nullptr, g_hInst, nullptr);
-            SetUIFont(ctx->headerTitle);
-            SetUIFont(ctx->headerSubtitle);
-
-            const auto sectionButtonLabels = SettingsCategoryButtonLabels();
-            for (int i = 0; i < kSettingsCategoryButtonCount; ++i) {
-                ctx->categoryButtons[static_cast<size_t>(i)] =
-                    CreateWindowExW(0, L"BUTTON", sectionButtonLabels[static_cast<size_t>(i)].c_str(),
-                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                                    pad, pad + titleH + subtitleH + ScaleY(hWnd, 8), ScaleY(hWnd, 96), sectionButtonH,
-                                    hWnd,
-                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GENERAL_CATEGORY_BUTTON_BASE + i)),
-                                    g_hInst, nullptr);
-                SetUIFont(ctx->categoryButtons[static_cast<size_t>(i)]);
-            }
-            UpdateSettingsCategoryButtons(ctx->categoryButtons,
-                                          showNoteSectionOnly ? kSettingsNavNote : kSettingsNavGeneral);
-        }
-
-        {
-            int sectionNavW = std::min(contentPaneW, ScaleY(hWnd, ctx->embedded ? 360 : 400));
-            ctx->navList = CreateWindowExW(WS_EX_CLIENTEDGE, L"COMBOBOX", L"",
-                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-                                           contentPaneX, panelTop, sectionNavW, ScaleY(hWnd, 240),
-                                           hWnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_GENERAL_SECTION_LIST)),
-                                           g_hInst, nullptr);
-            SetUIFont(ctx->navList);
-            SetSettingsNavFont(ctx->navList);
-            ui::GuardComboAgainstAccidentalChange(ctx->navList);
-        }
+        CreateSettingsPageHeader(hWnd, ctx, showNoteSectionOnly ? kSettingsNavNote : kSettingsNavGeneral, subtitle,
+                                 IDC_GENERAL_CATEGORY_BUTTON_BASE, IDC_GENERAL_SECTION_LIST,
+                                 pad, clientW, titleH, subtitleH, sectionButtonH,
+                                 contentPaneX, contentPaneW, panelTop);
 
         ctx->scrollPanel = CreateWindowExW(0, L"SettingsScrollPanelClass", L"",
                                            WS_CHILD | WS_VISIBLE,
@@ -206,6 +180,7 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
         std::wstring defaultDebugSwitchTimingLabel = defaults.debugLogs.switchTiming ? L"ON" : L"OFF";
         std::wstring defaultDebugCrashLabel = defaults.debugLogs.crash ? L"ON" : L"OFF";
         std::wstring defaultDebugStartupWatchdogLabel = defaults.debugLogs.startupWatchdog ? L"ON" : L"OFF";
+        std::wstring defaultDebugSoundLabel = defaults.debugLogs.sound ? L"ON" : L"OFF";
         std::wstring defaultNativeFileDialogsLabel = defaults.useNativeFileDialogs ? L"ON" : L"OFF";
         std::wstring defaultDeveloperModeLabel = defaults.developerMode ? L"ON" : L"OFF";
         std::wstring defaultStudentModeLabel = defaults.studentMode ? L"ON" : L"OFF";
@@ -764,6 +739,12 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
             ctx->chkDebugLogStartupWatchdog = addCheck(IDC_DEBUG_LOG_STARTUP_WATCHDOG,
                                                        localization::Text(L"settings.general.7bb5d414f0b8").c_str(),
                                                        wideW);
+
+            addLabel(SettingLabelWithDefault(localization::Text(L"settings.general.debug_log_sound").c_str(),
+                                             defaultDebugSoundLabel));
+            ctx->chkDebugLogSound = addCheck(IDC_DEBUG_LOG_SOUND,
+                                             localization::Text(L"settings.general.debug_log_sound_check").c_str(),
+                                             wideW);
             addLabel(localization::Text(L"settings.navigation.independent_save"));
             addButton(IDC_SETTINGS_PRESETS_LINK, localization::Text(L"settings.navigation.presets").c_str(), contentW, rowH);
         }
@@ -1359,6 +1340,10 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
             SendMessageW(ctx->chkDebugLogStartupWatchdog, BM_SETCHECK,
                          g_config.debugLogs.startupWatchdog ? BST_CHECKED : BST_UNCHECKED, 0);
         }
+        if (ctx->chkDebugLogSound) {
+            SendMessageW(ctx->chkDebugLogSound, BM_SETCHECK,
+                         g_config.debugLogs.sound ? BST_CHECKED : BST_UNCHECKED, 0);
+        }
         if (ctx->navList) {
                 SendMessageW(ctx->navList, CB_RESETCONTENT, 0, 0);
             if (showNoteSectionOnly) {
@@ -1384,8 +1369,8 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
             }
             int initialSection = showNoteSectionOnly ? 0
                                                      : std::clamp(ctx->initialSection, 0, std::max(0, ctx->sectionCount - 1));
-            UpdateGeneralSectionNavUi(ctx, initialSection);
-            JumpGeneralSettingsToSection(hWnd, ctx, initialSection);
+            UpdateSettingsPageSectionNav(ctx, initialSection);
+            JumpSettingsPageToSection(hWnd, ctx, initialSection);
         }
         const auto face = g_noteFontName.empty() ? GetDefaultFontFaceName() : g_noteFontName;
         UpdateNotePreviewFont(ctx, face, g_noteFontPt);
@@ -1397,82 +1382,18 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
         LogPanelEvent(L"General", L"WM_SHOWWINDOW", static_cast<int>(wParam), 0, nullptr);
         break;
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
     case WM_SIZE:
-        if (ctx) {
-            LayoutGeneralSettingsChrome(hWnd, ctx);
-            RECT panelRc{};
-            if (ctx->scrollPanel) {
-                GetClientRect(ctx->scrollPanel, &panelRc);
-            }
-            ctx->clientHeight = std::max(0, static_cast<int>(panelRc.bottom - panelRc.top));
-            if (ctx->contentHeight > 0) {
-                UpdateDialogScroll(hWnd, ctx->contentHeight, ctx->clientHeight,
-                                   &ctx->scrollPos, &ctx->scrollMax);
-                UpdateGeneralSectionNavUi(ctx, SettingsSectionForScrollPosition(
-                    ctx->sectionTops, ctx->sectionCount, ctx->scrollPos));
-            }
-        }
-        break;
     case WM_VSCROLL:
-        if (ctx && ctx->scrollMax > 0) {
-            int code = LOWORD(wParam);
-            int pos = ctx->scrollPos;
-            int line = ScaleY(hWnd, 24);
-            int page = std::max(line, ctx->clientHeight - line);
-            switch (code) {
-            case SB_LINEUP: pos -= line; break;
-            case SB_LINEDOWN: pos += line; break;
-            case SB_PAGEUP: pos -= page; break;
-            case SB_PAGEDOWN: pos += page; break;
-            case SB_TOP: pos = 0; break;
-            case SB_BOTTOM: pos = ctx->scrollMax; break;
-            case SB_THUMBTRACK:
-            case SB_THUMBPOSITION: {
-                SCROLLINFO si{};
-                si.cbSize = sizeof(si);
-                si.fMask = SIF_TRACKPOS;
-                if (GetScrollInfo(hWnd, SB_VERT, &si)) {
-                    pos = si.nTrackPos;
-                }
-                break;
-            }
-            default:
-                break;
-            }
-            ScrollGeneralSettingsTo(hWnd, ctx, pos);
-            return 0;
-        }
+    case WM_MOUSEWHEEL: {
+        LRESULT result = 0;
+        if (HandleSettingsPageCommonMessage(hWnd, ctx, msg, wParam, lParam, LayoutGeneralSettingsChrome, &result)) return result;
         break;
-    case WM_MOUSEWHEEL:
-        if (ForwardWheelToDroppedComboInTree(hWnd, WM_MOUSEWHEEL, wParam, lParam)) return 0;
-        if (ctx && ctx->scrollMax > 0) {
-            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            int step = ScaleY(hWnd, 32);
-            int pixels = SettingsWheelDeltaToPixels(delta, step, &ctx->wheelRemainder);
-            if (pixels != 0) {
-                ScrollGeneralSettingsTo(hWnd, ctx, ctx->scrollPos - pixels);
-            }
-            return 0;
-        }
-        break;
+    }
     case WM_DRAWITEM: {
         if (!ctx) break;
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
@@ -1528,8 +1449,8 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
         if (id == IDC_GENERAL_SECTION_LIST && code == CBN_SELCHANGE) {
             int sel = static_cast<int>(SendMessageW(ctx->navList, CB_GETCURSEL, 0, 0));
             if (sel >= 0) {
-                UpdateGeneralSectionNavUi(ctx, sel);
-                JumpGeneralSettingsToSection(hWnd, ctx, sel);
+                UpdateSettingsPageSectionNav(ctx, sel);
+                JumpSettingsPageToSection(hWnd, ctx, sel);
             }
             return 0;
         }
@@ -1539,14 +1460,14 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
             if (category == kSettingsNavGeneral && ctx->pageMode == GeneralSettingsPageMode::Basic) {
                 ctx->initialSection = kGeneralSectionDisplay;
                 UpdateSettingsCategoryButtons(ctx->categoryButtons, kSettingsNavGeneral);
-                UpdateGeneralSectionNavUi(ctx, kGeneralSectionDisplay);
-                JumpGeneralSettingsToSection(hWnd, ctx, kGeneralSectionDisplay);
+                UpdateSettingsPageSectionNav(ctx, kGeneralSectionDisplay);
+                JumpSettingsPageToSection(hWnd, ctx, kGeneralSectionDisplay);
                 return 0;
             }
             if (category == kSettingsNavNote && ctx->pageMode == GeneralSettingsPageMode::Note) {
                 UpdateSettingsCategoryButtons(ctx->categoryButtons, kSettingsNavNote);
-                UpdateGeneralSectionNavUi(ctx, 0);
-                JumpGeneralSettingsToSection(hWnd, ctx, 0);
+                UpdateSettingsPageSectionNav(ctx, 0);
+                JumpSettingsPageToSection(hWnd, ctx, 0);
                 return 0;
             }
             if (ctx->embedded) {
@@ -1584,8 +1505,7 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
                 return 0;
             }
 
-            if (ctx->cbTone) FillToneComboFromCatalog(ctx->cbTone);
-            UpdateToneEditButtonEnabled(ctx);
+            PublishSavedToneSelection(hWnd, ctx);
             ApplyThemeToDialog(hWnd);
             if (ctx->owner) EnsureOwnerDrawUi(ctx->owner);
             std::wstring msg = (localization::Text(L"settings.general.657ba2778bc4").c_str()) + name + L" (" + themeId + L")";
@@ -1609,22 +1529,21 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
                 return 0;
             }
             ThemeColors edited;
-            if (!ShowThemeEditDialog(hWnd, targetTheme, &edited)) {
+            std::wstring err;
+            if (!LoadThemeFileForEdit(targetTheme, &edited, &err)) {
+                if (err.empty()) err = localization::Text(L"settings.general.61c466bc7bd4");
+                ShowSoftNotice(hWnd, err, SoftNoticeKind::Warning);
                 return 0;
             }
-            size_t idx = FindThemeIndexByName(edited.name);
-            if (idx == static_cast<size_t>(-1) || idx >= g_themeCatalog.size()) {
-                ShowSoftNotice(hWnd, localization::Text(L"settings.general.61c466bc7bd4").c_str(),
-                               SoftNoticeKind::Warning);
-                return 0;
-            }
+            if (!ShowThemeEditDialog(hWnd, &edited)) return 0;
             HWND applyOwner = ctx->owner ? ctx->owner : hWnd;
-            if (!ApplyThemeByName(edited.name, applyOwner, /*persist=*/true)) return 0;
-            g_themeCatalog[idx] = edited;
+            if (!SaveEditedThemeFile(applyOwner, edited, &err)) {
+                ShowSoftNotice(hWnd, err, SoftNoticeKind::Warning);
+                return 0;
+            }
             if (ctx->owner) EnsureOwnerDrawUi(ctx->owner);
             ApplyThemeToDialog(hWnd);
-            if (ctx->cbTone) FillToneComboFromCatalog(ctx->cbTone);
-            UpdateToneEditButtonEnabled(ctx);
+            PublishSavedToneSelection(hWnd, ctx);
             ShowSoftNotice(hWnd, localization::Text(L"settings.general.efb30d3fe0e3").c_str());
             return 0;
         }

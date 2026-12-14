@@ -85,6 +85,62 @@ inline void Classify(std::vector<CharBox>& boxes,const std::vector<Origin>& orig
     }
 }
 
+// A marker drawn in one gesture is one band per line. Glyph spans that the
+// classifier left apart (characters without direction evidence, a new text
+// run, superscripts and subscripts, small marks) are joined when they sit
+// right beside each other on the same line. Glyph boxes are tight, so the
+// line is judged by the smaller span's centre lying within the larger span's
+// thickness (with a margin), not by equal heights. A smaller span that lies
+// over the larger one along the line, such as ruby, stays apart; overlapping
+// spans join only when their sizes are alike. The limits are generous on
+// purpose: a user who wants separate bands draws them separately, while a
+// band split inside one gesture cannot be rejoined.
+inline constexpr double kJoinMaxGapToThickness=1.5;
+inline constexpr double kJoinCentreMargin=0.5;
+inline constexpr double kJoinOverlapTolerance=0.25;
+inline constexpr double kJoinAlikeSizeRatio=0.7;
+inline constexpr double kJoinMinCrossOverlap=0.5;
+inline constexpr double kJoinColumnAspect=1.5;
+[[nodiscard]] inline bool SpanIsColumn(const Span& s) noexcept {
+    return (s.top-s.bottom)>=(s.right-s.left)*kJoinColumnAspect;
+}
+[[nodiscard]] inline bool SpansBeside(const Span& a,const Span& b) noexcept {
+    if(a.axis!=Axis::Unknown && b.axis!=Axis::Unknown && a.axis!=b.axis) return false;
+    const Axis known=a.axis!=Axis::Unknown?a.axis:b.axis;
+    const bool vertical=known==Axis::Vertical || (known==Axis::Unknown && SpanIsColumn(a) && SpanIsColumn(b));
+    // Along: the line direction. Across: the line thickness.
+    const double aLo=vertical?a.bottom:a.left,aHi=vertical?a.top:a.right;
+    const double bLo=vertical?b.bottom:b.left,bHi=vertical?b.top:b.right;
+    const double aXLo=vertical?a.left:a.bottom,aXHi=vertical?a.right:a.top;
+    const double bXLo=vertical?b.left:b.bottom,bXHi=vertical?b.right:b.top;
+    const double ta=aXHi-aXLo,tb=bXHi-bXLo,thin=std::min(ta,tb),thick=std::max(ta,tb);
+    if(!(thin>0) || !std::isfinite(thick)) return false;
+    const double gap=std::max(aLo,bLo)-std::min(aHi,bHi);
+    if(gap>thick*kJoinMaxGapToThickness) return false;
+    const bool aBig=ta>=tb;
+    const double bigLo=aBig?aXLo:bXLo,bigHi=aBig?aXHi:bXHi;
+    const double centre=aBig?(bXLo+bXHi)*0.5:(aXLo+aXHi)*0.5;
+    if(centre<bigLo-thick*kJoinCentreMargin || centre>bigHi+thick*kJoinCentreMargin) return false;
+    if(gap>=-thin*kJoinOverlapTolerance) return true;
+    const double crossOverlap=std::min(aXHi,bXHi)-std::max(aXLo,bXLo);
+    return thin>=thick*kJoinAlikeSizeRatio && crossOverlap>=thin*kJoinMinCrossOverlap;
+}
+inline void JoinAdjacentSpans(std::vector<Span>& spans) {
+    for(bool joined=true;joined;) {
+        joined=false;
+        for(size_t i=0;i<spans.size() && !joined;++i) for(size_t j=i+1;j<spans.size();++j) {
+            if(!SpansBeside(spans[i],spans[j])) continue;
+            auto& a=spans[i];const auto& b=spans[j];
+            a.left=std::min(a.left,b.left);a.right=std::max(a.right,b.right);
+            a.bottom=std::min(a.bottom,b.bottom);a.top=std::max(a.top,b.top);
+            if(a.axis==Axis::Unknown) a.axis=b.axis;
+            a.first=std::min(a.first,b.first);a.last=std::max(a.last,b.last);
+            spans.erase(spans.begin()+static_cast<std::ptrdiff_t>(j));
+            joined=true;break;
+        }
+    }
+}
+
 template<class Selected>
 [[nodiscard]] inline std::vector<Span> Build(const std::vector<CharBox>& boxes,Selected selected,
     double pad,bool underline,bool endPad,double pageWidth,double pageHeight) {
@@ -100,6 +156,9 @@ template<class Selected>
             s.top=std::max(s.top,double(b.top));s.bottom=std::min(s.bottom,double(b.bottom));s.last=i;
         }
     }
+    // endPad is set only for marker bands and underlines; selection display,
+    // hit testing and text colour keep the classifier's spans.
+    if(endPad) JoinAdjacentSpans(spans);
     for(auto& s:spans) {
         const bool vertical=s.axis==Axis::Vertical;
         if(underline) {

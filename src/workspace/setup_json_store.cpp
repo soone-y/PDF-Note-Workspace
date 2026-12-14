@@ -1,9 +1,11 @@
 #include "core/app_core.h"
 
 #include "core/atomic_write.h"
+#include "core/browser_handoff.h"
 #include "core/config_json_values.h"
 #include "core/fault_injection.h"
 #include "core/json_fields.h"
+#include "core/json_salvage.h"
 #include "core/json_string.h"
 #include "core/localization.h"
 #include "core/path_safety.h"
@@ -15,8 +17,10 @@
 #include "core/workspace_layout.h"
 #include "diagnostics/normal_operations.h"
 #include "lecture_order/priority_policy.h"
+#include "workspace/config_salvage_prompt.h"
 #include "workspace/managed_config_write.h"
 #include "workspace/setup_workspace_path.h"
+#include "workspace/workspace_config_io.h"
 #include "workspace/workspace_config_json.h"
 #include "workspace/workspace_write_lock.h"
 
@@ -39,7 +43,7 @@ using json_fields::ReplaceOrInsertJsonArrayField;
 using json_fields::ReplaceOrInsertJsonStringField;
 using json_fields::SkipJsonWhitespace;
 
-static constexpr std::uint64_t kMaxSetupJsonBytes = 256ull * 1024ull;   // DoS guard
+static constexpr std::uint64_t kMaxSetupJsonBytes = browser_handoff::kSetupMaxBytes;
 
 namespace {
 static std::wstring g_pendingStartupNoticeText;
@@ -66,11 +70,27 @@ static std::string ReadTextFileUtf8(const std::filesystem::path& p) {
     return text_encoding::DecodeUtf8Strict(buf).has_value() ? buf : std::string{};
 }
 
-[[nodiscard]] static std::filesystem::path QuarantineCorruptSetupJson(const std::filesystem::path& exeDir,
-                                                                    const std::filesystem::path& setup) {
-    // Startup owns this operation: rename only a local setup beside the exe.
-    // No copy/delete fallback, directory creation, or replacement of old recovery
-    // files. An empty result leaves the source in place for the startup warning.
+static std::filesystem::path SetupBackupName(const std::filesystem::path& source, unsigned int index) {
+    const auto name = source.filename().wstring() + L".unreadable";
+    return source.parent_path() / (index == 0 ? name : name + L"." + std::to_wstring(index));
+}
+
+// Where BackupCorruptSetupJson would put its copy now (display only).
+static std::filesystem::path PlannedSetupBackupPath(const std::filesystem::path& setup) {
+    const auto source = setup.lexically_normal();
+    for (unsigned int index = 0; index <= 999; ++index) {
+        auto dest = SetupBackupName(source, index);
+        if (!PathExistsWin32(dest)) return dest;
+    }
+    return {};
+}
+
+[[nodiscard]] static std::filesystem::path BackupCorruptSetupJson(const std::filesystem::path& exeDir,
+                                                                 const std::filesystem::path& setup) {
+    // Runs only after the user chose to rebuild.  Copies a local setup beside
+    // the exe; the original stays in place until the rebuilt file replaces it
+    // atomically.  No directory creation and no replacement of old recovery
+    // files.  An empty result means no copy was made.
     try {
         if (!exeDir.is_absolute() || !setup.is_absolute() ||
             IsUncPath(exeDir) || IsUncPath(setup)) return {};
@@ -87,16 +107,27 @@ static std::string ReadTextFileUtf8(const std::filesystem::path& p) {
         DWORD attrs = INVALID_FILE_ATTRIBUTES;
         if (!TryGetPathAttributesWin32(source, &attrs) ||
             (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) return {};
+        std::string original;
+        if (!ReadFileBytesWin32(source, original)) return {};
         const auto sourceWin32 = ToExtendedWin32PathIfAbsoluteLocal(source);
-        const auto name = source.filename().wstring() + L".unreadable";
         for (unsigned int index = 0; index <= 999; ++index) {
-            auto dest = dir / (index == 0 ? name : name + L"." + std::to_wstring(index));
+            auto dest = SetupBackupName(source, index);
             const auto destWin32 = ToExtendedWin32PathIfAbsoluteLocal(dest);
-            // The rename itself decides collisions, including concurrent creators.
-            // Omitting REPLACE_EXISTING and COPY_ALLOWED preserves both originals.
-            if (MoveFileExW(sourceWin32.c_str(), destWin32.c_str(), MOVEFILE_WRITE_THROUGH)) return dest;
-            const DWORD error = GetLastError();
-            if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) return {};
+            // bFailIfExists decides collisions, including concurrent creators,
+            // so an earlier recovery copy is never replaced.
+            if (!CopyFileW(sourceWin32.c_str(), destWin32.c_str(), TRUE)) {
+                const DWORD error = GetLastError();
+                if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) return {};
+                continue;
+            }
+            HANDLE copy = CreateFileW(destWin32.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (copy == INVALID_HANDLE_VALUE) return {};
+            const bool flushed = FlushFileBuffers(copy) != FALSE;
+            CloseHandle(copy);
+            std::string copied;
+            if (!flushed || !ReadFileBytesWin32(dest, copied) || copied != original) return {};
+            return dest;
         }
     } catch (const std::exception&) {
         return {};
@@ -189,7 +220,7 @@ static std::filesystem::path DefaultWorkspaceRootPath(const std::filesystem::pat
 }
 
 static std::filesystem::path ResolveSetupJsonPath(const std::filesystem::path& exeDir) {
-    return exeDir / L"pdf_note_workspace_setup.json";
+    return browser_handoff::SetupPath(exeDir);
 }
 
 // Keep the former name readable during the one-way migration.  Never remove it:
@@ -287,47 +318,6 @@ static std::wstring ToExtendedWin32PathIfAbsolute(const std::filesystem::path& p
     return s;
 }
 
-static bool TryWriteTempDeleteOnCloseFileInDir(const std::filesystem::path& dir, std::wstring* outErr) {
-    if (outErr) outErr->clear();
-    if (dir.empty()) {
-        if (outErr) *outErr = L"invalid directory path";
-        return false;
-    }
-    std::error_code ec;
-    if (!std::filesystem::exists(dir, ec) || ec || !std::filesystem::is_directory(dir, ec) || ec) {
-        if (outErr) *outErr = L"directory not found";
-        return false;
-    }
-
-    DWORD pid = GetCurrentProcessId();
-    for (int i = 0; i < 16; ++i) {
-        FILETIME ft{};
-        GetSystemTimeAsFileTime(&ft);
-        uint64_t ts = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | static_cast<uint64_t>(ft.dwLowDateTime);
-        std::wstring name = L".__perm_test__" + std::to_wstring(pid) + L"_" + std::to_wstring(ts) +
-                            L"_" + std::to_wstring(i) + L".tmp";
-        std::filesystem::path testPath = dir / name;
-        std::wstring openPath = ToExtendedWin32PathIfAbsolute(testPath);
-        HANDLE h = CreateFileW(openPath.c_str(),
-                               GENERIC_WRITE,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                               nullptr,
-                               CREATE_NEW,
-                               FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
-                               nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            CloseHandle(h);
-            return true;
-        }
-        DWORD e = GetLastError();
-        if (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) continue;
-        if (outErr) *outErr = atomic_write::Win32ErrorMessage(e);
-        return false;
-    }
-    if (outErr) *outErr = L"failed to create temp file (name collision)";
-    return false;
-}
-
 static bool VerifySetupJsonStillExistsReadableImpl(const std::filesystem::path& setupPath, std::wstring* outErr) {
     if (outErr) outErr->clear();
     if (setupPath.empty()) {
@@ -401,7 +391,7 @@ static bool EnsureDefaultSetupJson(const std::filesystem::path& exeDir,
     }
     {
         std::wstring perr;
-        if (!TryWriteTempDeleteOnCloseFileInDir(exeDir, &perr)) {
+        if (!TryWriteTempDeleteOnCloseFile(exeDir, &perr)) {
             if (outError) {
                 *outError = L"setup.json を作成できません（exeファイルのあるフォルダに書き込みできません）。\n";
                 *outError += L"この起動では setup.json の自動作成は行いません。\n";
@@ -490,68 +480,84 @@ std::optional<std::wstring> LoadSetupWorkspaceRoot() {
     setupRead.Failure(ERROR_INVALID_DATA);
     std::wstring readErr;
     std::string json;
-    if (!utf8_file::ReadLimited(setup, kMaxSetupJsonBytes, &json, &readErr)) {
+    const bool readOk = utf8_file::ReadLimited(setup, kMaxSetupJsonBytes, &json, &readErr);
+
+    // Read what can be read.  The file is never moved or rewritten here
+    // without the user's decision.
+    config_salvage::Report report;
+    report.fileName = setup.filename().wstring();
+    report.path = setup;
+    std::string usable;
+    bool needsDecision = false;
+    if (!readOk) {
         setupRead.Failure(ERROR_READ_FAULT);
-        std::wstring message =
-            L"設定JSONファイルの読み込みに失敗しました。\n\npath:\n" + setup.wstring();
-        if (!readErr.empty()) {
-            message += L"\n\n理由:\n" + readErr;
-        }
-        message += L"\n\n既定ワークスペースで起動を継続します:\n" + defaultRoot.wstring();
-        const std::filesystem::path quarantined = QuarantineCorruptSetupJson(*exeDir, setup);
-        if (!quarantined.empty()) {
-            message += L"\n\n読めない setup.json を退避しました:\n" + quarantined.wstring();
-        } else {
-            message += L"\n\n読めない setup.json の退避に失敗しました。元ファイルは上書きしません。";
-        }
-        QueuePendingStartupNotice(message, SoftNoticeKind::Warning);
-        return defaultRoot.wstring();
+        report.readFailed = true;
+        report.readError = readErr;
+        needsDecision = true;
     }
-    const bool setupJsonSyntaxOk = json_fields::IsSyntacticallyValidJsonLite(json);
-    if (!setupJsonSyntaxOk) {
-        std::wstring message =
-            L"設定JSONファイルが壊れているため、自動修復や既定値上書きは行いません。\n\npath:\n" +
-            setup.wstring() +
-            L"\n\n既定ワークスペースで起動を継続します:\n" + defaultRoot.wstring();
-        const std::filesystem::path quarantined = QuarantineCorruptSetupJson(*exeDir, setup);
-        if (!quarantined.empty()) {
-            message += L"\n\n読めない setup.json を退避しました:\n" + quarantined.wstring();
+    // Read field by field to know where each field and problem is.
+    const auto salvaged = json_salvage::SalvageTopLevelObject(json);
+    if (readOk) {
+        if (json_fields::IsSyntacticallyValidJsonLite(json)) {
+            usable = json;
         } else {
-            message += L"\n\n読めない setup.json の退避に失敗しました。元ファイルは上書きしません。";
+            usable = json_salvage::BuildObject(salvaged.fields);
+            needsDecision = true;
         }
-        QueuePendingStartupNotice(message, SoftNoticeKind::Warning);
-        return defaultRoot.wstring();
+    }
+    std::vector<std::string> setupUnknownFields;
+    if (!usable.empty() && SetupJsonHasUnknownTopLevelFields(usable, &setupUnknownFields)) needsDecision = true;
+    if (!usable.empty()) {
+        const std::size_t fieldCount = json_fields::CollectTopLevelJsonObjectKeys(usable).size();
+        report.readableCount = fieldCount - std::min(fieldCount, setupUnknownFields.size());
+        config_salvage::AddIssues(report, salvaged, setupUnknownFields);
+    }
+    if (!ParseJsonStringField(usable, "workspaceRoot")) {
+        needsDecision = true;
+        report.extraNote = localization::Format(L"config.salvage.setup_default_root",
+                                                {{L"ROOT", defaultRoot.wstring()}});
     }
 
-    std::vector<std::string> setupUnknownFields;
-    const bool setupHasUnknownFields = SetupJsonHasUnknownTopLevelFields(json, &setupUnknownFields);
-    bool setupAutoUpdateAllowed = !setupHasUnknownFields;
-    if (setupHasUnknownFields) {
-        std::wstring message = SetupJsonAutoUpdateBlockedReason(
-            setup_json_policy::AutoUpdateDecision::BlockUnknownTopLevelField,
-            L"",
-            setupUnknownFields);
-        message += L"\n\n既存 setup.json を既定値で上書きしないための保護です。";
-        QueuePendingStartupNotice(message, SoftNoticeKind::Warning);
+    bool setupAutoUpdateAllowed = !needsDecision;
+    if (needsDecision) {
+        report.backupPath = PlannedSetupBackupPath(setup);
+        if (config_salvage::Ask(report) == config_salvage::Choice::Rebuild) {
+            // Keep the known fields that were read; record the default
+            // workspace when workspaceRoot itself could not be read.
+            std::vector<json_salvage::Field> kept;
+            const bool hasRoot = ParseJsonStringField(usable, "workspaceRoot").has_value();
+            for (auto& field : json_salvage::SalvageTopLevelObject(usable).fields) {
+                if (!setup_json_policy::IsKnownTopLevelField(field.key)) continue;
+                if (!hasRoot && field.key == "workspaceRootMode") continue;
+                kept.push_back(std::move(field));
+            }
+            if (!hasRoot) {
+                const auto storedRoot = setup_workspace_path::ForStorage(*exeDir, defaultRoot);
+                kept.insert(kept.begin(), {
+                    {"workspaceRootMode", "\"" + std::string(storedRoot.Mode()) + "\""},
+                    {"workspaceRoot", "\"" + json_string::Escape(WideToUTF8(storedRoot.path.wstring())) + "\""}});
+            }
+            const std::string rebuilt = json_salvage::BuildObject(kept);
+            const auto backup = BackupCorruptSetupJson(*exeDir, setup);
+            std::wstring writeErr;
+            if (backup.empty()) {
+                config_salvage::ShowRebuildFailure(report, {}, L"");
+            } else if (!AtomicWriteSetupJsonIfValid(setup, rebuilt, &writeErr)) {
+                config_salvage::ShowRebuildFailure(report, backup, writeErr);
+            } else {
+                usable = rebuilt;
+                setupAutoUpdateAllowed = true;
+            }
+        }
     }
+    json = usable;
 
     if (!json.empty()) {
         LoadAnnotToolUiConfigFromSetupJson(json);
     }
     auto ws = ParseJsonStringField(json, "workspaceRoot");
     if (!ws) {
-        std::wstring message =
-            L"設定JSONファイルの workspaceRoot を読み取れませんでした。\n"
-            L"既存 setup.json は上書きしません。\n\npath:\n" +
-            setup.wstring() +
-            L"\n\n既定ワークスペースで起動を継続します:\n" + defaultRoot.wstring();
-        const std::filesystem::path quarantined = QuarantineCorruptSetupJson(*exeDir, setup);
-        if (!quarantined.empty()) {
-            message += L"\n\nworkspaceRoot を読めない setup.json を退避しました:\n" + quarantined.wstring();
-        } else {
-            message += L"\n\nworkspaceRoot を読めない setup.json の退避に失敗しました。元ファイルは上書きしません。";
-        }
-        QueuePendingStartupNotice(message, SoftNoticeKind::Warning);
+        // The user was told that the default workspace is used this time.
         return defaultRoot.wstring();
     }
     std::filesystem::path root = UTF8ToWide(*ws);
@@ -943,6 +949,24 @@ static bool ReplaceOrInsertJsonStringFieldAfter(std::string& json,
     std::string field = "  \"" + key + "\": \"" + json_string::Escape(value) + "\"";
     if (InsertJsonFieldAfterAnchor(json, anchorKey, field)) return true;
     return ReplaceOrInsertJsonStringField(json, key, value);
+}
+
+bool browser_handoff::SetEnabled(bool enabled) {
+    const auto exeDir = CurrentExecutableDirectoryForSetup();
+    if (!exeDir) return false;
+    const auto setup = ResolveSetupJsonPath(*exeDir);
+    SaveOperationGuard guard;
+    std::string json;
+    if (!ReadExistingSetupJsonForAutoUpdate(setup, &json, nullptr)) return false;
+    const char* value = enabled ? "true" : "false";
+    size_t start = 0, end = 0;
+    if (FindJsonFieldValueRange(json, kSetupKey, &start, &end)) {
+        json.replace(start, end - start, value);
+    } else {
+        const std::string field = std::string("  \"") + kSetupKey + "\": " + value;
+        if (!InsertJsonFieldAfterAnchor(json, "workspaceRoot", field)) return false;
+    }
+    return AtomicWriteSetupJsonIfValid(setup, json);
 }
 
 bool PersistAnnotToolUiConfigToSetupJson(const AnnotToolUiConfigCandidate& preparedConfig) {

@@ -59,18 +59,18 @@ HMENU BuildMenuBarForState(const MainMenuStateSnapshot& menuState) {
 
     HMENU file = CreatePopupMenu();
     HMENU create = CreatePopupMenu();
-    AppendMenuW(create, MF_STRING, ID_FILE_NEW_CLRO, text(L"menu.file.create_note").c_str());
+    AppendMenuW(create, MF_STRING, ID_FILE_NEW_LECTURE, text(L"menu.file.create_lecture").c_str());
     AppendMenuW(create, MenuStringState(!g_currentLecturePath.empty()), ID_FILE_NEW_SESSION,
                 text(L"menu.file.create_session").c_str());
-    AppendMenuW(create, MF_STRING, ID_FILE_NEW_LECTURE, text(L"menu.file.create_lecture").c_str());
+    AppendMenuW(create, MF_STRING, ID_FILE_NEW_CLRO, text(L"menu.file.create_note").c_str());
     AppendMenuW(file, MF_POPUP, reinterpret_cast<UINT_PTR>(create), text(L"menu.file.create").c_str());
 
     HMENU import = CreatePopupMenu();
-    AppendMenuW(import, MF_STRING, ID_FILE_IMPORT_FILE, shortcutText(L"menu.file.import_file", ShortcutAction::OpenFile).c_str());
-    AppendMenuW(import, MenuStringState(!g_currentLecturePath.empty()), ID_FILE_IMPORT_DIR_AS_SESSION,
-                text(L"menu.file.import_session").c_str());
     AppendMenuW(import, MF_STRING, ID_FILE_IMPORT_DIR_AS_LECTURE,
                 text(L"menu.file.import_lecture").c_str());
+    AppendMenuW(import, MenuStringState(!g_currentLecturePath.empty()), ID_FILE_IMPORT_DIR_AS_SESSION,
+                text(L"menu.file.import_session").c_str());
+    AppendMenuW(import, MF_STRING, ID_FILE_IMPORT_FILE, shortcutText(L"menu.file.import_file", ShortcutAction::OpenFile).c_str());
     AppendMenuW(file, MF_POPUP, reinterpret_cast<UINT_PTR>(import), text(L"menu.file.import").c_str());
 
     HMENU explorer = CreatePopupMenu();
@@ -162,7 +162,8 @@ HMENU BuildMenuBarForState(const MainMenuStateSnapshot& menuState) {
     AppendMenuW(rotation, pdfViewFlags, ID_VIEW_ROTATE_ALL_RIGHT, text(L"menu.rotate.all_right").c_str());
     AppendMenuW(rotation, pdfViewFlags, ID_VIEW_ROTATE_ALL_RESET, text(L"menu.rotate.all_reset_temporary").c_str());
     AppendMenuW(view, MF_POPUP, reinterpret_cast<UINT_PTR>(rotation), text(L"menu.view.rotation").c_str());
-    AppendMenuW(view, pdfViewFlags | (g_showAnnots ? MF_CHECKED : 0), ID_TOOL_TOGGLE_ANNOTS,
+    AppendMenuW(view, MenuStringState(menuState.hasCurrentPdf || menuState.hasCurrentImage) |
+                (g_showAnnots ? MF_CHECKED : 0), ID_TOOL_TOGGLE_ANNOTS,
                 shortcutText(L"shortcut.action.annotations", ShortcutAction::ToggleAnnotations).c_str());
     HMENU scroll = CreatePopupMenu();
     HMENU scrollDir = CreatePopupMenu();
@@ -217,6 +218,14 @@ HMENU BuildMenuBarForState(const MainMenuStateSnapshot& menuState) {
     const UINT exportDialogFlags = MenuStringState(CurrentLogicalPdfDocument() != nullptr ||
                                                   !g_currentNotePath.empty() || HasUnifiedExportReservations());
     AppendMenuW(exportMenu, exportDialogFlags, ID_FILE_EXPORT_COMBINED, shortcutText(L"menu.export.dialog", ShortcutAction::Export).c_str());
+    HMENU zipMenu = CreatePopupMenu();
+    AppendMenuW(zipMenu, MenuStringState(menuState.hasCurrentLecture), ID_FILE_EXPORT_ZIP_LECTURE,
+                text(L"export.zip.lecture").c_str());
+    AppendMenuW(zipMenu, MenuStringState(menuState.hasCurrentSession), ID_FILE_EXPORT_ZIP_SESSION,
+                text(L"export.zip.session").c_str());
+    AppendMenuW(zipMenu, MenuStringState(menuState.hasCurrentPdf || menuState.hasCurrentImage || menuState.hasCurrentNote),
+                ID_FILE_EXPORT_ZIP_OPEN_FILES, text(L"export.zip.open_files").c_str());
+    AppendMenuW(exportMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(zipMenu), text(L"export.zip.title").c_str());
     AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(exportMenu), ui.menuExport.c_str());
 
     HMENU tools = CreatePopupMenu();
@@ -244,6 +253,7 @@ HMENU BuildMenuBarForState(const MainMenuStateSnapshot& menuState) {
     HMENU settings = CreatePopupMenu();
     AppendMenuW(settings, MF_STRING, ID_SETTINGS_GENERAL, text(L"menu.settings.dialog").c_str());
     AppendMenuW(settings, MF_STRING, ID_SETTINGS_BOTTOM_PANE, text(L"menu.settings.bottom_pane").c_str());
+    AppendMenuW(settings, MF_STRING, ID_SETTINGS_BROWSER_HANDOFF, text(L"settings.browser_handoff.allow").c_str());
     AppendMenuW(settings, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(settings, MF_STRING, ID_SETTINGS_PRESETS, text(L"menu.settings.presets").c_str());
     AppendMenuW(settings, MF_STRING, ID_WORKSPACE_RESTORE, text(L"menu.bar.restore").c_str());

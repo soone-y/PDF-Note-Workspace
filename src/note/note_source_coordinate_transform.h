@@ -6,6 +6,10 @@
 
 namespace note {
 
+// Remap a span for a validated local edit, including spans that overlap the
+// replacement. A span ending at the edit start stays on the prefix side.
+[[nodiscard]] bool ApplyLocalTextEditToSpan(Span* span, const TextEdit& edit) noexcept;
+
 // A source boundary at an insertion/replacement has two valid meanings:
 // immediately before the inserted replacement and immediately after it.
 // Callers must choose explicitly instead of silently shifting one half of a

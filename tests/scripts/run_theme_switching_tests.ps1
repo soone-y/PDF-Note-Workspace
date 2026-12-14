@@ -129,7 +129,7 @@ foreach ($match in [regex]::Matches($applyMain, 'EnableOwnerDrawButton\((g_h\w+)
 }
 
 $palette = Get-SourceText "src/settings/settings_palette.cppinc"
-Require-Text $palette "borderColor = g_theme.accent;" "selected palette slot must use the theme accent"
+Require-Text $palette "borderColor = isTargetSlot ? g_theme.accent : g_theme.buttonBorder;" "selected palette slot must use the theme accent"
 
 $readonlyMain = Get-SourceText "src/readonly_viewer/main.cpp"
 Require-Text $readonlyMain 'argument == L"--theme-inline") {' "legacy inline theme argument must be skipped"
@@ -147,17 +147,30 @@ Require-Text $automation "RunUiAutomationThemeSwitchScenario" "UI automation mus
 Require-Text $automation "ThemeBrushMatchesColor" "theme automation must inspect recreated theme brushes"
 Require-Text $automation "automation:theme_switch_ok" "theme automation must report a successful switch"
 
+Require-Text $main "if (!ui::owner_draw_checkbox::Attach(hWnd)) return;" "theme-drawn checkboxes must keep their check state"
+Require-Text $main "ui::owner_draw_checkbox::Detach(hWnd);" "native checkboxes must get their check state back"
+Require-Text $dialogTheme "RDW_ERASE" "theme changes must repaint dialog margins"
+Require-Text $generalDialog "LoadThemeFileForEdit(targetTheme, &edited, &err)" "theme editing must start from the stored colors"
+Require-Text $generalDialog "SaveEditedThemeFile(applyOwner, edited, &err)" "theme editing must write the theme file"
+
+Require-Text $themeCatalog "ThemeColors t = CurrentThemeBaseColors();" "new themes must not bake in the color tendency"
+$settingsShell = Get-SourceText "src/settings/settings_shell.cppinc"
+Require-Text $settingsShell "AcceptSavedControl(ctx, reinterpret_cast<HWND>(wParam), reinterpret_cast<HWND>(lParam));" "a saved theme must not be reported as an unsaved setting"
+
 Write-Host "Theme switching source tests passed." -ForegroundColor Green
 
 # Optional focused native contract check. The fixture never shows a window or
 # acquires focus; no application build, user workspace or physical input is used.
 if ($NativeButtons) {
-    $outputDir = Join-Path $repoRoot ('out/tests/theme_push_buttons_' + [guid]::NewGuid().ToString('N'))
+  foreach ($contract in @(
+      @{ Name = 'themed_push_buttons'; Pass = 'Themed push buttons PASS' },
+      @{ Name = 'owner_draw_checkbox'; Pass = 'Owner-draw checkbox PASS' })) {
+    $outputDir = Join-Path $repoRoot ('out/tests/theme_' + $contract.Name + '_' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $outputDir | Out-Null
-    $testExe = Join-Path $outputDir 'themed_push_buttons_tests.exe'
+    $testExe = Join-Path $outputDir ($contract.Name + '_tests.exe')
     $compileLog = Join-Path $outputDir 'compile.log'
     & g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -I (Join-Path $repoRoot 'src') `
-        (Join-Path $repoRoot 'tests/unit/themed_push_buttons_tests.cpp') -lcomctl32 -lgdi32 -o $testExe *> $compileLog
+        (Join-Path $repoRoot ('tests/unit/' + $contract.Name + '_tests.cpp')) -lcomctl32 -lgdi32 -o $testExe *> $compileLog
     if ($LASTEXITCODE -ne 0) { throw "Button contract compilation failed. Evidence: $outputDir" }
     $process = Start-Process -FilePath $testExe -WorkingDirectory $outputDir -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $outputDir 'stdout.log') -RedirectStandardError (Join-Path $outputDir 'stderr.log')
@@ -171,7 +184,8 @@ if ($NativeButtons) {
         throw ('Button contract failed (exit ' + $process.ExitCode + '). Evidence: ' + $outputDir + ': ' + (Get-Content (Join-Path $outputDir 'stderr.log') -Raw))
     }
     $result = Get-Content (Join-Path $outputDir 'stdout.log') -Raw
-    if ($result -notmatch '(?m)^Themed push buttons PASS: \d+ checks;') { throw "Missing button contract result. Evidence: $outputDir" }
+    if ($result -notmatch ('(?m)^' + [regex]::Escape($contract.Pass) + ': \d+ checks;')) { throw "Missing button contract result. Evidence: $outputDir" }
     Write-Output $result.TrimEnd()
     Write-Host "Button contract evidence: $outputDir"
+  }
 }

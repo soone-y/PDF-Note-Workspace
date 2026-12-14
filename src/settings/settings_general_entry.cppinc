@@ -2,14 +2,7 @@
 static void EnsureGeneralSettingsClass() {
     static bool registered = false;
     if (registered) return;
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = GeneralSettingsProc;
-    wc.hInstance = g_hInst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = g_hThemeWindowBrush ? g_hThemeWindowBrush
-                                           : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    wc.lpszClassName = L"GeneralSettingsDlgClass";
-    RegisterClassW(&wc);
+    RegisterThemedWindowClass(L"GeneralSettingsDlgClass", GeneralSettingsProc);
     registered = true;
 }
 

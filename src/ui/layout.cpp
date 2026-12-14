@@ -16,6 +16,7 @@ namespace ui {
 namespace {
 
 constexpr int kCollapsedLeftPaneWidth = 32;
+double s_pdfListRatio = 0.5;
 // Shared by toolbar height reservation and actual annotation-list placement.
 const int panelPad = 8;
 const int panelRowH = 24;
@@ -157,6 +158,11 @@ int SplitBandThickness() {
     return kSplitGrip * 2;
 }
 
+int ClampPdfListHeight(int pdfHeight, int listsHeight) {
+    const int minHeight = std::min(kMinListHeight / 2, listsHeight / 3);
+    return std::clamp(pdfHeight, minHeight, listsHeight - minHeight);
+}
+
 void RedrawLayoutTree(HWND hWnd) {
     RedrawLayoutRegion(hWnd, nullptr);
 }
@@ -168,6 +174,7 @@ LayoutState GetLayoutState() {
     s.topHeight = g_topHeight;
     s.leftSplit1 = g_leftSplit1;
     s.leftSplit2 = g_leftSplit2;
+    s.pdfListRatio = s_pdfListRatio;
     return s;
 }
 
@@ -177,6 +184,7 @@ void SetLayoutState(const LayoutState& s) {
     g_topHeight = s.topHeight;
     g_leftSplit1 = s.leftSplit1;
     g_leftSplit2 = s.leftSplit2;
+    s_pdfListRatio = s.pdfListRatio;
 }
 
 static int ClampInt(int v, int lo, int hi) {
@@ -427,6 +435,8 @@ struct LayoutCalc {
     int toolbarH{};
     int toolbarContentH{}, toolbarContentW{};
     int listTopOffset{};
+    int pdfListHeight{};
+    int noteListHeight{};
 
     SplitBands bands{};
 };
@@ -503,6 +513,14 @@ static LayoutCalc ComputeLayout(HWND hWnd, LayoutState inState, bool forApply) {
     if (!g_leftPaneCollapsed) {
         c.bands.hLeftTop = RECT{ 0, c.state.leftSplit1 - c.split, c.leftW, c.state.leftSplit1 };
         c.bands.hLeftMid = RECT{ 0, c.state.leftSplit2 - c.split, c.leftW, c.state.leftSplit2 };
+        const int filesHeight = std::max(0, c.topH - c.state.leftSplit2);
+        const int bandHeight = std::min(c.split, filesHeight);
+        const int listsHeight = filesHeight - bandHeight;
+        c.pdfListHeight = ClampPdfListHeight(
+            static_cast<int>(listsHeight * c.state.pdfListRatio + 0.5), listsHeight);
+        c.noteListHeight = listsHeight - c.pdfListHeight;
+        const int dividerY = c.state.leftSplit2 + c.pdfListHeight;
+        c.bands.hPdfNoteLists = RECT{ 0, dividerY, c.leftW, dividerY + bandHeight };
     }
 
     int toolbarH = LayoutAnnotToolbar(0, 0, c.rightW,
@@ -794,9 +812,6 @@ LayoutApplyResult ApplyLayout(HWND hWnd, LayoutPass pass) {
 
     int hLecture = std::max(0, c.state.leftSplit1 - c.split - c.listTopOffset);
     int hSession = std::max(0, c.state.leftSplit2 - c.split - c.state.leftSplit1);
-    int hPdfNote = std::max(0, c.topH - c.state.leftSplit2);
-    int hPdf = hPdfNote / 2;
-    int hNote = hPdfNote - hPdf;
 
     if (leftCollapsed) {
         addPos(g_hLectureList, 0, c.listTopOffset, 0, 0, false, true);
@@ -806,8 +821,8 @@ LayoutApplyResult ApplyLayout(HWND hWnd, LayoutPass pass) {
     } else {
         addPos(g_hLectureList, 0, c.listTopOffset, c.leftW, hLecture, true, true);
         addPos(g_hSessionList, 0, c.state.leftSplit1, c.leftW, hSession, true, true);
-        addPos(g_hPdfList, 0, c.state.leftSplit2, c.leftW, hPdf, true, true);
-        addPos(g_hNoteList, 0, c.state.leftSplit2 + hPdf, c.leftW, hNote, true, true);
+        addPos(g_hPdfList, 0, c.state.leftSplit2, c.leftW, c.pdfListHeight, true, true);
+        addPos(g_hNoteList, 0, c.bands.hPdfNoteLists.bottom, c.leftW, c.noteListHeight, true, true);
     }
 
     const bool noteAtTop = (g_notePlacement == NotePlacement::Top);

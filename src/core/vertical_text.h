@@ -36,36 +36,90 @@ inline size_t ClusterEnd(std::wstring_view text, size_t at) {
     }
     return end;
 }
+// Line-breaking rules after JIS X 4051: closing marks, punctuation, iteration marks, small kana and
+// the prolonged sound mark never start a column; opening marks never end one. A column that would
+// break against these rules gives up its last characters to the next column (oidashi); nothing
+// hangs below the box, so drawing, hit testing and the caret stay inside it.
+inline bool NoColumnStart(wchar_t ch) {
+    switch (ch) {
+    case L'、': case L'。': case L'，': case L'．': case L',': case L'.': case L'・': case L'：':
+    case L'；': case L':': case L';': case L'！': case L'？': case L'!': case L'?': case L'‼':
+    case L'⁇': case L'⁈': case L'⁉': case L'」': case L'』': case L'）': case L')': case L'］':
+    case L']': case L'｝': case L'}': case L'〕': case L'〉': case L'》': case L'】': case L'〙':
+    case L'〗': case L'〟': case L'’': case L'”': case L'｠': case L'»': case L'ー': case L'‐':
+    case L'゠': case L'–': case L'〜': case L'～': case L'ヽ': case L'ヾ': case L'ゝ': case L'ゞ':
+    case L'々': case L'〻': case L'ゕ': case L'ゖ': case L'ヵ': case L'ヶ': case L'ゎ': case L'ヮ':
+    case L'｡': case L'､': case L'｣': case L'･': case L'ｰ':
+        return true;
+    default:
+        return (ch >= L'ぁ' && ch <= L'ぉ' && (ch - L'ぁ') % 2 == 0) ||
+            (ch >= L'ァ' && ch <= L'ォ' && (ch - L'ァ') % 2 == 0) ||
+            ch == L'っ' || ch == L'ゃ' || ch == L'ゅ' || ch == L'ょ' ||
+            ch == L'ッ' || ch == L'ャ' || ch == L'ュ' || ch == L'ョ' ||
+            (ch >= 0x31f0 && ch <= 0x31ff) || (ch >= 0xff67 && ch <= 0xff6f);
+    }
+}
+inline bool NoColumnEnd(wchar_t ch) {
+    switch (ch) {
+    case L'「': case L'『': case L'（': case L'(': case L'［': case L'[': case L'｛': case L'{':
+    case L'〔': case L'〈': case L'《': case L'【': case L'〘': case L'〖': case L'〝': case L'‘':
+    case L'“': case L'｟': case L'«': case L'｢':
+        return true;
+    default:
+        return false;
+    }
+}
 [[nodiscard]] inline Layout Build(std::wstring_view text, int capacity) {
     Layout out;
     capacity = std::max(1, capacity);
     out.carets.resize(text.size() + 1);
     out.columns.push_back({0, 0});
     Position p;
-    for (size_t i = 0; i < text.size();) {
-        if (text[i] == L'\r' || text[i] == L'\n') {
-            size_t end = i + 1;
-            if (text[i] == L'\r' && end < text.size() && text[end] == L'\n') ++end;
-            for (size_t j = i; j < end; ++j) out.carets[j] = p;
-            out.columns.back().length = i - out.columns.back().start;
-            ++p.column; p.row = 0;
-            out.columns.push_back({end, 0});
-            out.carets[end] = p;
-            i = end;
-            continue;
+    std::vector<size_t> clusters; // cluster starts of one paragraph, followed by its end
+    const auto layoutParagraph = [&](size_t begin, size_t finish) {
+        clusters.clear();
+        for (size_t i = begin; i < finish; i = ClusterEnd(text.substr(0, finish), i)) clusters.push_back(i);
+        clusters.push_back(finish);
+        const size_t count = clusters.size() - 1;
+        for (size_t first = 0; first < count;) {
+            size_t next = std::min(count, first + static_cast<size_t>(capacity));
+            if (next < count) {
+                size_t candidate = next;
+                const auto allowed = [&](size_t at) {
+                    return !NoColumnStart(text[clusters[at]]) && !NoColumnEnd(text[clusters[at - 1]]);
+                };
+                while (candidate > first + 1 && !allowed(candidate)) --candidate;
+                if (allowed(candidate)) next = candidate;
+            }
+            if (first > 0) {
+                out.columns.back().length = clusters[first] - out.columns.back().start;
+                ++p.column; p.row = 0;
+                out.columns.push_back({clusters[first], 0});
+            }
+            for (size_t k = first; k < next; ++k) {
+                out.glyphs.push_back({clusters[k], clusters[k + 1] - clusters[k], p});
+                for (size_t j = clusters[k]; j < clusters[k + 1]; ++j) out.carets[j] = p;
+                ++p.row;
+                out.rows = std::max(out.rows, p.row);
+                out.carets[clusters[k + 1]] = p;
+            }
+            first = next;
         }
-        if (p.row == capacity) {
-            out.columns.back().length = i - out.columns.back().start;
-            ++p.column; p.row = 0;
-            out.columns.push_back({i, 0});
-        }
-        const size_t end = ClusterEnd(text, i);
-        out.glyphs.push_back({i, end - i, p});
+    };
+    size_t paragraph = 0;
+    for (size_t i = 0; i <= text.size(); ++i) {
+        if (i < text.size() && text[i] != L'\r' && text[i] != L'\n') continue;
+        layoutParagraph(paragraph, i);
+        if (i == text.size()) break;
+        size_t end = i + 1;
+        if (text[i] == L'\r' && end < text.size() && text[end] == L'\n') ++end;
         for (size_t j = i; j < end; ++j) out.carets[j] = p;
-        ++p.row;
-        out.rows = std::max(out.rows, p.row);
+        out.columns.back().length = i - out.columns.back().start;
+        ++p.column; p.row = 0;
+        out.columns.push_back({end, 0});
         out.carets[end] = p;
-        i = end;
+        paragraph = end;
+        i = end - 1;
     }
     out.columns.back().length = text.size() - out.columns.back().start;
     return out;

@@ -5,6 +5,7 @@
 #include "core/app_core.h"
 #include "core/workspace_layout.h"
 #include "core/localization.h"
+#include "core/pdf_handle_read.h"
 #include "core/identity_path_scope.h"
 #include "core/ui_prompts.h"
 #include "core/ui_notify.h"
@@ -883,25 +884,9 @@ bool VerifyBlankPdfFile(const std::filesystem::path& path,
         if (outErr) *outErr = localization::Text(L"workspace.actions.90df9eb1a93b").c_str();
         return false;
     }
-    auto readBlock = [](void* param,
-                        unsigned long position,
-                        unsigned char* outBuffer,
-                        unsigned long readSize) -> int {
-        HANDLE file = reinterpret_cast<HANDLE>(param);
-        if (!file || file == INVALID_HANDLE_VALUE || !outBuffer || readSize == 0) return 0;
-        OVERLAPPED ov{};
-        ov.Offset = static_cast<DWORD>(position);
-        ov.OffsetHigh = static_cast<DWORD>(static_cast<unsigned long long>(position) >> 32);
-        DWORD read = 0;
-        if (!ReadFile(file, outBuffer, readSize, &read, &ov)) {
-            DWORD e = GetLastError();
-            if (e != ERROR_IO_PENDING || !GetOverlappedResult(file, &ov, &read, TRUE)) return 0;
-        }
-        return read == readSize ? 1 : 0;
-    };
     FPDF_FILEACCESS access{};
     access.m_FileLen = static_cast<unsigned long>(size.QuadPart);
-    access.m_GetBlock = readBlock;
+    access.m_GetBlock = pdf_handle_read::GetBlock;
     access.m_Param = reinterpret_cast<void*>(h);
 
     std::lock_guard<std::recursive_mutex> pdfiumLock(g_pdfiumMutex);
@@ -1250,7 +1235,7 @@ std::filesystem::path ImportDestinationDirForSource(const std::filesystem::path&
                                                            const std::filesystem::path& src) {
     auto ext = src.extension().wstring();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
-    if (IsPdfFile(src) || IsImageFile(src) || ext == L".clrop" || IsOfficeImportSourcePath(src)) {
+    if (IsPdfOrImageFile(src) || ext == L".clrop" || IsOfficeImportSourcePath(src)) {
         return PdfDirectoryForSession(sessionRoot);
     }
     if (IsNoteFile(src)) {
@@ -1852,28 +1837,6 @@ bool ImportDirectoryAsSession(HWND hWnd) {
     return src && ImportDroppedDirectories(hWnd, {src->wstring()}, false);
 }
 
-int ImportPdfGetBlockFromHandle(void* param,
-                                       unsigned long position,
-                                       unsigned char* outBuffer,
-                                       unsigned long size) {
-    if (!param || !outBuffer || size == 0) return 0;
-    HANDLE h = reinterpret_cast<HANDLE>(param);
-    if (!h || h == INVALID_HANDLE_VALUE) return 0;
-
-    OVERLAPPED ov{};
-    ov.Offset = static_cast<DWORD>(position);
-    ov.OffsetHigh = static_cast<DWORD>(static_cast<unsigned long long>(position) >> 32);
-    DWORD read = 0;
-    if (ReadFile(h, outBuffer, size, &read, &ov)) {
-        return (read == size) ? 1 : 0;
-    }
-    DWORD e = GetLastError();
-    if (e == ERROR_IO_PENDING && GetOverlappedResult(h, &ov, &read, TRUE)) {
-        return (read == size) ? 1 : 0;
-    }
-    return 0;
-}
-
 bool ValidateImportPdfFile(const std::filesystem::path& pdfPath, std::wstring* outErr) {
     if (outErr) outErr->clear();
     HANDLE h = CreateFileW(ToExtendedWin32PathIfAbsoluteLocal(pdfPath).c_str(),
@@ -1916,7 +1879,7 @@ bool ValidateImportPdfFile(const std::filesystem::path& pdfPath, std::wstring* o
 
     FPDF_FILEACCESS access{};
     access.m_FileLen = static_cast<unsigned long>(size.QuadPart);
-    access.m_GetBlock = ImportPdfGetBlockFromHandle;
+    access.m_GetBlock = pdf_handle_read::GetBlock;
     access.m_Param = reinterpret_cast<void*>(h);
     std::lock_guard<std::recursive_mutex> pdfiumLock(g_pdfiumMutex);
     FPDF_DOCUMENT doc = FPDF_LoadCustomDocument(&access, nullptr);

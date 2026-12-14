@@ -59,7 +59,7 @@ release パッケージを受け取った利用者は、`docs/` と `licenses/` 
 | MD4C `0.6.0+git.f9e5eb2` | Markdown 解析 | `third_party/md4c/src/md4c.c`, `md4c.h` をビルドに使用 | MIT License | 低 | `LICENSE.md` を同梱。局所パッチを管理 |
 | MicroTeX openmath `086f4eb` | ノートと PDF 数式注釈の数式組版・描画 | `third_party/microtex/` の固定 source を静的に組み込み | MIT License | 低 | `licenses/microtex/LICENSE.txt` を同梱。出典・局所 patch を `third_party/microtex/` に記録 |
 | XITS Math | 数式用フォント（CLM2 形式へ変換済みの輪郭・metrics） | `resources/math/xits/XITSMath-Regular.clm2` を同梱 | SIL OFL 1.1 | 中 | `licenses/xits/` に OFL・FONTLOG・README を同梱。単独販売しない。予約名 `STIX Fonts`・`TM Math` を改変版の名称に用いない |
-| LibreOffice custom runtime `26.2.7.3` | docx/pptx から PDF への headless 変換 | 検証済みカスタム runtime を標準 release へ配置。`image/` の 26.2.3.2 管理者展開物は比較・フォント・license 参照専用 | MPL 2.0 中心 + LGPL/GPL/MPL/Apache 等多数 | 中〜高 | `license.txt`, `LICENSE.html`, `NOTICE` と custom build 入力・patch を同梱 |
+| LibreOffice custom runtime `26.8.3.1` | docx/pptx から PDF への headless 変換 | 検証済みカスタム runtime を標準 release へ配置。`image/` の 26.2.3.2 管理者展開物は比較・フォント・license 参照専用 | MPL 2.0 中心 + LGPL/GPL/MPL/Apache 等多数 | 中〜高 | `license.txt`, `LICENSE.html`, `NOTICE` と custom build 入力・patch を同梱 |
 | LibreOffice 同梱フォント | 英語・記号向けフォント候補 | `FR_PRIVATE` でプロセス内読み込み | LibreOffice の各フォント notice に従う | 中 | `license.txt`, `LICENSE.html`, `NOTICE` を同梱。再配布範囲を選択フォントに限定 |
 | Windows / OS フォント | 日本語表示、注釈、PDF 書き出し | 利用者環境にインストール済みのフォントをフェイス名で利用 | 各 OS / 各フォントのライセンス | 中 | フォントファイルを本リポジトリの権利として扱わない。再配布権を与えない |
 
@@ -114,7 +114,7 @@ MinGW-w64 の DLL を release に含める場合、次を同梱します。
 
 | 項目 | 内容 |
 | --- | --- |
-| バージョン | custom runtime は LibreOffice `26.2.7.3`、比較・選択フォント用の管理者展開イメージは `26.2.3.2` |
+| バージョン | custom runtime は LibreOffice `26.8.3.1`、比較・選択フォント用の管理者展開イメージは `26.2.3.2` |
 | 取得元 MSI | `LibreOffice_26.2.3_Win_x86-64.msi` |
 | SHA256 | `468D1FB3880AF3BCDDAC002E9054155912C70B45D105BFA1C82036F33456133D` |
 | 主用途 | 同梱フォントの private font 利用。docx/pptx から PDF への headless 変換 |

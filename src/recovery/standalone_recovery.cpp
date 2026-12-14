@@ -301,26 +301,35 @@ void RecoverSelected() {
     SetStatus(S(L"open_failed"));
     return;
   }
-  std::vector<std::filesystem::path> targets;
+  std::vector<ReviewTarget> targets;
+  targets.reserve(tool->rows.size());
   for (const auto &row : tool->rows)
-    targets.emplace_back(row.entry.targetPath);
+    targets.push_back({row.entry.targetPath, row.entry.stagePath});
   auto targetIndex = static_cast<size_t>(index);
   ReviewExit result = ReviewExit::Failed;
   bool openFailed = false;
   tool->reviewing = true;
   EnableWindow(tool->window, FALSE);
   do {
-    const auto &stage = tool->rows[targetIndex].entry.stagePath;
+    const auto &stage = targets[targetIndex].stage;
     Review review;
     if (!file_output::PrepareStageRecovery(stage, &review)) {
       openFailed = true;
       break;
     }
+    const auto lockPath = review.directory / L"active.lock";
+    if (!write_checks::IsSafeLocalPath(lockPath)) {
+      openFailed = true;
+      break;
+    }
     OwnedHandle session(CreateFileW(
-        ToExtendedWin32PathIfAbsoluteLocal(review.directory / L"active.lock").c_str(),
+        ToExtendedWin32PathIfAbsoluteLocal(lockPath).c_str(),
         GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    if (session.value == INVALID_HANDLE_VALUE) {
+    BY_HANDLE_FILE_INFORMATION lockInfo{};
+    if (session.value == INVALID_HANDLE_VALUE ||
+        !GetFileInformationByHandle(session.value, &lockInfo) ||
+        (lockInfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) {
       openFailed = true;
       break;
     }
@@ -332,7 +341,7 @@ void RecoverSelected() {
   tool->reviewing = false;
   SetForegroundWindow(tool->window);
   tool->preferredStage = result == ReviewExit::Saved ? std::filesystem::path{}
-                                                    : tool->rows[targetIndex].entry.stagePath;
+                                                    : targets[targetIndex].stage;
   FillList();
   SetStatus(S(openFailed                     ? L"open_failed"
               : result == ReviewExit::Saved      ? L"status_saved"

@@ -9,9 +9,9 @@ namespace diagnostic_log {
 // Decimal MB. Only these diagnostic files share the budget; recovery data,
 // user-created ZIP archives and the separately bounded write-check ledger do not.
 inline constexpr std::uint64_t kMaxBytes = 10'000'000;
-inline constexpr std::array<const wchar_t*, 5> kFileNames = {
+inline constexpr std::array<const wchar_t*, 6> kFileNames = {
     L"preview_trace.log", L"switch_timing.log", L"crash.log",
-    L"startup_watchdog.log", L"office_conversion.log"};
+    L"startup_watchdog.log", L"office_conversion.log", L"sound_events.log"};
 enum class Result { Written, LimitReached, Unavailable };
 struct Status {
     bool available = false;

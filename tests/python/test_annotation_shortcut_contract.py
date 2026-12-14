@@ -35,8 +35,7 @@ class AnnotationShortcutContractTests(unittest.TestCase):
         self.assertIn("if (g_pdf.kind == DocKind::Image && !ImageViewAllowsPdfTool(mode)) return false;", policy)
         self.assertIn("if (IsSaveTransactionRunning()) return false;", policy)
         image_policy = main.split("static bool ImageViewAllowsPdfTool(", 1)[1].split("\n}", 1)[0]
-        self.assertIn("return mode == ToolMode::Select || mode == ToolMode::Pan || mode == ToolMode::Magnifier;",
-                      image_policy)
+        self.assertIn("return !IsMarkerTextMode(mode);", image_policy)
         self.assertIn("SelectAnnotToolMode(owner, binding.mode, false, false, true)", main)
         self.assertIn("ShouldSuppressAnnotToolShortcutForFocus(msg)", main)
         self.assertIn("if (!ToolModeAvailableForCurrentPdfView(g_toolMode))",

@@ -1,13 +1,13 @@
-Package version: 160.0.8179.0
+Package version: 161.0.8206.0
 Distribution: PDFium binaries by Benoit Blanchon
-Release: https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8179
-Asset: https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8179/pdfium-win-x64.tgz
-Asset SHA256: 836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6
-Runtime SHA256: b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965
+Release: https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8206
+Asset: https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-win-x64.tgz
+Asset SHA256: 6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489
+Runtime SHA256: 6cf559f7cfc9b780802a2416494b3b3043f67be8e09b08037a3b35e6a7002f8b
 Import library SHA256: 8842b071d21e96861bd5bd2960c143d8079bce1d7215905e7c4506016ab1fcdd
-Release attestation subject SHA256: 836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6
-Release attestation source commit: 02feff9f75486f5caac18147db45087b6ffbbec6
-Attestation verification: gh attestation verify --repo bblanchon/pdfium-binaries succeeded on 2026-11-25
-PDFium branch head at review: 66ed17ef8fa00526ba3e2633361b6cc312321dc9
+Release attestation subject SHA256: 6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489
+Release attestation source commit: eef255536b8752cbf8f71ea48e038a9e6d9e36f7
+Attestation verification: gh attestation verify --repo bblanchon/pdfium-binaries succeeded on 2026-12-11
+PDFium branch head at review: 9469fd74d12d2ed03cbbf600962d95cb032bf7b9
 Local changes: patches/0001-fix-ijg-notice-link.patch (notice link only; no binary/header modifications).
 Branch history retains 58e11305710a506ce3369581662eeb14440639cf (CVE-2026-110155) and ac3cf1684db05bd68338acb84e3823e6feb72b5b with e764cc088a62b5f0510a73bed4e19c88c9af50bc (CVE-2026-113212).

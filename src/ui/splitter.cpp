@@ -16,6 +16,7 @@ SplitHit HitTest(const SplitBands& b, POINT pt) {
     if (!g_leftPaneCollapsed) {
         if (PtInRectClient(b.hLeftTop, pt)) return SplitHit::HLeftTop;
         if (PtInRectClient(b.hLeftMid, pt)) return SplitHit::HLeftMid;
+        if (PtInRectClient(b.hPdfNoteLists, pt)) return SplitHit::HPdfNoteLists;
         if (PtInRectClient(b.vLeft, pt)) return SplitHit::VLeft;
     }
     if (PtInRectClient(b.vRight, pt)) return SplitHit::VRight;
@@ -31,6 +32,7 @@ static HCURSOR CursorForHit(SplitHit hit) {
     case SplitHit::HMain:
     case SplitHit::HLeftTop:
     case SplitHit::HLeftMid:
+    case SplitHit::HPdfNoteLists:
         return LoadCursorW(nullptr, IDC_SIZENS);
     default:
         return nullptr;
@@ -76,6 +78,7 @@ void PaintSplitBands(HDC hdc, const SplitBands& bands) {
     paintBand(bands.hMain, false);
     paintBand(bands.hLeftTop, false);
     paintBand(bands.hLeftMid, false);
+    paintBand(bands.hPdfNoteLists, false);
 
     SelectObject(hdc, oldPen);
     DeleteObject(pen);
@@ -85,9 +88,10 @@ void PaintSplitBands(HDC hdc, const SplitBands& bands) {
 static LayoutState s_pending{};
 static bool s_hasPending = false;
 static SplitHit s_dragHit = SplitHit::None;
+static int s_pdfNoteGrabOffset = 0;
 
 static bool AnyDragging() {
-    return g_draggingLeft || g_draggingRight || g_draggingHoriz || g_draggingLeftTop || g_draggingLeftMid;
+    return s_dragHit != SplitHit::None;
 }
 
 static void ClearDraggingFlags() {
@@ -100,7 +104,6 @@ bool BeginDrag(HWND hWnd, POINT pt) {
     SplitHit hit = HitTest(bands, pt);
     if (hit == SplitHit::None) return false;
 
-    s_dragHit = hit;
     g_dragStart = pt;
     g_leftStart = g_leftWidth;
     g_rightStart = g_rightWidth;
@@ -109,12 +112,16 @@ bool BeginDrag(HWND hWnd, POINT pt) {
     g_leftSplitStart2 = g_leftSplit2;
 
     ClearDraggingFlags();
+    s_dragHit = hit;
     switch (hit) {
     case SplitHit::VLeft:    g_draggingLeft = true; break;
     case SplitHit::VRight:   g_draggingRight = true; break;
     case SplitHit::HMain:    g_draggingHoriz = true; break;
     case SplitHit::HLeftTop: g_draggingLeftTop = true; break;
     case SplitHit::HLeftMid: g_draggingLeftMid = true; break;
+    case SplitHit::HPdfNoteLists:
+        s_pdfNoteGrabOffset = pt.y - bands.hPdfNoteLists.top;
+        break;
     default: break;
     }
 
@@ -138,7 +145,13 @@ void UpdateDrag(HWND hWnd, POINT pt) {
     int dx = pt.x - g_dragStart.x;
     int dy = pt.y - g_dragStart.y;
 
-    if (g_draggingLeft) {
+    if (s_dragHit == SplitHit::HPdfNoteLists) {
+        const int listsHeight = g_topHeight - g_leftSplit2 - split;
+        if (g_leftPaneCollapsed || listsHeight <= 0) return;
+        const int pdfHeight = ClampPdfListHeight(
+            pt.y - s_pdfNoteGrabOffset - g_leftSplit2, listsHeight);
+        next.pdfListRatio = static_cast<double>(pdfHeight) / listsHeight;
+    } else if (g_draggingLeft) {
         int want = g_leftStart + dx;
         int maxLeft = cw - g_rightWidth - kMinPane - split * 2;
         next.leftWidth = std::clamp(want, kMinPane, std::max(kMinPane, maxLeft));

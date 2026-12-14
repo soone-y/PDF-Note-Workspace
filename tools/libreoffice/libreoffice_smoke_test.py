@@ -426,10 +426,26 @@ def write_profile_path_config(profile_dir: Path) -> None:
     (user_dir / "registrymodifications.xcu").write_text(data, encoding="utf-8")
 
 
+def decode_converter_output(data: bytes | str | None) -> str:
+    """Decode soffice console output from either supported runtime.
+
+    LibreOffice 26.8 writes UTF-8 to the console; 26.2 wrote the ANSI code page.
+    Only ASCII diagnostics are compared, so undecodable bytes are replaced.
+    """
+    if data is None:
+        return ""
+    if isinstance(data, str):
+        return data
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("mbcs" if os.name == "nt" else "utf-8", errors="replace")
+
+
 def run_owned_conversion(cmd: list[str], out_dir: Path, env: dict[str, str], timeout: int):
     """Own the conversion process/tree and terminate it on timeout or cancellation."""
     options = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    process = subprocess.Popen(cmd, cwd=str(out_dir), env=env, text=True,
+    process = subprocess.Popen(cmd, cwd=str(out_dir), env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
     try:
         output, _ = process.communicate(timeout=timeout)
@@ -447,7 +463,7 @@ def run_owned_conversion(cmd: list[str], out_dir: Path, env: dict[str, str], tim
                 process.kill()
             process.communicate(timeout=10)
         raise
-    return subprocess.CompletedProcess(cmd, process.returncode, output)
+    return subprocess.CompletedProcess(cmd, process.returncode, decode_converter_output(output))
 
 
 class NormalLoadRefusal(RuntimeError):
@@ -528,12 +544,12 @@ def convert_one(
             cmd,
             cwd=str(out_dir),
             env=env,
-            text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             timeout=timeout,
             check=False,
         )
+    completed.stdout = decode_converter_output(completed.stdout)
     output = out_dir / (source.stem + ".pdf")
     if (completed.returncode in (0, 1) and completed.stdout.strip() == NormalLoadRefusal.diagnostic
             and not any(path.is_file() and path.suffix.casefold() == ".pdf" for path in out_dir.iterdir())):

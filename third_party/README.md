@@ -21,7 +21,7 @@
 | `zlib/` | DOCX staging ZIP の展開・検証 | 1.4 のヘッダ、import library、DLL、版・ライセンス証跡 | 固定した `zlib1.dll` とライセンスを同梱 |
 | `mingw_runtime_licenses/` | MinGW-w64 runtime DLL のライセンス証跡 | `libstdc++`, `libgcc`, `winpthread` 向けライセンス文書 | runtime DLL と対応ライセンスを同梱 |
 
-2026-11-25時点の採用版は、PDFium `160.0.8179.0`、アプリ側MD4C `0.6.0` + 固定commit・日本語patch、zlib `1.4`、LibreOffice custom runtime `26.2.7.3`。2026-11-24にMicroTeX openmath commit `086f4eb740270b28bd0c61a0a359aea9300d61ae` + 局所patchとXITS Math CLM2を追加した。固定版・hashの正本は各依存の `VERSION` とmanifest、[ライセンス一覧](../LICENSES_INDEX.md)、[第三者notice](../THIRD_PARTY_NOTICES.md)で確認する。LibreOffice内蔵MD4Cは別のUTF-8 `0.5.3`で、custom patch `0050`により必要なallocation失敗処理をbackport済み。アプリ側の更新だけで内蔵コピーも更新済みと扱わない。
+2026-12-12時点の採用版は、PDFium `161.0.8206.0`、アプリ側MD4C `0.6.0` + 固定commit・日本語patch、zlib `1.4`、LibreOffice custom runtime `26.8.3.1`。2026-11-24にMicroTeX openmath commit `086f4eb740270b28bd0c61a0a359aea9300d61ae` + 局所patchとXITS Math CLM2を追加した。固定版・hashの正本は各依存の `VERSION` とmanifest、[ライセンス一覧](../LICENSES_INDEX.md)、[第三者notice](../THIRD_PARTY_NOTICES.md)で確認する。LibreOffice内蔵MD4Cは別のUTF-8コピーで、26.8.3.1では公式の `0.6.0` がallocation失敗処理の修正を含むため、26.2系で使ったbackport `0050` は撤回した。アプリ側の更新だけで内蔵コピーも更新済みと扱わない。
 
 ## 共通ルール
 
@@ -155,13 +155,13 @@ LibreOffice は Office 文書を PDF に変換するためのローカル変換�
 ### 保持対象
 
 - `VERSION`
-  - 採用 custom runtime `26.2.7.3`、公式core archive・runtime hash、適用patch系列の証跡
+  - 採用 custom runtime `26.8.3.1`、公式core archive・runtime hash、適用patch系列の証跡
 - `README.md`
   - 採用runtimeの再現入力、headless条件、安全条件と旧imageの時点記録
 - `custom_runtime/instdir/`
   - 検証済み変換runtime。実行入口は `program/soffice.com`。大きい実体はGit無視
-- `custom_build/` と `source_archives_26.2.7.3.manifest.tsv` / `external_tarballs_26.2.7.3.manifest.tsv`
-  - build・通信除外・配布縮小の入力、49patch、公式coreと使用83archiveのhash。archive本体・build tree・machine-local設定は公開snapshotへ含めない
+- `custom_build/` と `source_archives_26.8.3.1.manifest.tsv` / `external_tarballs_26.8.3.1.manifest.tsv`
+  - build・通信除外・配布縮小の入力、50patch、公式coreと使用83archiveのhash。archive本体・build tree・machine-local設定は公開snapshotへ含めない
 - `image/`
   - 旧 `26.2.3.2` 管理者展開物。選択font・license参照と比較専用。変換runtimeとして採用・配布しない
 - `image/license.txt`, `image/LICENSE.html`, `image/NOTICE`

@@ -72,7 +72,7 @@ int wmain(int argc, wchar_t** argv) {
         clrop::PdfId id; id.path = (external / L"outside.pdf").wstring();
         id.size = original.size(); id.pageCount = 2; id.pageSizesPt = {{600, 800}, {600, 800}};
         id.sha256 = Digest(search / L"renamed.pdf");
-        Sidecar(search / L"orphan.clrop", id); Sidecar(external / L"chosen.CLROP", id);
+        Sidecar(search / L"orphan.clrop", id); Sidecar(external / L"renamed.pdf.CLROP", id);
         auto legacy = id; legacy.sha256.clear(); legacy.pageSizesPt.clear(); Sidecar(search / L"legacy.clrop", legacy);
         auto wrong = id; wrong.size = 123456; wrong.pageCount = 10; wrong.pageSizesPt.clear(); wrong.sha256.clear();
         Sidecar(search / L"same_name.clrop", wrong);
@@ -99,14 +99,16 @@ int wmain(int argc, wchar_t** argv) {
         Check(row && row->hash == Evidence::Missing && row->dimensions == Evidence::Missing && row->grade == Grade::Size, "legacy evidence is not promoted to hash or structure equality");
         Check(Find(result, L"broken.clrop", L"") && Find(result, L"", L"broken.pdf"), "invalid inputs remain visible and unchanged");
         for (const auto& item : result.rows) Check(item.pdf.filename() != L"excluded.pdf" && item.pdf.filename() != L"outside.pdf", "no recursion or stored-path expansion");
-        request.mode = Mode::ForClrop; request.clrop = external / L"chosen.CLROP";
+        request.mode = Mode::ForClrop; request.clrop = external / L"renamed.pdf.CLROP";
         result = Scan(request, cancel);
-        Check(result.clrops == 1 && Find(result, L"chosen.CLROP", L"renamed.pdf"), "CLROP-focused search accepts a separate source directory");
+        row = Find(result, L"renamed.pdf.CLROP", L"renamed.pdf");
+        Check(result.clrops == 1 && row && row->sameName && row->grade == Grade::Hash,
+              "CLROP-focused search recognizes a full-name sidecar in a separate directory");
         for (const auto& item : result.rows) Check(item.clrop.empty() || item.clrop == request.clrop, "focused mode does not load neighboring CLROP files");
         auto limited = request; limited.limits.hashBytes = 0;
         result = Scan(limited, cancel);
         Check(result.completion == Completion::Limited && result.hashedBytes == 0, "hash budget reports unchecked work");
-        row = Find(result, L"chosen.CLROP", L"renamed.pdf");
+        row = Find(result, request.clrop.filename(), L"renamed.pdf");
         Check(row && row->hash == Evidence::Unknown, "unchecked hash is not a mismatch or a match");
         limited = request; limited.limits.clropBytes = 1; result = Scan(limited, cancel);
         Check(result.completion == Completion::Limited && result.rows.size() == 1 && !result.rows[0].preview, "sidecar byte limit leaves an unchecked row");

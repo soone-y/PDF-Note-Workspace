@@ -23,6 +23,7 @@ const wchar_t* AppLogFileName(AppLogKind kind) {
     case AppLogKind::Crash: return L"crash.log";
     case AppLogKind::StartupWatchdog: return L"startup_watchdog.log";
     case AppLogKind::OfficeConversion: return L"office_conversion.log";
+    case AppLogKind::Sound: return L"sound_events.log";
     default: return L"app.log";
     }
 }
@@ -34,6 +35,7 @@ bool RuntimeAppLogEnabledLocked(AppLogKind kind) {
     case AppLogKind::Crash: return g_runtimeAppLogConfig.crash;
     case AppLogKind::StartupWatchdog: return g_runtimeAppLogConfig.startupWatchdog;
     case AppLogKind::OfficeConversion: return g_runtimeAppLogConfig.officeConversion;
+    case AppLogKind::Sound: return g_runtimeAppLogConfig.sound;
     default: return false;
     }
 }

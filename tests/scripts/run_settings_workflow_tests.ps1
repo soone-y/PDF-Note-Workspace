@@ -168,7 +168,7 @@ try {
         throw "Marker display default workflow completion marker missing. Evidence: $fixture"
     }
     $markers = if ($ExternalOnly) { @() } elseif ($RegroupedOnly) { @("[PASS] six-group navigation / drafts / close choices / quick preferences / validation / restart") } elseif ($FontBoundaryOnly) { @("[PASS] overlong configured note font starts and exits normally") } else {
-        @("[PASS] multi-tab cancel/revert/explicit failure/palette auto-save/restart",
+        @("[PASS] multi-tab cancel/revert/explicit failure/palette apply/restart",
           "[PASS] six-group navigation / drafts / close choices / quick preferences / validation / restart",
           "[PASS] bottom-pane persistent default / temporary View / dialog precedence / failure / restart",
           "[PASS] opening preferences / cancel / revert / restart / actual note creation / invalid values",

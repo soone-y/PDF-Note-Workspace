@@ -5,42 +5,7 @@
 #include "core/preview_trace.h"
 #include "core/localization.h"
 #include "pdf_view/pdf_script_notice_text.h"
-
-static std::wstring ToExtendedPathIfAbsolute(const std::wstring& path) {
-    if (path.rfind(L"\\\\?\\", 0) == 0) return path;
-    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\') {
-        // UNC path: \\server\share -> \\?\UNC\server\share
-        return std::wstring(L"\\\\?\\UNC\\") + path.substr(2);
-    }
-    if (path.size() >= 3 && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) {
-        return std::wstring(L"\\\\?\\") + path;
-    }
-    return path; // relative path
-}
-
-static int GetPdfBlockFromHandle(void* param,
-                                 unsigned long position,
-                                 unsigned char* outBuffer,
-                                 unsigned long size) {
-    if (!param || !outBuffer || size == 0) return 0;
-    HANDLE h = reinterpret_cast<HANDLE>(param);
-    if (!h || h == INVALID_HANDLE_VALUE) return 0;
-
-    OVERLAPPED ov{};
-    ov.Offset = static_cast<DWORD>(position);
-    ov.OffsetHigh = static_cast<DWORD>(static_cast<unsigned long long>(position) >> 32);
-    DWORD read = 0;
-    if (ReadFile(h, outBuffer, size, &read, &ov)) {
-        return (read == size) ? 1 : 0;
-    }
-    DWORD e = GetLastError();
-    if (e == ERROR_IO_PENDING) {
-        if (GetOverlappedResult(h, &ov, &read, TRUE)) {
-            return (read == size) ? 1 : 0;
-        }
-    }
-    return 0;
-}
+#include "core/pdf_handle_read.h"
 
 // Display user-accessible document information as passive text only. Keep it
 // out of diagnostics and never pass it to an action dispatcher or a shell.
@@ -163,7 +128,7 @@ bool LoadPdfDocument(HWND pdfWnd, const std::wstring& path) {
 
         // Allow independent readers and owned moves, but no writer while PDFium
         // reads this handle (including a brief source-protection rebind).
-        std::wstring openPath = ToExtendedPathIfAbsolute(path);
+        std::wstring openPath = pdf_handle_read::ToExtendedPathIfAbsolute(path);
         HANDLE hFile = CreateFileW(openPath.c_str(),
                                    GENERIC_READ,
                                    FILE_SHARE_READ | FILE_SHARE_DELETE,
@@ -202,7 +167,7 @@ bool LoadPdfDocument(HWND pdfWnd, const std::wstring& path) {
 
         FPDF_FILEACCESS access{};
         access.m_FileLen = static_cast<unsigned long>(size.QuadPart);
-        access.m_GetBlock = GetPdfBlockFromHandle;
+        access.m_GetBlock = pdf_handle_read::GetBlock;
         access.m_Param = reinterpret_cast<void*>(hFile);
 
         g_pdf.fileHandle = hFile;

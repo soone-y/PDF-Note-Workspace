@@ -546,7 +546,7 @@ static bool AnnotationListsEqual(const std::vector<Annotation>& left,
 
 
 static void MarkAnnotHistoryDirty() {
-    if (g_pdf.kind != DocKind::Pdf) return;
+    if (g_pdf.kind == DocKind::None) return;
     g_annotHistoryDirty = true;
     EnsurePdfViewFocus(g_hPdfView);
     if (NormalizeAutoStageSaveSeconds(g_config.autoSaveSeconds) != kAutoSaveModeOff) {
@@ -562,7 +562,7 @@ void EnsurePdfViewFocus(HWND hwnd) {
 }
 
 void MarkAnnotsDirty(HWND owner) {
-    if (g_pdf.kind != DocKind::Pdf) return;
+    if (g_pdf.kind == DocKind::None) return;
     EnsureAnnotationIds(g_annots);
     const bool annotsDirtyWasClear = !g_annotsDirty;
     g_annotsDirty = true;
@@ -582,7 +582,7 @@ void MarkAnnotsDirty(HWND owner) {
 }
 
 bool DeleteAnnotationAtIndex(HWND owner, int index) {
-    if (g_pdf.kind != DocKind::Pdf ||
+    if (g_pdf.kind == DocKind::None ||
         index < 0 || index >= static_cast<int>(g_annots.size())) {
         return false;
     }
@@ -659,7 +659,7 @@ static void SelectAnnotListIndex(int index) {
 }
 
 bool DuplicateAnnotationAtIndex(HWND owner, int index) {
-    if (g_pdf.kind != DocKind::Pdf ||
+    if (g_pdf.kind == DocKind::None ||
         index < 0 || index >= static_cast<int>(g_annots.size())) {
         return false;
     }
@@ -681,7 +681,7 @@ bool DuplicateAnnotationAtIndex(HWND owner, int index) {
 }
 
 bool ReorderAnnotationAtIndex(HWND owner, int index, bool bringToFront) {
-    if (g_pdf.kind != DocKind::Pdf ||
+    if (g_pdf.kind == DocKind::None ||
         index < 0 || index >= static_cast<int>(g_annots.size())) {
         return false;
     }
@@ -734,7 +734,7 @@ bool ReorderAnnotationAtIndex(HWND owner, int index, bool bringToFront) {
 }
 
 bool UpdateAnnotationAtIndex(HWND owner, int index, const Annotation& after) {
-    if (g_pdf.kind != DocKind::Pdf ||
+    if (g_pdf.kind == DocKind::None ||
         index < 0 || index >= static_cast<int>(g_annots.size())) {
         return false;
     }
@@ -752,7 +752,7 @@ bool UpdateAnnotationAtIndex(HWND owner, int index, const Annotation& after) {
 }
 
 bool ApplyPdfTextBoxWritingMode(HWND hwnd, TextWritingMode mode) {
-    if (!hwnd || g_pdf.kind != DocKind::Pdf || IsSaveTransactionRunning()) return false;
+    if (!hwnd || g_pdf.kind == DocKind::None || IsSaveTransactionRunning()) return false;
     if (g_pdf.editingText) {
         if (g_pdf.editWritingMode == mode) return true;
         RECT before{};
@@ -777,7 +777,7 @@ bool ApplyPdfTextBoxWritingMode(HWND hwnd, TextWritingMode mode) {
 }
 
 bool FinalizePendingPdfLinkMarkers(HWND owner, const std::wstring& linkId, const std::wstring& notePath) {
-    if (g_pdf.kind != DocKind::Pdf) return false;
+    if (g_pdf.kind == DocKind::None) return false;
     if (linkId.empty()) return false;
     bool found = false;
     for (size_t i = 0; i < g_annots.size(); ++i) {
@@ -821,7 +821,7 @@ bool DiscardPendingPdfLinkMarkers(const std::wstring& linkId) {
 }
 
 bool UndoAnnotCommand(HWND owner) {
-    if (g_pdf.kind != DocKind::Pdf) return false;
+    if (g_pdf.kind == DocKind::None) return false;
     if (g_annotUndo.empty()) return false;
     AnnotCommand cmd;
     try {
@@ -843,7 +843,7 @@ bool UndoAnnotCommand(HWND owner) {
 }
 
 bool RedoAnnotCommand(HWND owner) {
-    if (g_pdf.kind != DocKind::Pdf) return false;
+    if (g_pdf.kind == DocKind::None) return false;
     if (g_annotRedo.empty()) return false;
     AnnotCommand cmd;
     try {
@@ -872,7 +872,7 @@ static bool IsPdfUndoRedoFocusOwner() {
 }
 
 bool CanExecutePdfUndoRedoFromFocus(bool undo) {
-    if (!IsPdfUndoRedoFocusOwner() || g_pdf.kind != DocKind::Pdf) {
+    if (!IsPdfUndoRedoFocusOwner() || g_pdf.kind == DocKind::None) {
         return false;
     }
     if (g_pdf.editingText) {
@@ -893,7 +893,7 @@ bool ExecutePdfUndoRedoFromFocus(HWND owner, bool undo) {
 }
 
 void ClearAllAnnotationsWithUndo(HWND owner) {
-    if (g_pdf.kind != DocKind::Pdf) return;
+    if (g_pdf.kind == DocKind::None || !clrop_bridge::CanEditCurrentAnnotations()) return;
     if (g_annots.empty()) return;
     const auto& ui = GetUiText();
     const std::wstring firstMsg = localization::Text(L"pdf.clear_all_annotations_confirm");
@@ -926,7 +926,7 @@ static bool AddMathAnnotationCore(HWND pdfWnd,
                                   MathKind kind,
                                   const POINT* screenPt,
                                   bool useViewCenterFallback) {
-    if (!pdfWnd) return false;
+    if (!pdfWnd || !clrop_bridge::CanEditCurrentAnnotations()) return false;
     if (g_pdf.pages.empty()) return false;
     if (TrimWhitespace(rawText).empty()) return false;
 
@@ -1116,56 +1116,6 @@ std::wstring BuildMismatchMessage(const clrop::PdfId& fileId, const clrop::PdfId
     msg += L"現在のPDF: " + DescribePdfId(current) + L"\n\n";
     msg += localization::Text(L"dialog.action.load_mismatch_choices");
     return msg;
-}
-
-static std::wstring StripMathDelims(const std::wstring& raw) {
-    if (raw.size() >= 4 && raw[0] == L'\\' && raw[1] == L'[' &&
-        raw[raw.size() - 2] == L'\\' && raw[raw.size() - 1] == L']') {
-        return raw.substr(2, raw.size() - 4);
-    }
-    if (raw.size() >= 4 && raw[0] == L'\\' && raw[1] == L'(' &&
-        raw[raw.size() - 2] == L'\\' && raw[raw.size() - 1] == L')') {
-        return raw.substr(2, raw.size() - 4);
-    }
-    if (raw.size() >= 2 && raw.front() == L'$' && raw.back() == L'$') {
-        if (raw.size() >= 4 && raw[1] == L'$' && raw[raw.size() - 2] == L'$') {
-            return raw.substr(2, raw.size() - 4);
-        }
-        return raw.substr(1, raw.size() - 2);
-    }
-    if (raw.size() >= 9 &&
-        (_wcsnicmp(raw.c_str(), L"<math>", 6) == 0) &&
-        (_wcsicmp(raw.c_str() + raw.size() - 3, L"</>") == 0)) {
-        return raw.substr(6, raw.size() - 9);
-    }
-    return raw;
-}
-
-static std::wstring StripMarkupTags(const std::wstring& s) {
-    std::wstring out;
-    out.reserve(s.size());
-    bool inTag = false;
-    for (wchar_t ch : s) {
-        if (ch == L'<') {
-            inTag = true;
-            continue;
-        }
-        if (ch == L'>' && inTag) {
-            inTag = false;
-            continue;
-        }
-        if (!inTag) out.push_back(ch);
-    }
-    return out;
-}
-
-std::wstring NormalizeMathAnnotText(const Annotation& ann) {
-    std::wstring body = StripMathDelims(ann.text);
-    if (ann.mathKind == MathKind::Markup) {
-        body = StripMarkupTags(body);
-        body = mathrender::NormalizeMarkupSource(body);
-    }
-    return body;
 }
 
 // ---------------------------------------------------------------------

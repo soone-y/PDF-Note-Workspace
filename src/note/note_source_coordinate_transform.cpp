@@ -1,8 +1,47 @@
 #include "note/note_source_coordinate_transform.h"
 
+#include <algorithm>
 #include <limits>
 
 namespace note {
+
+bool ApplyLocalTextEditToSpan(Span* span, const TextEdit& edit) noexcept {
+    if (!span || edit.start.value > std::numeric_limits<size_t>::max() - edit.deleted_len) {
+        return false;
+    }
+    const size_t start = edit.start.value;
+    const size_t oldEnd = start + edit.deleted_len;
+    const size_t inserted = edit.inserted_text.size();
+    if (inserted >= edit.deleted_len) {
+        const size_t delta = inserted - edit.deleted_len;
+        if (span->end.value <= start) return true;
+        if (span->start.value >= oldEnd) {
+            if (span->start.value > std::numeric_limits<size_t>::max() - delta ||
+                span->end.value > std::numeric_limits<size_t>::max() - delta) return false;
+            span->start.value += delta;
+            span->end.value += delta;
+            return true;
+        }
+        if (span->end.value > oldEnd &&
+            span->end.value > std::numeric_limits<size_t>::max() - delta) {
+            return false;
+        }
+        span->start.value = std::min(span->start.value, start);
+        span->end.value = span->end.value > oldEnd ? span->end.value + delta : start + inserted;
+        return span->end.value >= span->start.value;
+    }
+    const size_t delta = edit.deleted_len - inserted;
+    if (span->end.value <= start) return true;
+    if (span->start.value >= oldEnd) {
+        if (span->start.value < delta || span->end.value < delta) return false;
+        span->start.value -= delta;
+        span->end.value -= delta;
+        return true;
+    }
+    span->start.value = std::min(span->start.value, start);
+    span->end.value = span->end.value > oldEnd ? span->end.value - delta : start + inserted;
+    return span->end.value >= span->start.value;
+}
 
 NoteSourceEditCoordinateMapBuildResult NoteSourceEditCoordinateMap::Build(
     size_t oldSourceLength,

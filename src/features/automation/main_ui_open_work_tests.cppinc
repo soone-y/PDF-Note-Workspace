@@ -171,8 +171,8 @@ constexpr UINT_PTR kExternalCopyRetryAutomationTimerId = 0;
 static void CALLBACK AdvanceExternalCopyRetryAutomation(HWND, UINT, UINT_PTR, DWORD) {
     auto& state = g_externalCopyRetryAutomation;
     if (!state.owner || !IsWindow(state.owner)) return;
-    HWND dialog = GetWindow(state.owner, GW_ENABLEDPOPUP);
-    if (!dialog || dialog == state.owner) return;
+    HWND dialog = FindUiAutomationOwnedDialog(state.owner);
+    if (!dialog) return;
     wchar_t className[64]{};
     if (!GetClassNameW(dialog, className, static_cast<int>(std::size(className)))) return;
     if (state.phase == 0 && wcscmp(className, L"SilentDialogClass") == 0) {

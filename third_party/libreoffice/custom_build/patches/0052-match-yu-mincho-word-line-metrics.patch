@@ -1,0 +1,24 @@
+diff --git a/sw/source/core/text/itrform2.cxx b/sw/source/core/text/itrform2.cxx
+index 78da40e..a0699b4 100644
+--- a/sw/source/core/text/itrform2.cxx
++++ b/sw/source/core/text/itrform2.cxx
+@@ -875,14 +875,15 @@ void SwTextFormatter::CalcAscent( SwTextFormatInfo &rInf, SwLinePortion *pPor )
+         {
+             // tdf#129808: For Word layout compatibility, adjust ascent for fonts
+             // advertising support for certain CJK code pages.
+-            // Word uses substantially tighter metrics for Yu Gothic than the generic CJK
+-            // compatibility correction. The generic 127% factor adds rows and pages to DOCX
+-            // tables made by current Word versions.
++            // Yu Mincho shares Yu Gothic's horizontal line metrics. Word fits 10.5 pt
++            // text from either family into one 18 pt grid line. The generic 127% factor
++            // can force a second grid line or add rows and pages to DOCX tables.
+             const SwFont* pFnt = rInf.GetFont();
+             const OUString* pFamilyName = pFnt ? &pFnt->GetName(pFnt->GetActual()) : nullptr;
+             const bool bTightCjkFont
+                 = pFamilyName
+-                  && (pFamilyName->equalsIgnoreAsciiCase(u"Yu Gothic") || *pFamilyName == u"游ゴシック");
++                  && (pFamilyName->equalsIgnoreAsciiCase(u"Yu Gothic") || *pFamilyName == u"游ゴシック"
++                      || pFamilyName->equalsIgnoreAsciiCase(u"Yu Mincho") || *pFamilyName == u"游明朝");
+             sal_uInt16 nAdjustedHeight = (nHeight * (bTightCjkFont ? 108 : 127)) / 100;
+             sal_uInt16 nAdjustedAscent = nAdjustedHeight - (nHeight - nAscent);
+             return std::make_tuple(nAdjustedHeight, nAdjustedAscent);

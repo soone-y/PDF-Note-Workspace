@@ -132,7 +132,8 @@ enum : int {
     IDC_SETTINGS_PALETTE_LINK,
     IDC_SETTINGS_LOG_LOCATION,
     IDC_NOTE_FG_CUSTOM = 4254,
-    IDC_QUICK_PDF_EMBED_EDITABLE_DATA = 4255
+    IDC_QUICK_PDF_EMBED_EDITABLE_DATA = 4255,
+    IDC_DEBUG_LOG_SOUND = 4257
 };
 
 enum class GeneralSettingsPageMode {
@@ -506,6 +507,7 @@ struct GeneralSettingsCtx {
     HWND chkDebugLogSwitchTiming = nullptr;
     HWND chkDebugLogCrash = nullptr;
     HWND chkDebugLogStartupWatchdog = nullptr;
+    HWND chkDebugLogSound = nullptr;
     HWND btnLectureOrderEdit = nullptr;
     std::vector<NoteBackgroundChoice> noteBgChoices;
     COLORREF noteBgCustomColor = RGB(255, 255, 255);
@@ -519,14 +521,6 @@ struct GeneralSettingsCtx {
     int contentHeight = 0;
     int clientHeight = 0;
 };
-
-static void UpdateGeneralSectionNavUi(GeneralSettingsCtx* ctx, int sectionIndex) {
-    if (!ctx) return;
-    int clamped = std::clamp(sectionIndex, 0, std::max(0, ctx->sectionCount - 1));
-    if (ctx->navList) {
-        SendMessageW(ctx->navList, CB_SETCURSEL, clamped, 0);
-    }
-}
 
 static std::wstring NormalizeNoteBgSourceUi(const std::wstring& source) {
     std::wstring s = source;
@@ -840,22 +834,12 @@ static void FillToneComboFromCatalog(HWND cb) {
 
 static LRESULT CALLBACK SettingsScrollPanelProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_COMMAND:
     case WM_DRAWITEM:
     case WM_MEASUREITEM:
@@ -873,112 +857,13 @@ static void EnsureSettingsScrollPanelClass() {
     static bool registered = false;
     if (registered) return;
 
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = SettingsScrollPanelProc;
-    wc.hInstance = g_hInst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = g_hThemeWindowBrush ? g_hThemeWindowBrush
-                                           : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    wc.lpszClassName = L"SettingsScrollPanelClass";
-    RegisterClassW(&wc);
+    RegisterThemedWindowClass(L"SettingsScrollPanelClass", SettingsScrollPanelProc);
     registered = true;
 }
 
-static void ScrollGeneralSettingsTo(HWND hWnd, GeneralSettingsCtx* ctx, int newPos) {
-    if (!hWnd || !ctx || !ctx->scrollPanel) return;
-    int clamped = std::clamp(newPos, 0, ctx->scrollMax);
-    if (clamped == ctx->scrollPos) return;
-    int delta = ctx->scrollPos - clamped;
-    ctx->scrollPos = clamped;
-    SCROLLINFO si{};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_POS;
-    si.nPos = clamped;
-    SetScrollInfo(hWnd, SB_VERT, &si, TRUE);
-    UpdateGeneralSectionNavUi(ctx, SettingsSectionForScrollPosition(
-        ctx->sectionTops, ctx->sectionCount, ctx->scrollPos));
-    ScrollSettingsContents(ctx->scrollPanel, delta);
-}
-
-static void JumpGeneralSettingsToSection(HWND hWnd, GeneralSettingsCtx* ctx, int sectionIndex) {
-    if (!ctx) return;
-    if (sectionIndex < 0 || sectionIndex >= ctx->sectionCount) return;
-    ScrollGeneralSettingsTo(hWnd, ctx, ctx->sectionTops[sectionIndex]);
-}
-
 static void LayoutGeneralSettingsChrome(HWND hWnd, GeneralSettingsCtx* ctx) {
-    if (!hWnd || !ctx) return;
-
-    const int pad = ScaleY(hWnd, 12);
-    const int rowH = std::max(ScaleY(hWnd, 24), FontLineHeightPx(hWnd, g_hUIFont) + ScaleY(hWnd, 10));
-    const int sectionNavH = rowH;
-    const int sectionNavGap = ScaleY(hWnd, 8);
-    const int footerH = ctx->embedded ? 0 : ScaleY(hWnd, 54);
-    const int titleH = std::max(rowH, ScaleY(hWnd, 30));
-
-    RECT rc{};
-    GetClientRect(hWnd, &rc);
-    int clientW = std::max(0, static_cast<int>(rc.right - rc.left));
-    int clientH = std::max(0, static_cast<int>(rc.bottom - rc.top));
-
-    int subtitleH = 0;
-    int sectionButtonH = 0;
-    int sectionButtonTop = pad;
-    int headerH = 0;
-    if (!ctx->embedded) {
-        std::wstring subtitle = localization::Text(L"settings.general_foundation.151942ba553f");
-        subtitleH = std::max(FontLineHeightPx(hWnd, g_hUIFont) + ScaleY(hWnd, 4),
-                             MeasureTextHeight(hWnd, subtitle, std::max(100, clientW - pad * 2), g_hUIFont));
-        sectionButtonH = std::max(ScaleY(hWnd, 28), rowH);
-        sectionButtonTop = pad + titleH + subtitleH + ScaleY(hWnd, 8);
-        headerH = titleH + subtitleH + sectionButtonH + ScaleY(hWnd, 20);
-    }
-    int panelTop = pad + headerH;
-    int panelBottomPad = ctx->embedded ? pad : (footerH + pad);
-    int panelH = std::max(ctx->embedded ? 0 : ScaleY(hWnd, 320), clientH - panelTop - panelBottomPad);
-    int contentPaneX = pad;
-    int contentPaneW = std::max(ctx->embedded ? 0 : ScaleY(hWnd, 320), clientW - pad * 2);
-    int contentPanelTop = panelTop + sectionNavH + sectionNavGap;
-    int contentPanelH = std::max(ctx->embedded ? 0 : ScaleY(hWnd, 240), panelH - sectionNavH - sectionNavGap);
-
-    if (!ctx->embedded && ctx->headerTitle) {
-        SetWindowPos(ctx->headerTitle, nullptr, pad, pad, clientW - pad * 2, titleH,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if (!ctx->embedded && ctx->headerSubtitle) {
-        SetWindowPos(ctx->headerSubtitle, nullptr, pad, pad + titleH, clientW - pad * 2, subtitleH,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if (!ctx->embedded) {
-        LayoutHeaderSectionButtons(hWnd, ctx->categoryButtons, pad, sectionButtonTop, clientW - pad * 2, sectionButtonH);
-    }
-    if (ctx->navList) {
-        int sectionNavW = std::min(contentPaneW, ScaleY(hWnd, ctx->embedded ? 360 : 400));
-        SetWindowPos(ctx->navList, nullptr, contentPaneX, panelTop, sectionNavW, sectionNavH,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-        ShowWindow(ctx->navList, SW_SHOW);
-    }
-    if (ctx->scrollPanel) {
-        SetWindowPos(ctx->scrollPanel, nullptr, contentPaneX, contentPanelTop, contentPaneW, contentPanelH,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if (!ctx->embedded) {
-        int btnH = std::max(ScaleY(hWnd, 32), rowH);
-        int okW = ScaleY(hWnd, 88);
-        int cancelW = ScaleY(hWnd, 108);
-        int btnGap = ScaleY(hWnd, 10);
-        int btnY = clientH - pad - btnH;
-        int xCancel = std::max(pad, clientW - pad - cancelW);
-        int xOk = std::max(pad, xCancel - btnGap - okW);
-        if (ctx->btnOk) {
-            SetWindowPos(ctx->btnOk, nullptr, xOk, btnY, okW, btnH,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        if (ctx->btnCancel) {
-            SetWindowPos(ctx->btnCancel, nullptr, xCancel, btnY, cancelW, btnH,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-    }
+    const std::wstring subtitle = localization::Text(L"settings.general_foundation.151942ba553f");
+    LayoutSettingsPageChrome(hWnd, ctx, 24, subtitle, true);
 }
 
 // Theme editor (colors)
@@ -1012,7 +897,6 @@ struct ThemeEditCtx {
     HWND owner = nullptr;
     bool done = false;
     bool ok = false;
-    size_t themeIndex = static_cast<size_t>(-1);
     ThemeColors editing;
     int scrollPos = 0;
     int scrollMax = 0;
@@ -1046,13 +930,6 @@ static void DrawColorPickButton(LPDRAWITEMSTRUCT dis, COLORREF color) {
     COLORREF textCol = (ColorLuminanceForText(color) < 140.0) ? RGB(255, 255, 255) : RGB(0, 0, 0);
     SetTextColor(dis->hDC, textCol);
     DrawTextW(dis->hDC, text.c_str(), -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-}
-
-static size_t FindThemeIndexByName(const std::wstring& name) {
-    for (size_t i = 0; i < g_themeCatalog.size(); ++i) {
-        if (g_themeCatalog[i].name == name) return i;
-    }
-    return static_cast<size_t>(-1);
 }
 
 static LRESULT CALLBACK ThemeEditDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1180,22 +1057,12 @@ static LRESULT CALLBACK ThemeEditDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         ScrollDialogTo(hWnd, newPos, &ctx->scrollPos, ctx->scrollMax);
         return 0;
     }
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
         if (!dis || !ctx) break;
@@ -1254,30 +1121,20 @@ static LRESULT CALLBACK ThemeEditDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-static bool ShowThemeEditDialog(HWND owner, const std::wstring& themeName, ThemeColors* outEdited) {
-    if (outEdited) *outEdited = ThemeColors{};
-    if (themeName.empty()) return false;
-    size_t idx = FindThemeIndexByName(themeName);
-    if (idx == static_cast<size_t>(-1) || idx >= g_themeCatalog.size()) return false;
+// Edits colors in place; returns false and leaves them unchanged on cancel.
+static bool ShowThemeEditDialog(HWND owner, ThemeColors* colors) {
+    if (!colors) return false;
 
     ThemeEditCtx ctx{};
     ctx.owner = owner;
-    ctx.themeIndex = idx;
-    ctx.editing = g_themeCatalog[idx];
+    ctx.editing = *colors;
 
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = ThemeEditDlgProc;
-    wc.hInstance = g_hInst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = g_hThemeWindowBrush ? g_hThemeWindowBrush
-                                           : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    wc.lpszClassName = L"ThemeEditDlgClass";
-    RegisterClassW(&wc);
+    RegisterThemedWindowClass(L"ThemeEditDlgClass", ThemeEditDlgProc);
 
     int dpi = GetDpiY(owner);
     int wPx = MulDiv(kThemeEditDlgWidth, dpi, 96);
     int hPx = MulDiv(kThemeEditDlgHeight, dpi, 96);
-    HWND w = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName,
+    HWND w = CreateWindowExW(WS_EX_DLGMODALFRAME, L"ThemeEditDlgClass",
                              localization::Text(L"settings.general_foundation.be94c18e20d3").c_str(),
                              WS_CAPTION | WS_POPUPWINDOW | WS_VSCROLL,
                              CW_USEDEFAULT, CW_USEDEFAULT, wPx, hPx,
@@ -1298,7 +1155,7 @@ static bool ShowThemeEditDialog(HWND owner, const std::wstring& themeName, Theme
         }
     }
     if (!ctx.ok) return false;
-    if (outEdited) *outEdited = ctx.editing;
+    *colors = ctx.editing;
     return true;
 }
 } // namespace

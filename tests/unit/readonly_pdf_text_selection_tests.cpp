@@ -7,6 +7,15 @@
 HGLOBAL clipboard_payload = nullptr;
 bool clipboard_open = false;
 bool clipboard_busy = false;
+unsigned browser_menu_count = 0;
+std::wstring browser_menu_label;
+BOOL TestTrackPopupMenu(HMENU menu, UINT, int, int, int, HWND, const RECT*) {
+    wchar_t label[128]{};
+    GetMenuStringW(menu, 1, label, static_cast<int>(std::size(label)), MF_BYCOMMAND);
+    browser_menu_label = label;
+    ++browser_menu_count;
+    return 0; // Cancel the command so Windows never launches a handler during the test.
+}
 BOOL TestOpenClipboard(HWND) {
     if (clipboard_busy)
         return FALSE;
@@ -35,11 +44,14 @@ BOOL TestCloseClipboard() {
 #define EmptyClipboard TestEmptyClipboard
 #define SetClipboardData TestSetClipboardData
 #define CloseClipboard TestCloseClipboard
+#define TrackPopupMenu TestTrackPopupMenu
 #include "readonly_viewer/pdf_search.cpp"
 #undef OpenClipboard
 #undef EmptyClipboard
 #undef SetClipboardData
 #undef CloseClipboard
+#undef TrackPopupMenu
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -244,6 +256,36 @@ int wmain(int argc, wchar_t** argv) {
         const std::wstring uri = L"https"
                                  L"://example.invalid/reader-target?q=1";
         const auto linkPoint = point(180, 740);
+        const auto setup = browser_handoff::SetupPath(std::filesystem::path(argv[1]).parent_path());
+        std::error_code setupError;
+        Require(!std::filesystem::exists(setup, setupError) && !setupError,
+                "owned fixture starts without browser handoff setup");
+        const auto rightClick = [&](POINT p) {
+            mouse(WM_RBUTTONDOWN, p, MK_RBUTTON);
+            mouse(WM_RBUTTONUP, p, 0);
+        };
+        rightClick(linkPoint);
+        Require(browser_menu_count == 0, "disabled browser handoff hides the right-click command");
+        auto writeBrowserSetting = [&](bool enabled) {
+            std::ofstream file(setup, std::ios::binary | std::ios::trunc);
+            file << "{\"allowBrowserHandoff\":" << (enabled ? "true" : "false") << "}";
+            file.close();
+            Require(file.good(), "write the isolated viewer setup fixture");
+        };
+        writeBrowserSetting(true);
+        rightClick(linkPoint);
+        Require(browser_menu_count == 1 && browser_menu_label == localization::Text(L"pdf.link.open_browser"),
+                "enabled handoff offers the browser command on an embedded web link");
+        mouse(WM_RBUTTONDOWN, linkPoint, MK_RBUTTON);
+        mouse(WM_MOUSEMOVE, point(320, 640), MK_RBUTTON);
+        mouse(WM_RBUTTONUP, linkPoint, 0);
+        Require(browser_menu_count == 1 && !panel::g_state.panning, "right drag pans without opening the menu");
+        panel::g_state.panX = panel::g_state.panStartX;
+        panel::g_state.scrollY = panel::g_state.panStartY;
+        refresh();
+        writeBrowserSetting(false);
+        rightClick(linkPoint);
+        Require(browser_menu_count == 1, "viewer reads changed browser setting without a restart");
         const auto withoutPreview = DrawFingerprint(page, viewer);
         mouse(WM_MOUSEMOVE, linkPoint, 0);
         mouse(WM_MOUSEHOVER, linkPoint, 0);
@@ -346,7 +388,7 @@ int wmain(int argc, wchar_t** argv) {
             GlobalFree(clipboard_payload);
         clipboard_payload = nullptr;
         std::cout << "PASS: direct text/Unicode/copy/Escape/pan/rotation; embedded URL "
-                     "hover/triple-click/negative gestures/permissions; fixtures=2/2; rotations=4/4; "
+                     "hover/triple-click/browser menu/negative gestures/permissions; fixtures=2/2; rotations=4/4; "
                      "clipboard API sink (OS clipboard unverified)\n";
         return 0;
     } catch (const std::exception& error) {

@@ -3510,6 +3510,23 @@ static bool RunUiAutomationPendingLinkCancelStageScenario(HWND owner, std::wstri
     const bool originalAnnotsNeedsIntegrate = g_annotsNeedsIntegrate;
     const LinkPending originalLinkPending = g_linkPending;
 
+    // A stage exists only while annotations differ from the original, and
+    // canceling restores the annotations from before the link. Keep one real
+    // unsaved change so the canceled state must be staged, whatever earlier
+    // scenarios left loaded.
+    const std::wstring unsavedId = L"ui-automation-pending-link-unsaved-line";
+    Annotation unsaved;
+    unsaved.id = unsavedId;
+    unsaved.type = Annotation::Type::Line;
+    unsaved.pageIndex = 0;
+    unsaved.x1 = 24.0;
+    unsaved.y1 = 24.0;
+    unsaved.x2 = 48.0;
+    unsaved.y2 = 48.0;
+    unsaved.width = 1.0;
+    unsaved.color = RGB(40, 40, 40);
+    g_annots.push_back(unsaved);
+
     const std::wstring linkId = L"ui-automation-pending-link-cancel-stage";
     Annotation marker;
     marker.type = Annotation::Type::LinkMarker;
@@ -3595,6 +3612,16 @@ static bool RunUiAutomationPendingLinkCancelStageScenario(HWND owner, std::wstri
         g_linkPending = originalLinkPending;
         UpdateLinkModeButtonState(originalLinkPending.active);
         if (outError) *outError = L"Failed to load staged clrop after pending link cancellation.";
+        return false;
+    }
+    if (std::none_of(stagedAnnots.begin(), stagedAnnots.end(),
+                     [&](const Annotation& ann) { return ann.id == unsavedId; })) {
+        g_annots = originalAnnots;
+        g_annotsDirty = originalAnnotsDirty;
+        g_annotsNeedsIntegrate = originalAnnotsNeedsIntegrate;
+        g_linkPending = originalLinkPending;
+        UpdateLinkModeButtonState(originalLinkPending.active);
+        if (outError) *outError = L"Staging after pending link cancellation lost another unsaved annotation.";
         return false;
     }
     for (const auto& ann : stagedAnnots) {
@@ -6993,10 +7020,23 @@ static const wchar_t* MainWindowLossEventName(MainWindowLossEvent event) {
     }
 }
 
+// A tooltip that appears because the pointer happens to rest over the dialog
+// becomes the owner's enabled popup and would hide the dialog from the test.
+static HWND FindUiAutomationOwnedDialog(HWND owner) {
+    HWND popup = GetWindow(owner, GW_ENABLEDPOPUP);
+    while (popup && popup != owner) {
+        wchar_t className[64]{};
+        if (GetClassNameW(popup, className, static_cast<int>(std::size(className))) == 0) return nullptr;
+        if (_wcsicmp(className, TOOLTIPS_CLASSW) != 0) return popup;
+        popup = GetWindow(popup, GW_OWNER);
+    }
+    return nullptr;
+}
+
 static void CALLBACK CloseOwnedDialogForPresenceAutomation(HWND, UINT, UINT_PTR timerId, DWORD) {
     HWND owner = g_ownedDialogCloseAutomation.owner;
     if (!owner || !IsWindow(owner) || g_ownedDialogCloseAutomation.closeWasPosted) return;
-    HWND dialog = GetWindow(owner, GW_ENABLEDPOPUP);
+    HWND dialog = FindUiAutomationOwnedDialog(owner);
     if (!dialog || !IsWindow(dialog)) return;
     wchar_t className[64]{};
     if (GetClassNameW(dialog, className, static_cast<int>(std::size(className))) == 0 ||
@@ -7953,6 +7993,7 @@ static bool RunUiAutomationWorkspaceConfigRoundTripScenario(std::wstring* outErr
     g_config.debugLogs.crash = false;
     g_config.debugLogs.startupWatchdog = false;
     g_config.debugLogs.officeConversion = false;
+    g_config.debugLogs.sound = true;
     PersistConfig();
 
     std::wstring readError;
@@ -7973,7 +8014,8 @@ static bool RunUiAutomationWorkspaceConfigRoundTripScenario(std::wstring* outErr
         loaded->debugLogs.switchTiming &&
         !loaded->debugLogs.crash &&
         !loaded->debugLogs.startupWatchdog &&
-        !loaded->debugLogs.officeConversion;
+        !loaded->debugLogs.officeConversion &&
+        loaded->debugLogs.sound;
     restore();
     if (!matches) {
         if (outError) {
@@ -8454,7 +8496,8 @@ static bool RunUiAutomationAppLogContractScenario(std::wstring* outError) {
         IsAppLogEnabled(AppLogKind::SwitchTiming) ||
         !IsAppLogEnabled(AppLogKind::Crash) ||
         IsAppLogEnabled(AppLogKind::StartupWatchdog) ||
-        IsAppLogEnabled(AppLogKind::OfficeConversion)) {
+        IsAppLogEnabled(AppLogKind::OfficeConversion) ||
+        IsAppLogEnabled(AppLogKind::Sound)) {
         if (outError) *outError = L"App-log runtime configuration did not match the workspace settings.";
         return false;
     }
@@ -8464,6 +8507,7 @@ static bool RunUiAutomationAppLogContractScenario(std::wstring* outError) {
     AppendAppLogLine(AppLogKind::Crash, kToken);
     AppendAppLogLine(AppLogKind::StartupWatchdog, kToken);
     AppendAppLogLine(AppLogKind::OfficeConversion, kToken);
+    AppendAppLogLine(AppLogKind::Sound, kToken);
     // Unconfigured/relative logging has no implicit destination. Restore the
     // selected workspace even if this boundary check returns early.
     struct RestoreLogRoot {
@@ -8474,7 +8518,7 @@ static bool RunUiAutomationAppLogContractScenario(std::wstring* outError) {
         SetAppLogWorkspaceRoot(root);
         for (const auto kind : {AppLogKind::PreviewTrace, AppLogKind::SwitchTiming,
                                AppLogKind::Crash, AppLogKind::StartupWatchdog,
-                               AppLogKind::OfficeConversion}) {
+                               AppLogKind::OfficeConversion, AppLogKind::Sound}) {
             if (!AppLogPath(kind).empty()) {
                 if (outError) *outError = L"Unconfigured logs resolved an implicit write destination.";
                 return false;
@@ -8490,25 +8534,32 @@ static bool RunUiAutomationWorkspaceConfigRecoveryScenario(std::wstring* outErro
         if (outError) *outError = L"Workspace configuration recovery automation requires a workspace.";
         return false;
     }
+    // A damaged workspace.json is read as far as possible and, without the
+    // user's decision (automation answers "leave unchanged"), never moved,
+    // copied or rewritten.
     const std::filesystem::path root(g_workspaceRoot);
     const std::filesystem::path configPath = root / L"workspace.json";
     const std::filesystem::path escapeDir = workspace_layout::Failed(root);
     std::error_code ec;
-    if (std::filesystem::exists(configPath, ec) || ec) {
-        if (outError) *outError = L"Corrupt workspace.json was not removed from the active workspace root.";
+    if (!std::filesystem::is_regular_file(configPath, ec) || ec) {
+        if (outError) *outError = L"Damaged workspace.json was moved or removed without a user decision.";
+        return false;
+    }
+    if (g_config.language != L"en") {
+        if (outError) *outError = L"Readable fields of a damaged workspace.json were not applied.";
         return false;
     }
     ec.clear();
-    if (!std::filesystem::is_directory(escapeDir, ec) || ec) {
-        if (outError) *outError = L"Corrupt workspace.json was not quarantined into __failed__.";
-        return false;
+    if (std::filesystem::is_directory(escapeDir, ec) && !ec) {
+        for (const auto& entry : std::filesystem::directory_iterator(escapeDir, ec)) {
+            if (!ec && entry.is_regular_file(ec) && !ec) {
+                if (outError) *outError = L"Damaged workspace.json was copied without a user decision.";
+                return false;
+            }
+            ec.clear();
+        }
     }
-    for (const auto& entry : std::filesystem::directory_iterator(escapeDir, ec)) {
-        if (!ec && entry.is_regular_file(ec) && !ec) return true;
-        ec.clear();
-    }
-    if (outError) *outError = L"Workspace configuration quarantine directory contained no recovered file.";
-    return false;
+    return true;
 }
 
 struct ToolbarChildFontAutomationState {

@@ -1285,14 +1285,8 @@ static bool ReplaceNoteSelectionAndSetSelection(HWND hWnd,
 static bool TryResolveNoteAutoPairBracket(wchar_t open, wchar_t* close) {
     if (!close) return false;
     switch (open) {
-    case L'[':
-        *close = L']';
-        return true;
     case L'{':
         *close = L'}';
-        return true;
-    case L'［':
-        *close = L'］';
         return true;
     case L'｛':
         *close = L'｝';
@@ -2419,7 +2413,9 @@ static bool CurrentNoteContentMatchesLinkTarget(
     if (!target.valid() || !g_hNoteEdit) return false;
     note::SnapshotIdentity currentIdentity = CaptureCurrentNoteSnapshotIdentity();
     if (!currentIdentity.note_id.valid()) return false;
-    const std::string bytes = WideToUTF8(GetEditText(g_hNoteEdit));
+    std::string bytes;
+    if (!text_encoding::EncodeText(note::NormalizeNoteIndexingText(GetEditText(g_hNoteEdit)),
+                                   text_encoding::Encoding::Utf8, &bytes)) return false;
     currentIdentity = note::BuildSnapshotIdentity(
         currentIdentity.note_id,
         currentIdentity.content_revision,

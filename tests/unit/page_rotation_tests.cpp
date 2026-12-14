@@ -1,4 +1,5 @@
 #include "core/annotation_rotation.h"
+#include "core/browser_handoff.h"
 #include "pdf_view/embedded_pdf_link.h"
 #include "pdf_view/view_rotation_record.h"
 #include "clrop/rotation.h"
@@ -27,6 +28,27 @@ bool Near(double x, double y) { return std::abs(x - y) < 1e-10; }
 
 int main() {
     FPDF_InitLibrary();
+    Expect(!browser_handoff::EnabledInSetup("{}"), "existing setups default to browser handoff off");
+    Expect(browser_handoff::EnabledInSetup(R"({"allowBrowserHandoff": true})"),
+           "browser handoff requires explicit true");
+    for (const char* json : {R"({"allowBrowserHandoff": false})", R"({"allowBrowserHandoff": "true"})",
+                             R"({"readonlyViewer": {"allowBrowserHandoff": true}})", R"({"allowBrowserHandoff": true)"}) {
+        Expect(!browser_handoff::EnabledInSetup(json), "invalid or disabled browser handoff stays off");
+    }
+    for (const auto* uri : {L"http:" L"//example.test/a", L"HTTPS:" L"//example.test/a?b=c&d=e",
+                            L"https:" L"//[::1]:443/"}) {
+        Expect(browser_handoff::IsWebUrl(uri), "absolute HTTP and HTTPS locations can be handed off");
+    }
+    for (const auto* uri : {L"file:///test.pdf", L"mailto:a@example.test", L"urn:example:a",
+                            L"https:" L"///path", L"https:" L"//?a", L"https:" L"//",
+                            L"https:" L"//example.test/a b", L"https:" L"//example.test\\path"}) {
+        Expect(!browser_handoff::IsWebUrl(uri), "non-web, missing-host and malformed URLs are unavailable");
+    }
+    Expect(browser_handoff::IsSupportedOutput(L"C:\\output\\paper.PDF") &&
+           browser_handoff::IsSupportedOutput(L"C:\\output\\archive.zip") &&
+           !browser_handoff::IsSupportedOutput(L"paper.pdf") &&
+           !browser_handoff::IsSupportedOutput(L"C:\\output\\program.exe"),
+           "only absolute paths with supported output extensions can be handed off");
     const auto vertical = vertical_text::Build(L"甲乙丙丁", 3);
     Expect(vertical.columns.size() == 2 && vertical.rows == 3 && vertical.glyphs.size() == 4,
            "vertical text wraps downward then starts the column to its left");
@@ -44,6 +66,22 @@ int main() {
            "vertical layout never splits surrogate pairs or combining kana into separate cells");
     Expect(vertical_text::Build(L"", 0).columns.size() == 1,
            "empty vertical input has a valid first caret even with no available height");
+    const auto noStart = vertical_text::Build(L"甲乙丙。丁", 3);
+    Expect(noStart.columns.size() == 2 && noStart.columns[1].start == 2 &&
+           vertical_text::Caret(noStart, 2).column == 1 && vertical_text::Caret(noStart, 2).row == 0,
+           "a full stop never starts a column: the character before it moves to the next column");
+    const auto smallKana = vertical_text::Build(L"甲乙ちょっと", 3);
+    Expect(smallKana.columns.size() == 3 && smallKana.columns[1].start == 2,
+           "small kana do not start a column");
+    const auto opening = vertical_text::Build(L"甲乙「丙」", 3);
+    Expect(opening.columns.size() == 2 && opening.columns[1].start == 2,
+           "an opening bracket never ends a column");
+    const auto unbreakable = vertical_text::Build(L"。。。。", 2);
+    Expect(unbreakable.columns.size() == 2 && unbreakable.columns[1].start == 2,
+           "a run that cannot satisfy the rules still wraps at the box height");
+    const auto paragraphs = vertical_text::Build(L"甲乙\n。丙", 3);
+    Expect(paragraphs.columns.size() == 2 && paragraphs.columns[1].start == 3,
+           "an explicit line break may start with punctuation");
     HDC verticalDc = CreateCompatibleDC(nullptr);
     BITMAPINFO verticalInfo{};
     verticalInfo.bmiHeader = {sizeof(BITMAPINFOHEADER), 64, -64, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
@@ -66,6 +104,21 @@ int main() {
            hasInk(28,4,44,20) && !hasInk(28,20,44,52) && !hasInk(0,0,4,64),
            "GDI vertical text paints three downward cells then the upper cell to the left, with clipping");
     SelectObject(verticalDc,verticalOldFont); DeleteObject(verticalFont);
+    HFONT japaneseFont = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, DEFAULT_PITCH, L"MS Gothic");
+    verticalOldFont = SelectObject(verticalDc, japaneseFont);
+    if (HFONT twin = vertical_text::CreateVerticalFace(verticalDc)) {
+        DeleteObject(twin);
+        TEXTMETRICW japaneseMetrics{};
+        GetTextMetricsW(verticalDc, &japaneseMetrics);
+        const int pitch = std::max(1, static_cast<int>(japaneseMetrics.tmHeight));
+        std::fill_n(static_cast<DWORD*>(verticalBits), 64 * 64, 0);
+        vertical_text::Draw(verticalDc, {0,0,64,64}, L"。", pitch);
+        const int half = pitch / 2;
+        Expect(hasInk(64 - half, 0, 64, half) && !hasInk(64 - pitch, half, 64 - half, pitch),
+               "a vertical full stop sits in the upper right of its cell");
+    }
+    SelectObject(verticalDc,verticalOldFont); DeleteObject(japaneseFont);
     SelectObject(verticalDc,verticalOldBitmap); DeleteObject(verticalBitmap); DeleteDC(verticalDc);
     const double quarter=shape_rotation::kPi/2;
     const double pi=shape_rotation::kPi;

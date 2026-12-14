@@ -310,7 +310,8 @@ static DWORD WINAPI StartupWatchdogThread(LPVOID parameter) {
             const ULONGLONG now = GetTickCount64();
             if (now < nextSample) continue;
             nextSample = now + 2000;
-            const bool visible = IsSelfMainWindowVisible();
+            // A startup question waiting for the user is not an absent UI.
+            const bool visible = IsSelfMainWindowVisible() || IsStartupUserDecisionPending();
             if (visible) notice.Reset();
             if (policy.Observe(visible, now)) {
                 RecordStartupMonitorEvent(StartupMonitorEvent::RecoveryRequested);

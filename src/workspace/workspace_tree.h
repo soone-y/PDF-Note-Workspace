@@ -42,6 +42,18 @@ void ReloadSessionsAndSelect(const std::wstring& lecturePath,
 // Refresh the file lists for the currently open session.
 bool RefreshCurrentSessionFiles();
 
+struct UnlistedSessionFile {
+    std::filesystem::path path;
+    bool hasSameNamedPdf{};
+};
+
+// The expandable section follows the real session rows and never changes their indices.
+[[nodiscard]] bool IsUnlistedSessionFilesHeading(int row);
+[[nodiscard]] bool ToggleUnlistedSessionFiles(int row);
+[[nodiscard]] std::optional<UnlistedSessionFile> UnlistedSessionFileAt(int row);
+void ClearUnlistedSessionFiles();
+void ReconcileUnlistedSessionFileRows();
+
 // Rescan one displayed directory list without reopening the active documents.
 [[nodiscard]] bool RefreshWorkspaceList(HWND list);
 

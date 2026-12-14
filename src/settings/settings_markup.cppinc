@@ -81,14 +81,6 @@ struct MarkupSettingsCtx {
     int clientHeight = 0;
 };
 
-static void UpdateMarkupSectionNavUi(MarkupSettingsCtx* ctx, int sectionIndex) {
-    if (!ctx) return;
-    int clamped = std::clamp(sectionIndex, 0, std::max(0, ctx->sectionCount - 1));
-    if (ctx->navList) {
-        SendMessageW(ctx->navList, CB_SETCURSEL, clamped, 0);
-    }
-}
-
 static int BuildCustomTagStyleMaskFromChecks(const std::array<HWND, 6>& checks) {
     int mask = 0;
     if (checks[0] && SendMessageW(checks[0], BM_GETCHECK, 0, 0) == BST_CHECKED) mask |= kNoteCustomTagStyleBold;
@@ -139,90 +131,9 @@ static void LoadActiveMarkupCustomTagPreset(MarkupSettingsCtx* ctx) {
     SetMarkupCustomTagChecksFromMask(ctx, ctx->customPresetMasks[static_cast<size_t>(idx)] & kNoteCustomTagStyleAllMask);
 }
 
-static void ScrollMarkupSettingsTo(HWND hWnd, MarkupSettingsCtx* ctx, int newPos) {
-    if (!hWnd || !ctx || !ctx->scrollPanel) return;
-    int clamped = std::clamp(newPos, 0, ctx->scrollMax);
-    if (clamped == ctx->scrollPos) return;
-    int delta = ctx->scrollPos - clamped;
-    ctx->scrollPos = clamped;
-    SCROLLINFO si{};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_POS;
-    si.nPos = clamped;
-    SetScrollInfo(hWnd, SB_VERT, &si, TRUE);
-    UpdateMarkupSectionNavUi(ctx, SettingsSectionForScrollPosition(
-        ctx->sectionTops, ctx->sectionCount, ctx->scrollPos));
-    ScrollSettingsContents(ctx->scrollPanel, delta);
-}
-
-static void JumpMarkupSettingsToSection(HWND hWnd, MarkupSettingsCtx* ctx, int sectionIndex) {
-    if (!ctx) return;
-    if (sectionIndex < 0 || sectionIndex >= ctx->sectionCount) return;
-    ScrollMarkupSettingsTo(hWnd, ctx, ctx->sectionTops[sectionIndex]);
-}
-
 static void LayoutMarkupSettingsChrome(HWND hWnd, MarkupSettingsCtx* ctx) {
-    if (!hWnd || !ctx) return;
-    const int pad = ScaleY(hWnd, 12);
-    const int rowH = std::max(ScaleY(hWnd, 24), FontLineHeightPx(hWnd, g_hUIFont) + ScaleY(hWnd, 10));
-    const int sectionNavH = rowH;
-    const int sectionNavGap = ScaleY(hWnd, 8);
-    const int footerH = ctx->embedded ? 0 : ScaleY(hWnd, 54);
-    const int titleH = std::max(rowH, ScaleY(hWnd, 30));
-    RECT rc{};
-    GetClientRect(hWnd, &rc);
-    int clientW = std::max(0, static_cast<int>(rc.right - rc.left));
-    int clientH = std::max(0, static_cast<int>(rc.bottom - rc.top));
-    int subtitleH = 0;
-    int sectionButtonH = 0;
-    int sectionButtonTop = pad;
-    int headerH = 0;
-    if (!ctx->embedded) {
-        std::wstring subtitle = localization::Text(L"settings.markup.subtitle");
-        subtitleH = std::max(FontLineHeightPx(hWnd, g_hUIFont) + ScaleY(hWnd, 4),
-                             MeasureTextHeight(hWnd, subtitle, std::max(100, clientW - pad * 2), g_hUIFont));
-        sectionButtonH = std::max(ScaleY(hWnd, 28), rowH);
-        sectionButtonTop = pad + titleH + subtitleH + ScaleY(hWnd, 8);
-        headerH = titleH + subtitleH + sectionButtonH + ScaleY(hWnd, 20);
-    }
-    int panelTop = pad + headerH;
-    int panelBottomPad = ctx->embedded ? pad : (footerH + pad);
-    int panelH = std::max(ctx->embedded ? 0 : ScaleY(hWnd, 320), clientH - panelTop - panelBottomPad);
-    int contentPaneX = pad;
-    int contentPaneW = std::max(ctx->embedded ? 0 : ScaleY(hWnd, 320), clientW - pad * 2);
-    int contentPanelTop = panelTop + sectionNavH + sectionNavGap;
-    int contentPanelH = std::max(ctx->embedded ? 0 : ScaleY(hWnd, 240), panelH - sectionNavH - sectionNavGap);
-    if (!ctx->embedded && ctx->headerTitle) {
-        SetWindowPos(ctx->headerTitle, nullptr, pad, pad, clientW - pad * 2, titleH,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if (!ctx->embedded && ctx->headerSubtitle) {
-        SetWindowPos(ctx->headerSubtitle, nullptr, pad, pad + titleH, clientW - pad * 2, subtitleH,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if (!ctx->embedded) {
-        LayoutHeaderSectionButtons(hWnd, ctx->categoryButtons, pad, sectionButtonTop, clientW - pad * 2, sectionButtonH);
-    }
-    if (ctx->navList) {
-        int sectionNavW = std::min(contentPaneW, ScaleY(hWnd, ctx->embedded ? 360 : 400));
-        SetWindowPos(ctx->navList, nullptr, contentPaneX, panelTop, sectionNavW, sectionNavH,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if (ctx->scrollPanel) {
-        SetWindowPos(ctx->scrollPanel, nullptr, contentPaneX, contentPanelTop, contentPaneW, contentPanelH,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if (!ctx->embedded) {
-        int btnH = std::max(ScaleY(hWnd, 32), rowH);
-        int okW = ScaleY(hWnd, 88);
-        int cancelW = ScaleY(hWnd, 108);
-        int btnGap = ScaleY(hWnd, 10);
-        int btnY = clientH - pad - btnH;
-        int xCancel = std::max(pad, clientW - pad - cancelW);
-        int xOk = std::max(pad, xCancel - btnGap - okW);
-        if (ctx->btnOk) SetWindowPos(ctx->btnOk, nullptr, xOk, btnY, okW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
-        if (ctx->btnCancel) SetWindowPos(ctx->btnCancel, nullptr, xCancel, btnY, cancelW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+    const std::wstring subtitle = localization::Text(L"settings.markup.subtitle");
+    LayoutSettingsPageChrome(hWnd, ctx, 24, subtitle, false);
 }
 
 static bool ApplyMarkupSettings(MarkupSettingsCtx* ctx) {
@@ -350,42 +261,10 @@ static LRESULT CALLBACK MarkupSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, L
         int controlW = SettingsControlWidth(hWnd, contentW, ctx->embedded, 240, 420);
         int y = pad;
 
-        if (!ctx->embedded) {
-            const std::wstring headerTitle = SettingsCategoryDialogTitle(kSettingsNavMarkup);
-            ctx->headerTitle = CreateWindowExW(0, L"STATIC", headerTitle.c_str(),
-                                               WS_CHILD | WS_VISIBLE,
-                                               pad, pad, clientW - pad * 2, titleH,
-                                               hWnd, nullptr, g_hInst, nullptr);
-            ctx->headerSubtitle = CreateWindowExW(0, L"STATIC", subtitle.c_str(),
-                                                  WS_CHILD | WS_VISIBLE,
-                                                  pad, pad + titleH, clientW - pad * 2, subtitleH,
-                                                  hWnd, nullptr, g_hInst, nullptr);
-            SetUIFont(ctx->headerTitle);
-            SetUIFont(ctx->headerSubtitle);
-
-            const auto sectionButtonLabels = SettingsCategoryButtonLabels();
-            for (int i = 0; i < kSettingsCategoryButtonCount; ++i) {
-                ctx->categoryButtons[static_cast<size_t>(i)] =
-                    CreateWindowExW(0, L"BUTTON", sectionButtonLabels[static_cast<size_t>(i)].c_str(),
-                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                                    pad, pad + titleH + subtitleH + ScaleY(hWnd, 8), ScaleY(hWnd, 96), sectionButtonH,
-                                    hWnd,
-                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_MARKUP_CATEGORY_BUTTON_BASE + i)),
-                                    g_hInst, nullptr);
-                SetUIFont(ctx->categoryButtons[static_cast<size_t>(i)]);
-            }
-            UpdateSettingsCategoryButtons(ctx->categoryButtons, kSettingsNavMarkup);
-        }
-
-        int sectionNavW = std::min(contentPaneW, ScaleY(hWnd, ctx->embedded ? 360 : 400));
-        ctx->navList = CreateWindowExW(WS_EX_CLIENTEDGE, L"COMBOBOX", L"",
-                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-                                       contentPaneX, panelTop, sectionNavW, ScaleY(hWnd, 240),
-                                       hWnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_MARKUP_SECTION_LIST)),
-                                       g_hInst, nullptr);
-        SetUIFont(ctx->navList);
-        SetSettingsNavFont(ctx->navList);
-        ui::GuardComboAgainstAccidentalChange(ctx->navList);
+        CreateSettingsPageHeader(hWnd, ctx, kSettingsNavMarkup, subtitle,
+                                 IDC_MARKUP_CATEGORY_BUTTON_BASE, IDC_MARKUP_SECTION_LIST,
+                                 pad, clientW, titleH, subtitleH, sectionButtonH,
+                                 contentPaneX, contentPaneW, panelTop);
 
         ctx->scrollPanel = CreateWindowExW(0, L"SettingsScrollPanelClass", L"",
                                            WS_CHILD | WS_VISIBLE,
@@ -572,7 +451,7 @@ static LRESULT CALLBACK MarkupSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, L
         ctx->scrollPos = 0;
         UpdateDialogScroll(hWnd, ctx->contentHeight, ctx->clientHeight,
                            &ctx->scrollPos, &ctx->scrollMax);
-        UpdateMarkupSectionNavUi(ctx, SettingsSectionForScrollPosition(
+        UpdateSettingsPageSectionNav(ctx, SettingsSectionForScrollPosition(
             ctx->sectionTops, ctx->sectionCount, ctx->scrollPos));
 
         auto fillFont = [&](HWND cb, std::initializer_list<int> pts, int current, const std::wstring& defaultLabel) {
@@ -639,7 +518,7 @@ static LRESULT CALLBACK MarkupSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, L
             SendMessageW(ctx->navList, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(localization::Text(L"settings.markup.section_heading").c_str()));
             SendMessageW(ctx->navList, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(localization::Text(L"settings.markup.section_emphasis").c_str()));
             SendMessageW(ctx->navList, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(localization::Text(L"settings.markup.section_custom_tag").c_str()));
-            UpdateMarkupSectionNavUi(ctx, 0);
+            UpdateSettingsPageSectionNav(ctx, 0);
         }
 
         ApplyThemeToDialog(hWnd);
@@ -650,80 +529,18 @@ static LRESULT CALLBACK MarkupSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, L
         LogPanelEvent(L"Markup", L"WM_SHOWWINDOW", static_cast<int>(wParam), 0, nullptr);
         break;
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
     case WM_SIZE:
-        if (ctx) {
-            LayoutMarkupSettingsChrome(hWnd, ctx);
-            RECT panelRc{};
-            if (ctx->scrollPanel) GetClientRect(ctx->scrollPanel, &panelRc);
-            ctx->clientHeight = std::max(0, static_cast<int>(panelRc.bottom - panelRc.top));
-            if (ctx->contentHeight > 0) {
-                UpdateDialogScroll(hWnd, ctx->contentHeight, ctx->clientHeight,
-                                   &ctx->scrollPos, &ctx->scrollMax);
-                UpdateMarkupSectionNavUi(ctx, SettingsSectionForScrollPosition(
-                    ctx->sectionTops, ctx->sectionCount, ctx->scrollPos));
-            }
-        }
-        break;
     case WM_VSCROLL:
-        if (ctx && ctx->scrollMax > 0) {
-            int code = LOWORD(wParam);
-            int pos = ctx->scrollPos;
-            int line = ScaleY(hWnd, 24);
-            int page = std::max(line, ctx->clientHeight - line);
-            switch (code) {
-            case SB_LINEUP: pos -= line; break;
-            case SB_LINEDOWN: pos += line; break;
-            case SB_PAGEUP: pos -= page; break;
-            case SB_PAGEDOWN: pos += page; break;
-            case SB_TOP: pos = 0; break;
-            case SB_BOTTOM: pos = ctx->scrollMax; break;
-            case SB_THUMBTRACK:
-            case SB_THUMBPOSITION: {
-                SCROLLINFO si{};
-                si.cbSize = sizeof(si);
-                si.fMask = SIF_TRACKPOS;
-                if (GetScrollInfo(hWnd, SB_VERT, &si)) {
-                    pos = si.nTrackPos;
-                }
-                break;
-            }
-            default:
-                break;
-            }
-            ScrollMarkupSettingsTo(hWnd, ctx, pos);
-            return 0;
-        }
+    case WM_MOUSEWHEEL: {
+        LRESULT result = 0;
+        if (HandleSettingsPageCommonMessage(hWnd, ctx, msg, wParam, lParam, LayoutMarkupSettingsChrome, &result)) return result;
         break;
-    case WM_MOUSEWHEEL:
-        if (ForwardWheelToDroppedComboInTree(hWnd, WM_MOUSEWHEEL, wParam, lParam)) return 0;
-        if (ctx && ctx->scrollMax > 0) {
-            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            int step = ScaleY(hWnd, 32);
-            int pixels = SettingsWheelDeltaToPixels(delta, step, &ctx->wheelRemainder);
-            if (pixels != 0) {
-                ScrollMarkupSettingsTo(hWnd, ctx, ctx->scrollPos - pixels);
-            }
-            return 0;
-        }
-        break;
+    }
     case WM_DRAWITEM: {
         if (!ctx) break;
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
@@ -748,8 +565,8 @@ static LRESULT CALLBACK MarkupSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, L
         if (id == IDC_MARKUP_SECTION_LIST && code == CBN_SELCHANGE) {
             int sel = static_cast<int>(SendMessageW(ctx->navList, CB_GETCURSEL, 0, 0));
             if (sel >= 0) {
-                UpdateMarkupSectionNavUi(ctx, sel);
-                JumpMarkupSettingsToSection(hWnd, ctx, sel);
+                UpdateSettingsPageSectionNav(ctx, sel);
+                JumpSettingsPageToSection(hWnd, ctx, sel);
             }
             return 0;
         }
@@ -822,14 +639,7 @@ static LRESULT CALLBACK MarkupSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, L
 static void EnsureMarkupSettingsClass() {
     static bool registered = false;
     if (registered) return;
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = MarkupSettingsProc;
-    wc.hInstance = g_hInst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = g_hThemeWindowBrush ? g_hThemeWindowBrush
-                                           : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    wc.lpszClassName = L"MarkupSettingsDlgClass";
-    RegisterClassW(&wc);
+    RegisterThemedWindowClass(L"MarkupSettingsDlgClass", MarkupSettingsProc);
     registered = true;
 }
 

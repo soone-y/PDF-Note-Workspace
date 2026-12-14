@@ -1,5 +1,11 @@
 #include "readonly_viewer/image_preview.h"
 
+#include "clrop/json.h"
+#include "core/annotation_sidecar_path.h"
+#include "core/constants.h"
+#include "core/identity_path_scope.h"
+#include "core/sha256.h"
+#include "readonly_viewer/pdf_preview_panel.h"
 #include <wincodec.h>
 #include <windowsx.h>
 
@@ -84,9 +90,9 @@ private:
     return ok;
 }
 
-[[nodiscard]] WICBitmapTransformOptions OrientationTransform(IWICBitmapFrameDecode* frame) {
+[[nodiscard]] unsigned int ReadOrientation(IWICBitmapFrameDecode* frame) {
     ComPtr<IWICMetadataQueryReader> reader;
-    if (FAILED(frame->GetMetadataQueryReader(reader.Put())) || !reader) return WICBitmapTransformRotate0;
+    if (FAILED(frame->GetMetadataQueryReader(reader.Put())) || !reader) return 1;
     unsigned int orientation = 1;
     for (const wchar_t* query : {L"/app1/ifd/{ushort=274}", L"/ifd/{ushort=274}"}) {
         PROPVARIANT value;
@@ -98,6 +104,10 @@ private:
         }
         PropVariantClear(&value);
     }
+    return orientation >= 1 && orientation <= 8 ? orientation : 1;
+}
+
+[[nodiscard]] WICBitmapTransformOptions OrientationTransform(unsigned int orientation) {
     switch (orientation) {
         case 2: return WICBitmapTransformFlipHorizontal;
         case 3: return WICBitmapTransformRotate180;
@@ -108,6 +118,49 @@ private:
         case 8: return WICBitmapTransformRotate270;
         default: return WICBitmapTransformRotate0;
     }
+}
+
+void LoadImageAnnotations(const std::filesystem::path& source, const std::vector<unsigned char>& bytes,
+                          DecodedImage& image) {
+    if (!annotation_sidecar::IsImageSource(source)) return;
+    const auto sidecar = annotation_sidecar::PathFor(source);
+    if (!identity_path_scope::LocalPath(sidecar.wstring()) ||
+        !identity_path_scope::NoReparseAncestors(sidecar)) {
+        image.annotationNoticeId = L"readonly.image.annotations_read_failed";
+        return;
+    }
+    if (!PathExistsWin32(sidecar)) return;
+
+    constexpr std::uint64_t maxSidecarBytes = 256ull * 1024ull * 1024ull;
+    std::string json;
+    clrop::Document doc;
+    std::wstring error;
+    if (!ReadFileBytesNoFollowLimitedWin32(sidecar, maxSidecarBytes, json) ||
+        !clrop::ParseClropFromJson(json, doc, error)) {
+        image.annotationNoticeId = L"readonly.image.annotations_read_failed";
+        return;
+    }
+    if (doc.pdfId.size != bytes.size() || doc.pdfId.pageCount != 1 ||
+        doc.pdfId.sha256.size() != 64 ||
+        (!doc.pages.empty() && (doc.pages.size() != 1 || doc.pages.front().page != 0))) {
+        image.annotationNoticeId = L"readonly.image.annotations_mismatch";
+        return;
+    }
+    if (doc.pages.empty() || doc.pages.front().items.empty()) return;
+
+    // Bind to the same encoded bytes used by WIC, even if the path later changes.
+    core_hash::Sha256 hash;
+    hash.Update(bytes.data(), bytes.size());
+    const auto digest = hash.Finalize();
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < digest.size(); ++i) {
+        if (doc.pdfId.sha256[2 * i] != hex[digest[i] >> 4] ||
+            doc.pdfId.sha256[2 * i + 1] != hex[digest[i] & 15]) {
+            image.annotationNoticeId = L"readonly.image.annotations_mismatch";
+            return;
+        }
+    }
+    image.annotations = std::move(doc.pages.front().items);
 }
 
 [[nodiscard]] HBITMAP CreateLevelBitmap(int width, int height, uint32_t** bits) {
@@ -122,6 +175,89 @@ private:
     HBITMAP bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &memory, nullptr, 0);
     *bits = static_cast<uint32_t*>(memory);
     return bitmap;
+}
+
+struct PaintBuffer {
+    explicit PaintBuffer(HDC target, int width, int height) :
+        dc(CreateCompatibleDC(target)), bitmap(CreateLevelBitmap(width, height, &pixels)) {
+        if (dc && bitmap) previous = SelectObject(dc, bitmap);
+    }
+    ~PaintBuffer() {
+        if (Ready()) SelectObject(dc, previous);
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+    }
+    PaintBuffer(const PaintBuffer&) = delete;
+    PaintBuffer& operator=(const PaintBuffer&) = delete;
+    [[nodiscard]] bool Ready() const { return previous && previous != HGDI_ERROR && pixels; }
+
+    uint32_t* pixels = nullptr;
+    HDC dc = nullptr;
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ previous = nullptr;
+};
+
+[[nodiscard]] POINT OrientPixel(POINT point, LONG width, LONG height, unsigned int orientation) {
+    const LONG x = point.x, y = point.y;
+    switch (orientation) {
+        case 2: return {width - 1 - x, y};
+        case 3: return {width - 1 - x, height - 1 - y};
+        case 4: return {x, height - 1 - y};
+        // WIC applies the horizontal flip before the rotation in cases 5 and 7.
+        case 5: return {height - 1 - y, width - 1 - x};
+        case 6: return {height - 1 - y, x};
+        case 7: return {y, x};
+        case 8: return {y, width - 1 - x};
+        default: return point;
+    }
+}
+
+void PaintImageOverlay(HDC target, const RECT& imageRect, const RECT& visible, const DecodedImage& image) {
+    if (image.orientation == 1) {
+        DrawImageAnnotations(target, imageRect, image.annotationWidthPt, image.annotationHeightPt, image.annotations);
+        return;
+    }
+
+    // Put just the visible pixels back in the editor's original orientation,
+    // paint at the current zoom, then apply the same EXIF transform as WIC.
+    const LONG width = imageRect.right - imageRect.left;
+    const LONG height = imageRect.bottom - imageRect.top;
+    const LONG rawWidth = image.orientation >= 5 ? height : width;
+    const LONG rawHeight = image.orientation >= 5 ? width : height;
+    const auto inverse = image.orientation == 6 ? 8 : image.orientation == 8 ? 6 : image.orientation;
+    const RECT area{visible.left - imageRect.left, visible.top - imageRect.top,
+                    visible.right - imageRect.left, visible.bottom - imageRect.top};
+    const LONG displayWidth = area.right - area.left;
+    const LONG displayHeight = area.bottom - area.top;
+    const POINT first = OrientPixel({area.left, area.top}, width, height, inverse);
+    const POINT last = OrientPixel({area.right - 1, area.bottom - 1}, width, height, inverse);
+    const RECT rawArea{std::min(first.x, last.x), std::min(first.y, last.y),
+                       std::max(first.x, last.x) + 1, std::max(first.y, last.y) + 1};
+    const LONG copyWidth = rawArea.right - rawArea.left;
+    const LONG copyHeight = rawArea.bottom - rawArea.top;
+    PaintBuffer displayed(target, displayWidth, displayHeight);
+    PaintBuffer original(target, copyWidth, copyHeight);
+    if (!displayed.Ready() || !original.Ready() ||
+        !BitBlt(displayed.dc, 0, 0, displayWidth, displayHeight, target, visible.left, visible.top, SRCCOPY) ||
+        !GdiFlush()) return;
+
+    const auto copyOriented = [&](bool toOriginal) {
+        for (LONG y = 0; y < copyHeight; ++y) {
+            for (LONG x = 0; x < copyWidth; ++x) {
+                const POINT point = OrientPixel({x + rawArea.left, y + rawArea.top}, rawWidth, rawHeight, image.orientation);
+                auto& displayPixel = displayed.pixels[static_cast<size_t>(point.y - area.top) * displayWidth + point.x - area.left];
+                auto& originalPixel = original.pixels[static_cast<size_t>(y) * copyWidth + x];
+                if (toOriginal) originalPixel = displayPixel;
+                else displayPixel = originalPixel;
+            }
+        }
+    };
+    copyOriented(true);
+    const RECT rawRect{-rawArea.left, -rawArea.top, rawWidth - rawArea.left, rawHeight - rawArea.top};
+    DrawImageAnnotations(original.dc, rawRect, image.annotationWidthPt, image.annotationHeightPt, image.annotations);
+    if (!GdiFlush()) return;
+    copyOriented(false);
+    BitBlt(target, visible.left, visible.top, displayWidth, displayHeight, displayed.dc, 0, 0, SRCCOPY);
 }
 
 // Each level halves the previous one with a box filter, so drawing never
@@ -208,6 +344,14 @@ std::shared_ptr<const DecodedImage> DecodeImageFile(const std::wstring& path, st
     }
     image->sourceWidth = static_cast<int>(width);
     image->sourceHeight = static_cast<int>(height);
+    double dpiX = 0.0, dpiY = 0.0;
+    if (FAILED(frame->GetResolution(&dpiX, &dpiY)) || !std::isfinite(dpiX) ||
+        !std::isfinite(dpiY) || dpiX <= 0.0 || dpiY <= 0.0) {
+        dpiX = kDpi;
+        dpiY = kDpi;
+    }
+    image->annotationWidthPt = width * 72.0 / dpiX;
+    image->annotationHeightPt = height * 72.0 / dpiY;
 
     IWICBitmapSource* current = frame.Get();
     ComPtr<IWICBitmapScaler> scaler;
@@ -233,10 +377,12 @@ std::shared_ptr<const DecodedImage> DecodeImageFile(const std::wstring& path, st
     }
     current = converter.Get();
     ComPtr<IWICBitmapFlipRotator> rotator;
-    const WICBitmapTransformOptions transform = OrientationTransform(frame.Get());
+    const auto orientation = ReadOrientation(frame.Get());
+    const WICBitmapTransformOptions transform = OrientationTransform(orientation);
     if (transform != WICBitmapTransformRotate0 && SUCCEEDED(factory->CreateBitmapFlipRotator(rotator.Put())) &&
         SUCCEEDED(rotator->Initialize(current, transform))) {
         current = rotator.Get();
+        image->orientation = orientation;
     }
     if (FAILED(current->GetSize(&width, &height)) || width == 0 || height == 0 ||
         static_cast<unsigned long long>(width) * height > kMaximumDisplayPixels + width + height) {
@@ -277,6 +423,11 @@ std::shared_ptr<const DecodedImage> DecodeImageFile(const std::wstring& path, st
     }
     image->width = static_cast<int>(width);
     image->height = static_cast<int>(height);
+    try {
+        LoadImageAnnotations(path, bytes, *image);
+    } catch (...) {
+        image->annotationNoticeId = L"readonly.image.annotations_read_failed";
+    }
     while (std::max(image->levels.back().width, image->levels.back().height) > kMinimumLevelEdge) {
         if (!AddHalfLevel(*image)) break;
     }
@@ -314,6 +465,16 @@ void ImagePreview::SetImage(std::shared_ptr<const DecodedImage> image, std::wstr
 }
 
 void ImagePreview::Clear() { SetImage(nullptr, L""); }
+
+void ImagePreview::SetAnnotationsVisible(bool visible) {
+    if (showAnnotations_ == visible) return;
+    showAnnotations_ = visible;
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool ImagePreview::HasAnnotations() const noexcept {
+    return image_ && !image_->annotations.empty();
+}
 
 void ImagePreview::SetVisible(bool visible) {
     if (hwnd_) ShowWindow(hwnd_, visible ? SW_SHOW : SW_HIDE);
@@ -456,10 +617,11 @@ void ImagePreview::Paint(HDC target) {
                 const bool shrinking = scaleX > 1.0 || scaleY > 1.0;
                 SetStretchBltMode(paint, shrinking ? HALFTONE : COLORONCOLOR);
                 SetBrushOrgEx(paint, 0, 0, nullptr);
-                StretchBlt(paint, destLeft, destTop, destRight - destLeft, destBottom - destTop,
-                           source, sourceLeft, sourceTop, sourceRight - sourceLeft, sourceBottom - sourceTop, SRCCOPY);
+                const bool painted = StretchBlt(paint, destLeft, destTop, destRight - destLeft, destBottom - destTop,
+                           source, sourceLeft, sourceTop, sourceRight - sourceLeft, sourceBottom - sourceTop, SRCCOPY) != FALSE;
                 SelectObject(source, old);
                 DeleteDC(source);
+                if (painted && showAnnotations_ && HasAnnotations()) PaintImageOverlay(paint, rect, visible, *image_);
             }
         }
     } else if (!message_.empty()) {
@@ -499,6 +661,9 @@ LRESULT ImagePreview::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
         case WM_ERASEBKGND:
             return 1;
+        case WM_PRINTCLIENT:
+            if (wParam) Paint(reinterpret_cast<HDC>(wParam));
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC dc = BeginPaint(hwnd_, &ps);

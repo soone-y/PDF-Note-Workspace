@@ -622,13 +622,14 @@ def find_palette_regressions() -> list[str]:
             "SetPaletteSettingsColor": "settings dialog must allow directly editing a palette slot color",
             "UpdatePaletteSettingsFromHex": "color creation must remain inline in the settings palette page",
             "palette_active::Save(ctx->active, colors)": "valid palette changes must be committed through the protected snapshot store",
-            "if (ctx->colorPickerPurpose) return true": "single-color selection must never auto-save the annotation palette",
-            "ReadPaletteEditorColor": "auto-save must reject incomplete or inconsistent input",
-            "kPaletteAutoSaveTimer": "numeric palette changes must have an owned debounce timer",
+            "if (ctx->colorPickerPurpose || ctx->eyedropperActive": "single-color selection must not apply annotation palette changes",
+            "if (!ValidatePaletteSettingsEditor(page, ctx)) return;": "applying palette changes must reject incomplete or inconsistent input",
+            "if (id == IDC_PALETTE_APPLY && code == BN_CLICKED) { ApplyPaletteDraft(hWnd, ctx);": "palette drafts must have an explicit apply action",
+            'L"settings.palette.commit.discard_confirm"': "closing a palette draft must ask before discarding edits",
             "ui::color_gradient::Create": "gradient color creation must be embedded in the palette page",
         },
         "src/settings/settings_shell.cppinc": {
-            "FlushPaletteAutoSave": "settings dialog must finish pending palette saves without saving other tab drafts",
+            "if (!CanClosePaletteEditor(ctx->childPalette, ctx->paletteCtx.get())) return false;": "closing settings must respect the palette discard confirmation",
             "PublishUnifiedPalette": "saved palette changes must refresh application state",
             "IsUnifiedColorSelection": "independent color selection must not implicitly save the annotation palette",
         },
@@ -985,7 +986,10 @@ def find_textbox_commit_layout_regressions() -> list[str]:
     errors: list[str] = []
     required_by_file = {
         "src/pdf_view/view_constants.h": {
-            "kTextBoxGlyphOverhangPadPx = 2": "TextBox measurement must keep a right-edge glyph overhang allowance",
+            "kTextBoxGlyphOverhangPadPx = annotation_text::kGlyphOverhangPad": "TextBox measurement must use the renderer's right-edge glyph overhang allowance",
+        },
+        "src/ui/annotation_text_raster.h": {
+            "kGlyphOverhangPad = 2": "TextBox rendering and measurement must keep a right-edge glyph overhang allowance",
         },
         "src/pdf_view/pdf_view.cpp": {
             "NormalizeTextBoxTextForCommit": "TextBox commit/save must normalize trailing CR/LF before persisting text",
@@ -1157,11 +1161,15 @@ def find_pdf_textbox_visibility_regressions() -> list[str]:
     required_by_file = {
         "src/pdf_view/navigation.cppinc": {
             "EnsureEditingTextBoxVisible": "PDF TextBox editing must have a dedicated visibility helper",
-            "kEditVisibleMarginPx = 24": "PDF TextBox editing visibility must keep a viewport margin",
+            "InlineCaretClientPoint(caret, &lineHeight)": "PDF TextBox editing must follow the visible caret",
+            "RevealAxisDelta": "PDF TextBox editing must use stable per-axis scroll calculations",
             "GetEditingTextBoxClientRect(&r)": "visibility helper must measure the active edit box in client coordinates",
             "ClampPdfScroll(viewH, viewW)": "visibility helper must clamp scroll and update scrollbars after moving the viewport",
             "PdfTextBoxEditVisibility": "visibility helper must be traceable for field diagnosis",
             "InvalidateRect(hwnd, nullptr, FALSE);": "visibility helper must repaint after automatic scrolling",
+        },
+        "src/pdf_view/text_edit_view_follow.h": {
+            "kRevealMarginPx = 24": "PDF TextBox editing visibility must keep room near the viewport edge",
         },
         "src/pdf_view/annotation_edit.cppinc": {
             "EnsureEditingTextBoxVisible(hwnd, L\"begin_text_edit\")": "editing an existing TextBox must reveal the box after initial measurement",
@@ -1390,7 +1398,8 @@ def find_slide_crop_export_regressions() -> list[str]:
             "page[left:bottom:right:top]": "invalid crop syntax must fail with a clear local message",
         },
         "src/ui/dialogs/export_dialog.cpp": {
-            "1[0:0:360:540]": "export dialog must expose the manual crop-page syntax in its example text",
+            'SetWindowTextW(ctx->labelPageExample, localization::Text(L"export.page_spec_example").c_str())':
+                "export dialog must show the localized manual page-spec example",
         },
     }
     for rel, needles in required_by_file.items():
@@ -1399,7 +1408,14 @@ def find_slide_crop_export_regressions() -> list[str]:
         for needle, message in needles.items():
             if needle not in text:
                 errors.append(f"{rel}: {message}")
+    for locale in ("ja", "en"):
+        rel = f"locales/{locale}.json"
+        catalog = json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        example = catalog.get("export.page_spec_example", "")
+        if not isinstance(example, str) or "1[0:0:360:540]" not in example:
+            errors.append(f"{rel}: page-spec example must show the manual crop-page syntax")
     return errors
+
 
 def find_note_placement_regressions() -> list[str]:
     errors: list[str] = []
@@ -1492,12 +1508,6 @@ def find_link_workflow_regressions() -> list[str]:
             "if (ctrlAltClick && !g_linkPending.active)": "Ctrl+Alt link activation must not interfere with link creation mode",
             "HandleLinkIdJump(*linkId, GetParent(hWnd), g_currentNotePath, idx)": "Ctrl+Alt click must use the shared internal-link jump resolver",
         },
-        "src/pdf_view/input.cppinc": {
-            "RecordAnnotAdd(static_cast<int>(g_annots.size() - 1), g_annots.back());": "PDF link endpoints must enter annotation undo history",
-            "MarkAnnotsDirty(GetParent(hwnd));": "PDF link endpoints must enter the recoverable annotation stage path",
-            "RememberPendingLinkPdfPath(CurrentLogicalPdfPath());": "PDF link endpoints must remain tracked across a PDF switch",
-            "FinalizePendingLinkModeIfReady(owner);": "PDF link completion must use the shared cross-view finalizer",
-        },
         "src/pdf_view/annotation_edit.cppinc": {
             "DiscardPendingLinkAnnotHistory(linkId);": "canceling a pending PDF link must not leave undo history that resurrects an endpoint",
             "InvalidatePendingAnnotStageCommands(CurrentLogicalPdfPath());": "canceling a pending PDF link must checkpoint its removed endpoint rather than stale add commands",
@@ -1525,14 +1535,15 @@ def find_link_workflow_regressions() -> list[str]:
             remember_pdf_pos < 0):
         errors.append("src/bridge/pending_link_mode.cpp: pending link workflow must keep explicit start, finalize, cancel, and PDF-switch paths")
     pdf_input_text = (REPO_ROOT / "src/pdf_view/input.cppinc").read_text(encoding="utf-8", errors="ignore")
-    pdf_link_create_pos = pdf_input_text.find("if (g_linkPending.active && !g_linkPending.id.empty()")
-    pdf_link_add_pos = pdf_input_text.find("RecordAnnotAdd(", pdf_link_create_pos)
-    pdf_link_dirty_pos = pdf_input_text.find("MarkAnnotsDirty(GetParent(hwnd));", pdf_link_add_pos)
-    pdf_link_track_pos = pdf_input_text.find("RememberPendingLinkPdfPath(CurrentLogicalPdfPath());", pdf_link_dirty_pos)
-    pdf_link_finalize_pos = pdf_input_text.find("FinalizePendingLinkModeIfReady(owner);", pdf_link_track_pos)
-    if (pdf_link_create_pos < 0 or pdf_link_add_pos < pdf_link_create_pos or
-            pdf_link_dirty_pos < pdf_link_add_pos or pdf_link_track_pos < pdf_link_dirty_pos or
-            pdf_link_finalize_pos < pdf_link_track_pos):
+    _, branch_start, after_start = pdf_input_text.partition(
+        "        if (canAnnotate && g_linkPending.active && !g_linkPending.id.empty()"
+    )
+    endpoint, branch_end, _ = after_start.partition("\n        }")
+    add_pos = endpoint.find("RecordAnnotAdd(static_cast<int>(g_annots.size() - 1), g_annots.back());")
+    dirty_pos = endpoint.find("MarkAnnotsDirty(GetParent(hwnd));")
+    track_pos = endpoint.find("RememberPendingLinkPdfPath(CurrentLogicalPdfPath());")
+    finalize_pos = endpoint.find("FinalizePendingLinkModeIfReady(owner);")
+    if not branch_start or not branch_end or not 0 <= add_pos < dirty_pos < track_pos < finalize_pos:
         errors.append("src/pdf_view/input.cppinc: every PDF link endpoint must enter history, dirty stage tracking, and the shared finalizer in that order")
     input_text = (REPO_ROOT / "src/note_view/note_view_input_proc.cppinc").read_text(encoding="utf-8", errors="ignore")
     dblclk_pos = input_text.find("case WM_LBUTTONDBLCLK")

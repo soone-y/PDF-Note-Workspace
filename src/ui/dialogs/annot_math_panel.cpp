@@ -1,6 +1,8 @@
 #include "ui/dialogs/annot_math_panel.h"
+#include "core/clipboard_text.h"
 
 #include "core/app_core.h"
+#include "core/annot_command_apply.h"
 #include "core/localization.h"
 #include "core/font_list.h"
 #include "core/annotation_page_target.h"
@@ -158,7 +160,7 @@ std::wstring AnnotTextSnippet(const std::wstring& text) {
 
 std::wstring AnnotListLabel(const Annotation& ann) {
     std::wstring page = (ann.pageIndex >= 0) ? (L"P" + std::to_wstring(static_cast<long long>(ann.pageIndex) + 1)) : L"P?";
-    if (g_pdf.kind == DocKind::Pdf && (ann.pageIndex < 0 || ann.pageIndex >= g_pdf.pageCount))
+    if (g_pdf.kind != DocKind::None && (ann.pageIndex < 0 || ann.pageIndex >= g_pdf.pageCount))
         page += L" " + localization::Text(L"annotation.inspector.page_outside");
     std::wstring label = page + L" " + AnnotTypeLabel(ann);
     if (ann.type == Annotation::Type::TextBox || ann.type == Annotation::Type::MathBox) {
@@ -210,29 +212,7 @@ std::wstring CopyableAnnotText(const Annotation& ann) {
 }
 
 bool CopyTextToClipboard(HWND owner, const std::wstring& text) {
-    if (text.empty() || !OpenClipboard(owner)) return false;
-    EmptyClipboard();
-    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!memory) {
-        CloseClipboard();
-        return false;
-    }
-    void* dst = GlobalLock(memory);
-    if (!dst) {
-        GlobalFree(memory);
-        CloseClipboard();
-        return false;
-    }
-    std::memcpy(dst, text.c_str(), bytes);
-    GlobalUnlock(memory);
-    if (!SetClipboardData(CF_UNICODETEXT, memory)) {
-        GlobalFree(memory);
-        CloseClipboard();
-        return false;
-    }
-    CloseClipboard();
-    return true;
+    return !text.empty() && clipboard_text::SetUnicodeText(owner, text);
 }
 
 void AddPointToAnnotBounds(double x,
@@ -431,7 +411,7 @@ void SetAnnotInspectorEditable(HWND hWnd, AnnotInspectorCtx* ctx, bool editable)
 
 bool ApplyAnnotInspectorAll(HWND hWnd, AnnotInspectorCtx* ctx, bool showValidation) {
     if (!ctx || ctx->initializing || !ctx->editable) return true;
-    if (g_pdf.kind != DocKind::Pdf || CurrentLogicalPdfPath() != ctx->documentPath) {
+    if (g_pdf.kind == DocKind::None || CurrentLogicalPdfPath() != ctx->documentPath) {
         if (showValidation) ShowInspectorValidation(hWnd, kAnnotInspectorApply,
             localization::Text(L"annotation.inspector.document_changed").c_str());
         return false;
@@ -1158,7 +1138,7 @@ bool SyncTextBoxToolFontFromAnnotationIndex(int index) {
 void UpdateAnnotPanelSummary() {
     if (!g_hAnnotSummary) return;
     const wchar_t* key = L"annotation.status.saved";
-    if (g_pdf.kind != DocKind::Pdf) {
+    if (g_pdf.kind == DocKind::None) {
         key = L"annotation.status.no_pdf";
     } else if (g_annotsDirty) {
         key = L"annotation.status.unsaved";
@@ -1204,6 +1184,8 @@ void SelectAnnotPanelAnnotationByIndex(int index, bool reveal) {
     }
     s_selectedAnnotId = g_annots[static_cast<size_t>(index)].id;
     if (g_hAnnotList) {
+        // LB_SETCURSEL can scroll and draw before LB_SETTOPINDEX restores the view.
+        const ui::ListBoxUpdate update(g_hAnnotList);
         const auto top = SendMessageW(g_hAnnotList, LB_GETTOPINDEX, 0, 0);
         SendMessageW(g_hAnnotList, LB_SETCURSEL, static_cast<WPARAM>(index), 0);
         if (reveal) SendMessageW(g_hAnnotList, LB_SETTOPINDEX, static_cast<WPARAM>(index), 0);
@@ -1335,10 +1317,14 @@ bool ShowAnnotPanelContextMenu(HWND owner, POINT screenPt) {
         const int index = static_cast<int>(LOWORD(hit));
         const bool outside = HIWORD(hit) != 0;
         if (outside || index < 0 || index >= static_cast<int>(g_annots.size())) return false;
-        SelectAnnotPanelAnnotationByIndex(index);
-        (void)SyncTextBoxToolFontFromAnnotationIndex(index);
-        UpdateAnnotPanelSummary();
+        // Leaving the PDF may commit an inline edit and rebuild or reorder the
+        // list. Select the originally clicked annotation after that rebuild.
+        const std::wstring id = g_annots[static_cast<size_t>(index)].id;
         SetFocus(g_hAnnotList);
+        const int currentIndex = FindAnnotIndexByIdInList(g_annots, id);
+        if (currentIndex < 0) return false;
+        SelectAnnotPanelAnnotationByIndex(currentIndex);
+        (void)SyncTextBoxToolFontFromAnnotationIndex(currentIndex);
     } else {
         GetCursorPos(&screenPt);
     }

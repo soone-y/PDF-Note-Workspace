@@ -34,6 +34,8 @@ struct ExportDialogResult {
     // The unified export dialog validates this user-selected destination before
     // any output begins.  An empty value is retained only for legacy callers.
     std::wstring outputPath;
+    // ZIP uses the unified save/execute path without becoming a PDF/note reservation.
+    std::optional<workspace_zip::Selection> zip;
 };
 
 bool ShowUnifiedExportDialog(HWND owner, ExportDialogKind preset, std::vector<ExportDialogResult>& out);

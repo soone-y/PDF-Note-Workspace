@@ -1,5 +1,7 @@
 #include "hash.h"
+#include "core/annotation_sidecar_path.h"
 #include "core/file_sha256.h"
+#include "core/pdf_handle_read.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -113,46 +115,11 @@ void StoreCachedPdfId(const std::wstring& key,
     }
 }
 
-std::wstring ToExtendedPathIfAbsolute(const std::wstring& path) {
-    if (path.rfind(L"\\\\?\\", 0) == 0) return path;
-    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\') {
-        return std::wstring(L"\\\\?\\UNC\\") + path.substr(2);
-    }
-    if (path.size() >= 3 && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) {
-        return std::wstring(L"\\\\?\\") + path;
-    }
-    return path;
-}
-
-int GetPdfBlockFromHandle(void* param,
-                          unsigned long position,
-                          unsigned char* outBuffer,
-                          unsigned long size) {
-    if (!param || !outBuffer || size == 0) return 0;
-    HANDLE h = reinterpret_cast<HANDLE>(param);
-    if (!h || h == INVALID_HANDLE_VALUE) return 0;
-
-    OVERLAPPED ov{};
-    ov.Offset = static_cast<DWORD>(position);
-    ov.OffsetHigh = static_cast<DWORD>(static_cast<unsigned long long>(position) >> 32);
-    DWORD read = 0;
-    if (ReadFile(h, outBuffer, size, &read, &ov)) {
-        return (read == size) ? 1 : 0;
-    }
-    DWORD e = GetLastError();
-    if (e == ERROR_IO_PENDING) {
-        if (GetOverlappedResult(h, &ov, &read, TRUE)) {
-            return (read == size) ? 1 : 0;
-        }
-    }
-    return 0;
-}
-
 bool TryPopulatePdfFastFingerprint(const std::wstring& pdfPath, clrop::PdfId* out) {
     if (!out || pdfPath.empty()) return false;
     out->path = pdfPath;
 
-    std::wstring openPath = ToExtendedPathIfAbsolute(pdfPath);
+    std::wstring openPath = pdf_handle_read::ToExtendedPathIfAbsolute(pdfPath);
     HANDLE hFile = CreateFileW(openPath.c_str(),
                                GENERIC_READ,
                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -174,7 +141,7 @@ bool TryPopulatePdfFastFingerprint(const std::wstring& pdfPath, clrop::PdfId* ou
 
     FPDF_FILEACCESS access{};
     access.m_FileLen = static_cast<unsigned long>(size.QuadPart);
-    access.m_GetBlock = GetPdfBlockFromHandle;
+    access.m_GetBlock = pdf_handle_read::GetBlock;
     access.m_Param = reinterpret_cast<void*>(hFile);
 
     std::lock_guard<std::recursive_mutex> pdfiumLock(g_pdfiumMutex);
@@ -235,7 +202,11 @@ clrop::PdfId ComputePdfFastId(const std::wstring& pdfPath) {
         }
     }
 
-    (void)TryPopulatePdfFastFingerprint(pdfPath, &id);
+    if (annotation_sidecar::IsImageSource(pdfPath)) {
+        if (haveMeta && size > 0) id.pageCount = 1;
+    } else {
+        (void)TryPopulatePdfFastFingerprint(pdfPath, &id);
+    }
 
     if (haveMeta) {
         StoreCachedPdfId(NormalizePathKey(pdfPath), size, mtimeMs, id, /*hasStrongHash=*/false);
@@ -244,6 +215,12 @@ clrop::PdfId ComputePdfFastId(const std::wstring& pdfPath) {
 }
 
 clrop::PdfId ComputePdfId(const std::wstring& pdfPath) {
+    if (annotation_sidecar::IsImageSource(pdfPath)) {
+        // Recheck the full image even when its timestamp and size were preserved.
+        auto id = ComputePdfFastId(pdfPath);
+        if (id.pageCount == 1) (void)ComputeFileSha256(pdfPath, &id.sha256);
+        return id;
+    }
     clrop::PdfId id;
     id.path = pdfPath;
 

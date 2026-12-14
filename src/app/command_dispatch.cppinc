@@ -2,6 +2,8 @@
 // NOTE: This file is intentionally included by src/main.cpp to keep the build as a
 // single translation unit while physically splitting responsibilities.
 
+#include "core/browser_handoff.h"
+
 static void DismissNoteInputAssistNotice(HWND owner) {
     for (const wchar_t* key : {L"note.input_assist.need_body", L"note.input_assist.markdown_only",
                               L"note.input_assist.finish_ime", L"note.input_assist.insert_failed"}) {
@@ -949,6 +951,9 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
     case ID_FILE_EXPORT_NOTE_TEXT:
     case ID_FILE_EXPORT_NOTE_MARKUP:
     case ID_FILE_EXPORT_NOTE_HTML:
+    case ID_FILE_EXPORT_ZIP_LECTURE:
+    case ID_FILE_EXPORT_ZIP_SESSION:
+    case ID_FILE_EXPORT_ZIP_OPEN_FILES:
         if (export_commands::Run(hWnd, id, g_config, g_pdf.pages,
                                  CurrentLogicalPdfDocument() != nullptr, !g_currentNotePath.empty())) {
             RefreshMainMenuBar(hWnd);
@@ -1542,6 +1547,11 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
         break;
     case ID_SETTINGS_GENERAL:
         ShowGeneralSettingsDialog(hWnd);
+        break;
+    case ID_SETTINGS_BROWSER_HANDOFF:
+        if (!IsSaveTransactionRunning() && !browser_handoff::SetEnabled(!browser_handoff::Enabled())) {
+            ShowSoftNotice(hWnd, localization::Text(L"settings.browser_handoff.save_failed"), SoftNoticeKind::Warning);
+        }
         break;
     case ID_SETTINGS_BOTTOM_PANE:
         ShowBottomPaneSettingsDialog(hWnd);

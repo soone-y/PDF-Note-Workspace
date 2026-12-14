@@ -77,8 +77,8 @@ void BlockedExternally(const fs::path& path, bool writesOnly = false) {
     CloseHandle(child.hProcess);
     if (wait != WAIT_OBJECT_0 || !gotCode || code != 0) std::cerr << "External probe wait=" << wait << " exit=" << code << '\n';
     Check(wait == WAIT_OBJECT_0 && gotCode && code == 0, writesOnly
-        ? "PDF reader still denies external writes during source-protection rebind"
-        : "external process cannot mutate protected original (PDF writes included)");
+        ? "Document source protection denies external writes"
+        : "external process cannot mutate protected original");
 }
 void FreeToMove(const fs::path& path) {
     const auto moved = fs::path(path.wstring() + L".closed-move");
@@ -103,7 +103,7 @@ int SingleExternalOperation(const std::wstring& mode, const fs::path& path) {
         CloseHandle(reader); return 0;
     }
     if (mode == L"--write-only") {
-        // Notes and images permit external writers; this must stay silent.
+        // Notes permit external writers; this must stay silent.
         HANDLE writer = CreateFileW(path.c_str(), GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -249,6 +249,8 @@ void ExpandedNoticeTests(const fs::path& root) {
     notice = WaitForProtectionNotice();
     Check(notice && notice->kind == Kind::Document && notice->fileName == L"figure.png",
         "blocked move of an open image is explained");
+    BlockedExternally(image, true);
+    Check(Read(image) == "image bytes", "an image being annotated cannot change through an external writer");
     ReleaseDocumentOpenLock(image);
 
     noticeCooldown = {};

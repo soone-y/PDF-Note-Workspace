@@ -11,6 +11,7 @@
 
 #include "core/app_core.h"
 #include "core/atomic_write.h"
+#include "core/explorer_path_text.h"
 #include "core/workspace_layout.h"
 #include "core/workspace_relocation.h"
 #include "workspace/operation_record_store.h"
@@ -280,6 +281,13 @@ int main() {
     const fs::path missing = root / L"missing.txt";
     Expect(!PathExistsWin32(missing), "missing local path is reported absent");
     Expect(!RegularFileExistsWin32(missing), "missing local file is not reported regular");
+
+    // Clipboard paths paste into File Explorer's address bar.
+    using explorer_path_text::ForPaste;
+    Expect(ForPaste(LR"(\\?\C:\授業 資料\a.pdf)") == LR"(C:\授業 資料\a.pdf)", "extended local prefix is removed");
+    Expect(ForPaste(LR"(\\?\UNC\server\share\a.pdf)") == LR"(\\server\share\a.pdf)", "extended UNC prefix becomes a UNC path");
+    Expect(ForPaste(L"C:/work/notes/a.clro\r\n") == LR"(C:\work\notes\a.clro)", "slashes and trailing line breaks are normalized");
+    Expect(ForPaste(LR"(\\server\share)") == LR"(\\server\share)", "plain UNC path is kept");
 
     std::error_code ec;
     fs::remove_all(root, ec);

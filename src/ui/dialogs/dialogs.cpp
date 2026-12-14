@@ -1,5 +1,7 @@
 #include "ui/dialogs/dialogs.h"
+#include "core/clipboard_text.h"
 #include "ui/core/main_window_api.h"
+#include "core/explorer_path_text.h"
 #include "core/localization.h"
 #include "core/preview_trace.h"
 #include "core/secure_memory.h"
@@ -146,24 +148,12 @@ static LRESULT CALLBACK NewLectureDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LP
         return 0;
     }
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
         if (DrawThemeButton(dis)) return TRUE;
@@ -293,24 +283,12 @@ static LRESULT CALLBACK SimpleInputDlgProc(HWND hWnd, UINT msg, WPARAM wParam, L
         return 0;
     }
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
         if (DrawThemeButton(dis)) return TRUE;
@@ -621,24 +599,12 @@ static LRESULT CALLBACK CreateNameDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LP
         return 0;
     }
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
         if (DrawThemeButton(dis)) return TRUE;
@@ -1380,24 +1346,12 @@ static LRESULT CALLBACK SelectPathDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LP
         return 0;
     }
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
         if (DrawThemeButton(dis)) return TRUE;
@@ -1585,24 +1539,12 @@ static LRESULT CALLBACK RestoreBackupDlgProc(HWND hWnd, UINT msg, WPARAM wParam,
         return 0;
     }
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
         if (DrawThemeButton(dis)) return TRUE;
@@ -1863,7 +1805,7 @@ static void AppendCompactPathsToMessage(HWND anchor, int maxWidthPx, std::wstrin
     }
 }
 
-static std::wstring FullPathsForClipboard(const std::vector<SilentDialogPath>& paths) {
+static std::wstring FullPathsForTooltip(const std::vector<SilentDialogPath>& paths) {
     std::wstring text;
     const size_t count = std::min(paths.size(), kSilentDialogMaxPaths);
     for (size_t i = 0; i < count; ++i) {
@@ -1880,7 +1822,7 @@ static int DialogScale(HWND hWnd, int pxAt96Dpi);
 
 static void AddSilentDialogPathTooltip(SilentDialogState* ctx, HINSTANCE instance) {
     if (!ctx || !ctx->hwnd || !ctx->editMessage || ctx->options.paths.empty()) return;
-    ctx->pathTooltipText = FullPathsForClipboard(ctx->options.paths);
+    ctx->pathTooltipText = FullPathsForTooltip(ctx->options.paths);
     if (ctx->pathTooltipText.empty()) return;
 
     ctx->pathTooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
@@ -1911,29 +1853,50 @@ static void AddSilentDialogPathTooltip(SilentDialogState* ctx, HINSTANCE instanc
 }
 
 static bool CopyTextToClipboard(HWND owner, const std::wstring& text) {
-    if (text.empty()) return false;
-    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!memory) return false;
-    void* destination = GlobalLock(memory);
-    if (!destination) {
-        GlobalFree(memory);
-        return false;
+    return !text.empty() && clipboard_text::SetUnicodeText(owner, text);
+}
+
+// Menu text: '&' would otherwise become a mnemonic marker.
+static std::wstring MenuItemText(const std::wstring& text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (wchar_t ch : text) {
+        if (ch == L'&') out += L'&';
+        out += ch;
     }
-    memcpy(destination, text.c_str(), bytes);
-    GlobalUnlock(memory);
-    if (!OpenClipboard(owner)) {
-        GlobalFree(memory);
-        return false;
+    return out;
+}
+
+// Copies one path in the form File Explorer accepts when pasted.  With more
+// than one path the user picks which one from a menu under the button.
+static void CopySilentDialogPath(SilentDialogState* ctx) {
+    const size_t count = std::min(ctx->options.paths.size(), kSilentDialogMaxPaths);
+    if (count == 0) return;
+    size_t chosen = 0;
+    if (count > 1) {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        const int textWidth = DialogScale(ctx->hwnd, 520);
+        for (size_t i = 0; i < count; ++i) {
+            const auto& path = ctx->options.paths[i];
+            const std::wstring label = path.label.empty() ? localization::Text(L"dialog.path.label") : path.label;
+            const std::wstring text = label + L"  " + CompactDiagnosticPath(ctx->hwnd, textWidth, path.value);
+            AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(i + 1), MenuItemText(text).c_str());
+        }
+        RECT button{};
+        if (ctx->copyPathsButton) GetWindowRect(ctx->copyPathsButton, &button);
+        const int picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                          button.left, button.bottom, 0, ctx->hwnd, nullptr);
+        DestroyMenu(menu);
+        if (picked <= 0 || static_cast<size_t>(picked) > count) return;  // closed without choosing
+        chosen = static_cast<size_t>(picked - 1);
     }
-    EmptyClipboard();
-    if (!SetClipboardData(CF_UNICODETEXT, memory)) {
-        CloseClipboard();
-        GlobalFree(memory);
-        return false;
+    const std::wstring text = explorer_path_text::ForPaste(ctx->options.paths[chosen].value);
+    if (CopyTextToClipboard(ctx->hwnd, text)) {
+        ShowSoftNotice(ctx->hwnd, localization::Text(L"dialog.path.copied"), SoftNoticeKind::Info);
+    } else {
+        ShowSoftNotice(ctx->hwnd, localization::Text(L"dialog.path.copy_failed"), SoftNoticeKind::Warning);
     }
-    CloseClipboard();
-    return true;
 }
 
 static int DialogScale(HWND hWnd, int pxAt96Dpi) {
@@ -2321,11 +2284,7 @@ static LRESULT CALLBACK SilentDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         int id = LOWORD(wParam);
         if (!ctx) break;
         if (id == kSilentDialogIdCopyPaths) {
-            if (CopyTextToClipboard(hWnd, FullPathsForClipboard(ctx->options.paths))) {
-                ShowSoftNotice(hWnd, localization::Text(L"dialog.path.copied"), SoftNoticeKind::Info);
-            } else {
-                ShowSoftNotice(hWnd, localization::Text(L"dialog.path.copy_failed"), SoftNoticeKind::Warning);
-            }
+            CopySilentDialogPath(ctx);
             return 0;
         }
         if (id == IDCANCEL) {

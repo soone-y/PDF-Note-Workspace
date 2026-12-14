@@ -340,7 +340,7 @@ try {
     }
     Case 'integration_reopens_final_edit_and_retains_original_backup' {
         $workspace = Fixture 'integration_success'
-        $original = (Get-FileHash -LiteralPath (Join-Path $workspace 'sample.clrop')).Hash
+        $original = (Get-FileHash -LiteralPath (Join-Path $workspace 'sample.pdf.clrop')).Hash
         $pdf = (Get-FileHash -LiteralPath (Join-Path $workspace 'sample.pdf')).Hash
         Phase 'integrate' $workspace
         if ($pdf -cne (Get-FileHash -LiteralPath (Join-Path $workspace 'sample.pdf')).Hash) { throw 'Integration changed PDF bytes.' }

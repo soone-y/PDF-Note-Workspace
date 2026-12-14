@@ -72,6 +72,17 @@ static bool VerifyTextBoxReeditHoverHitPriority() {
 // Automation only. Measure/reflow and draw the real textbox into owned DIBs;
 // a larger reference canvas exposes ink that a too-small frame would clip.
 static bool RunTextBoxGeometryProbe(std::wstring* trace, std::wstring* outError) {
+    using annotation_text::MeasuredLineEnd;
+    if (MeasuredLineEnd(L"A BC\u3001D", {8, 12, 20, 28, 36, 44}, 0, 28) != 5 ||
+        MeasuredLineEnd(L"AB\u3002\u3001C", {8, 16, 24, 32, 40}, 0, 16) != 4 ||
+        MeasuredLineEnd(L"AB \t\u3002C", {8, 16, 20, 24, 32, 40}, 0, 16) != 5 ||
+        MeasuredLineEnd(L"AB\u3002C", {8, 16, 24, 32}, 0, 3) != 1 ||
+        MeasuredLineEnd(L"A BCD", {8, 12, 20, 28, 36}, 0, 28) != 2 ||
+        annotation_text::FittedLineWidth(L"AB\u3002", 24, 20) != 20 ||
+        annotation_text::FittedLineWidth(L"AB\u3002", 24, 28) != 24) {
+        if (outError) *outError = L"Textbox hanging punctuation changed the wrong line break or width.";
+        return false;
+    }
     struct Canvas {
         HDC dc = nullptr;
         HBITMAP bitmap = nullptr;

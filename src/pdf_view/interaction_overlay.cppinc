@@ -72,7 +72,7 @@ static bool HitTestAdjustedPagePoint(const POINT& adjusted, int& pageIndex,
         }
     }
     if (found < 0) return false;
-    if (g_pdf.kind == DocKind::Pdf && (g_toolMode != ToolMode::Pan || g_linkPending.active) &&
+    if (g_pdf.kind != DocKind::None && (g_toolMode != ToolMode::Pan || g_linkPending.active) &&
         !EnsurePdfPageCoordinates(found)) return false;
     const auto& page = g_pdf.pages[static_cast<size_t>(found)];
     pageIndex = found;
@@ -89,7 +89,7 @@ bool HitTestPagePoint(const POINT& pt, int& pageIndex, double& pdfX, double& pdf
 bool BuildRecoveryPdfTextBox(POINT clientPoint, Annotation *box) {
     int index = -1;
     double x = 0.0, y = 0.0, top = 0.0;
-    if (!box || g_pdf.kind != DocKind::Pdf ||
+    if (!box || g_pdf.kind == DocKind::None ||
         !HitTestAdjustedPagePoint(clientPoint, index, x, y, top) ||
         !EnsurePdfPageCoordinates(index)) return false;
     const auto& rect = g_pdf.pageRects[static_cast<size_t>(index)];
@@ -566,36 +566,6 @@ static double DistPointToSegment2(double px, double py, double x1, double y1, do
     double dx = px - bx;
     double dy = py - by;
     return dx * dx + dy * dy;
-}
-
-static std::vector<POINT> BuildWavePointsPx(const POINT& p1, const POINT& p2, double amplitude, double wavelength) {
-    std::vector<POINT> pts;
-    double dx = static_cast<double>(p2.x - p1.x);
-    double dy = static_cast<double>(p2.y - p1.y);
-    double len = std::hypot(dx, dy);
-    if (len < 1e-3) {
-        pts.push_back(p1);
-        pts.push_back(p2);
-        return pts;
-    }
-    double ux = dx / len;
-    double uy = dy / len;
-    double nx = -uy;
-    double ny = ux;
-    double wl = std::max(4.0, wavelength);
-    double amp = std::max(1.0, amplitude);
-    int steps = static_cast<int>(std::max(2.0, std::ceil(len / (wl / 4.0))));
-    pts.reserve(static_cast<size_t>(steps) + 1);
-    constexpr double kPi = 3.14159265358979323846;
-    for (int i = 0; i <= steps; ++i) {
-        double t = len * static_cast<double>(i) / static_cast<double>(steps);
-        double phase = (2.0 * kPi * t) / wl;
-        double offset = std::sin(phase) * amp;
-        double x = static_cast<double>(p1.x) + ux * t + nx * offset;
-        double y = static_cast<double>(p1.y) + uy * t + ny * offset;
-        pts.push_back(POINT{ static_cast<LONG>(std::lround(x)), static_cast<LONG>(std::lround(y)) });
-    }
-    return pts;
 }
 
 static double ComputeArrowHeadLengthPx(double lineLenPx, int penW) {
@@ -1435,6 +1405,7 @@ static void StartPendingTextBoxMove(HWND hwnd, const POINT& pt) {
     g_pdf.pendingTextBoxHit = false;
     g_pdf.pendingTextBoxIndex = -1;
     ResetTextBoxRapidClickState();
+    SelectAnnotPanelAnnotationByIndex(idx);
     g_pdf.movingAnnot = true;
     g_pdf.movingIndex = idx;
     g_pdf.movingOriginal = g_annots[static_cast<size_t>(idx)];
@@ -1509,10 +1480,12 @@ static void CommitPendingTextBoxEdit(HWND hwnd) {
         return;
     }
     if (RegisterTextBoxRapidClick(ann.pageIndex, ann.x1, ann.y1, ann.x2, ann.y2)) {
+        SelectAnnotPanelAnnotationByIndex(idx);
         CopyTextToClipboard(hwnd, ann.text);
         FinishTextBoxTripleClickCopy(hwnd, false);
         return;
     }
+    ClearAnnotPanelSelection();
     g_annots.erase(g_annots.begin() + idx);
     RefreshAnnotPanel();
     if (g_hPdfView) InvalidateRect(g_hPdfView, nullptr, FALSE);
@@ -2480,32 +2453,7 @@ static std::wstring ReconstructRectSelectionText(std::vector<RectSelectionChar> 
 }
 
 static bool CopyTextToClipboard(HWND hwnd, const std::wstring& text) {
-    if (text.empty()) return false;
-    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!hmem) return false;
-    void* dst = GlobalLock(hmem);
-    if (!dst) {
-        GlobalFree(hmem);
-        return false;
-    }
-    std::memcpy(dst, text.c_str(), bytes);
-    GlobalUnlock(hmem);
-    if (!OpenClipboard(hwnd)) {
-        GlobalFree(hmem);
-        return false;
-    }
-    if (!EmptyClipboard()) {
-        CloseClipboard();
-        GlobalFree(hmem);
-        return false;
-    }
-    if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
-        GlobalFree(hmem);
-        CloseClipboard();
-        return false;
-    }
-    CloseClipboard();
+    if (text.empty() || !clipboard_text::SetUnicodeText(hwnd, text)) return false;
     ShowPdfCopySuccessNotice(hwnd);
     return true;
 }
@@ -3009,30 +2957,25 @@ static bool RemoveTextColorAnnotationsForSelection(HWND hwnd) {
     return true;
 }
 
-static void ShowPdfContextMenu(HWND hwnd, POINT screenPt) {
+static void ShowPdfContextMenu(HWND hwnd, POINT screenPt, POINT clientPt, bool keyboardInvocation,
+                               const std::wstring& browserUrl) {
     const bool editing = g_pdf.editingText;
-
-    if (screenPt.x == -1 && screenPt.y == -1) {
-        GetCursorPos(&screenPt);
-    }
-
-    POINT clientPt = screenPt;
-    ScreenToClient(hwnd, &clientPt);
-    const bool hadPdfSelection = g_pdf.hasSelection;
-    const bool hasPdfSelection = hadPdfSelection && PdfTextSelectionContainsClientPoint(clientPt);
-    if (!editing && hadPdfSelection && !hasPdfSelection) {
+    if (!editing && !keyboardInvocation && g_pdf.hasSelection &&
+        !PdfTextSelectionContainsClientPoint(clientPt)) {
         ClearPdfTextSelection();
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
-    auto resolvePageIndex = [&]() -> int {
-        int pageIndex = GetSelectionPageIndex();
-        if (pageIndex >= 0) return pageIndex;
-        int hitPage = -1;
-        double px = 0.0, py = 0.0, top = 0.0;
-        if (HitTestPagePoint(clientPt, hitPage, px, py, top)) return hitPage;
-        return -1;
-    };
+    int pageIndex = -1;
+    if (!editing && g_pdf.doc) {
+        if (keyboardInvocation) {
+            pageIndex = GetSelectionPageIndex();
+        } else {
+            int hitPage = -1;
+            double px = 0.0, py = 0.0, top = 0.0;
+            if (HitTestPagePoint(clientPt, hitPage, px, py, top)) pageIndex = hitPage;
+        }
+    }
 
     enum : UINT {
         ID_CTX_CUT = 1,
@@ -3040,15 +2983,47 @@ static void ShowPdfContextMenu(HWND hwnd, POINT screenPt) {
         ID_CTX_PASTE,
         ID_CTX_SELECT_ALL,
         ID_CTX_SELECT_NONE,
+        ID_CTX_OPEN_BROWSER,
         ID_CTX_TEXT_COLOR_CLEAR = 90,
         ID_CTX_TEXT_COLOR_BASE = 100
     };
 
-    HMENU menu = CreatePopupMenu();
+    ui::context_menu::PopupMenu menu;
     if (!menu) return;
 
-    auto appendAnnotTools = [&](HMENU targetMenu) {
-        bool added = false;
+    const bool hasPdfSelection = !editing && g_pdf.hasSelection;
+    const bool hasEditSelection = editing && HasEditSelection();
+    const bool hasSelection = hasEditSelection || hasPdfSelection;
+    const bool canPaste = editing && IsClipboardFormatAvailable(CF_UNICODETEXT) != 0;
+    const bool canSelectAll = editing ? !g_pdf.editText.empty() : pageIndex >= 0;
+    auto appendCommand = [&](UINT id, const std::wstring& label, bool enabled) {
+        AppendMenuW(menu.get(), MF_STRING | (enabled ? 0 : MF_GRAYED), id, label.c_str());
+    };
+    appendCommand(ID_CTX_CUT, ContextMenuLabelCut(), hasEditSelection);
+    appendCommand(ID_CTX_COPY, ContextMenuLabelCopy(), hasSelection);
+    appendCommand(ID_CTX_PASTE, ContextMenuLabelPaste(), canPaste);
+    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+    appendCommand(ID_CTX_SELECT_ALL, ContextMenuLabelSelectAll(), canSelectAll);
+    appendCommand(ID_CTX_SELECT_NONE, ContextMenuLabelSelectNone(), hasSelection);
+
+    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+    ui::context_menu::PopupMenu textColorMenu;
+    const std::wstring textColorLabel = ContextMenuLabelTextColor();
+    if (hasPdfSelection && textColorMenu) {
+        AppendMenuW(textColorMenu.get(), MF_STRING, ID_CTX_TEXT_COLOR_CLEAR, ContextMenuLabelClearTextColor().c_str());
+        AppendMenuW(textColorMenu.get(), MF_SEPARATOR, 0, nullptr);
+        for (size_t i = 0; i < g_palette.size(); ++i) {
+            const std::wstring label = TextColorMenuLabel(g_palette[i], i);
+            AppendMenuW(textColorMenu.get(), MF_STRING, ID_CTX_TEXT_COLOR_BASE + static_cast<UINT>(i), label.c_str());
+        }
+    }
+    if (!hasPdfSelection || !menu.AppendSubmenu(textColorMenu, textColorLabel.c_str())) {
+        appendCommand(0, textColorLabel, false);
+    }
+
+    ui::context_menu::PopupMenu annotToolMenu;
+    const std::wstring annotToolLabel = ContextMenuLabelAnnotTool();
+    if (annotToolMenu) {
         for (AnnotToolFamily family : AnnotToolFamilyUiOrder()) {
             const AnnotToolUiState state = AnnotToolFamilyUiStateFor(family);
             if (state == AnnotToolUiState::Hidden) continue;
@@ -3058,59 +3033,33 @@ static void ShowPdfContextMenu(HWND hwnd, POINT screenPt) {
             if (state == AnnotToolUiState::Disabled) flags |= MF_GRAYED;
             if (AnnotToolFamilyForMode(g_toolMode) == family) flags |= MF_CHECKED;
             const std::wstring label = AnnotToolFamilyLabel(family);
-            AppendMenuW(targetMenu, flags, static_cast<UINT_PTR>(command), label.c_str());
-            added = true;
-        }
-        return added;
-    };
-
-    if (editing) {
-        const bool hasEditSelection = HasEditSelection();
-        const bool canPaste = IsClipboardFormatAvailable(CF_UNICODETEXT) != 0;
-        const bool hasText = !g_pdf.editText.empty();
-        AppendMenuW(menu, MF_STRING | (hasEditSelection ? 0 : MF_GRAYED), ID_CTX_CUT, ContextMenuLabelCut().c_str());
-        AppendMenuW(menu, MF_STRING | (hasEditSelection ? 0 : MF_GRAYED), ID_CTX_COPY, ContextMenuLabelCopy().c_str());
-        AppendMenuW(menu, MF_STRING | (canPaste ? 0 : MF_GRAYED), ID_CTX_PASTE, ContextMenuLabelPaste().c_str());
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING | (hasText ? 0 : MF_GRAYED), ID_CTX_SELECT_ALL, ContextMenuLabelSelectAll().c_str());
-        AppendMenuW(menu, MF_STRING | (hasEditSelection ? 0 : MF_GRAYED), ID_CTX_SELECT_NONE, ContextMenuLabelSelectNone().c_str());
-    } else if (hasPdfSelection) {
-        const int pageIndex = resolvePageIndex();
-        AppendMenuW(menu, MF_STRING | (hasPdfSelection ? 0 : MF_GRAYED), ID_CTX_COPY, ContextMenuLabelCopy().c_str());
-        HMENU textColorMenu = CreatePopupMenu();
-        if (textColorMenu) {
-            AppendMenuW(textColorMenu, MF_STRING, ID_CTX_TEXT_COLOR_CLEAR, ContextMenuLabelClearTextColor().c_str());
-            AppendMenuW(textColorMenu, MF_SEPARATOR, 0, nullptr);
-            for (size_t i = 0; i < g_palette.size(); ++i) {
-                const std::wstring label = TextColorMenuLabel(g_palette[i], i);
-                AppendMenuW(textColorMenu, MF_STRING,
-                            ID_CTX_TEXT_COLOR_BASE + static_cast<UINT>(i), label.c_str());
-            }
-            AppendMenuW(menu, MF_POPUP | (hasPdfSelection ? 0 : MF_GRAYED),
-                        reinterpret_cast<UINT_PTR>(textColorMenu), ContextMenuLabelTextColor().c_str());
-        }
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING | (pageIndex >= 0 ? 0 : MF_GRAYED), ID_CTX_SELECT_ALL, ContextMenuLabelSelectAll().c_str());
-        AppendMenuW(menu, MF_STRING | (hasPdfSelection ? 0 : MF_GRAYED), ID_CTX_SELECT_NONE, ContextMenuLabelSelectNone().c_str());
-        HMENU annotToolMenu = CreatePopupMenu();
-        if (annotToolMenu) {
-            if (appendAnnotTools(annotToolMenu)) {
-                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(annotToolMenu), ContextMenuLabelAnnotTool().c_str());
-            } else {
-                DestroyMenu(annotToolMenu);
-            }
-        }
-    } else {
-        if (!appendAnnotTools(menu)) {
-            DestroyMenu(menu);
-            return;
+            AppendMenuW(annotToolMenu.get(), flags, static_cast<UINT_PTR>(command), label.c_str());
         }
     }
+    if (!annotToolMenu || GetMenuItemCount(annotToolMenu.get()) <= 0 ||
+        !menu.AppendSubmenu(annotToolMenu, annotToolLabel.c_str())) {
+        appendCommand(0, annotToolLabel, false);
+    }
+    if (!browserUrl.empty()) {
+        AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+        appendCommand(ID_CTX_OPEN_BROWSER, localization::Text(L"pdf.link.open_browser"), true);
+    }
 
-    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, 0, hwnd, nullptr);
-    DestroyMenu(menu);
+    const UINT cmd = menu.TrackCommand(hwnd, screenPt, TPM_RETURNCMD | TPM_RIGHTBUTTON);
+    menu.Close();
     if (!cmd) return;
+    if (cmd == ID_CTX_OPEN_BROWSER) {
+        if (browser_handoff::OpenUrl(hwnd, browserUrl) == browser_handoff::Result::Failed)
+            ShowPdfSoftNotice(hwnd, localization::Text(L"pdf.link.open_failed"), SoftNoticeKind::Warning);
+        return;
+    }
+    if (cmd >= ID_TOOL_MODE_PAN && cmd <= ID_TOOL_MODE_MARKER_TEXT_COLOR) {
+        HWND target = g_hMainWnd ? g_hMainWnd : GetParent(hwnd);
+        if (target) {
+            SendMessageW(target, WM_COMMAND, MAKEWPARAM(cmd, kAnnotContextMenuCommandCode), reinterpret_cast<LPARAM>(hwnd));
+        }
+        return;
+    }
 
     if (editing) {
         switch (cmd) {
@@ -3188,14 +3137,6 @@ static void ShowPdfContextMenu(HWND hwnd, POINT screenPt) {
         return;
     }
 
-    if (cmd >= ID_TOOL_MODE_PAN && cmd <= ID_TOOL_MODE_MARKER_TEXT_COLOR) {
-        HWND target = g_hMainWnd ? g_hMainWnd : GetParent(hwnd);
-        if (target) {
-            SendMessageW(target, WM_COMMAND, MAKEWPARAM(cmd, kAnnotContextMenuCommandCode), reinterpret_cast<LPARAM>(hwnd));
-        }
-        return;
-    }
-
     switch (cmd) {
     case ID_CTX_TEXT_COLOR_CLEAR:
         RemoveTextColorAnnotationsForSelection(hwnd);
@@ -3208,13 +3149,11 @@ static void ShowPdfContextMenu(HWND hwnd, POINT screenPt) {
         }
         break;
     }
-    case ID_CTX_SELECT_ALL: {
-        int pageIndex = resolvePageIndex();
+    case ID_CTX_SELECT_ALL:
         if (pageIndex >= 0) {
             SelectAllPdfTextOnPage(hwnd, pageIndex);
         }
         break;
-    }
     case ID_CTX_SELECT_NONE:
         ClearPdfTextSelection();
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -3411,7 +3350,7 @@ static void DrawTextBoxHoverCaretSegment(HDC hdc, const RECT& client, const RECT
 void DrawTextBoxHoverCaret(HDC hdc, const RECT& client) {
     if (!g_pdf.textBoxHoverValid) return;
     if (g_toolMode != ToolMode::TextBox) return;
-    if (g_pdf.kind != DocKind::Pdf || g_linkPending.active ||
+    if (g_pdf.kind == DocKind::None || g_linkPending.active ||
         (GetKeyState(VK_CONTROL) & 0x8000) != 0) return;
     if (g_pdf.editingText || g_pdf.drawingAnnot || g_pdf.movingAnnot || g_pdf.pendingTextBoxHit ||
         g_pdf.selectingText || g_pdf.panning || g_pdf.erasing) {

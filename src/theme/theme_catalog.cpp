@@ -320,6 +320,16 @@ static std::filesystem::path AllocUniqueThemeFilePathByIdHex(const std::wstring&
     return base;
 }
 
+static std::string BuildThemeFileJson(const std::wstring& toneId, const ThemeColors& theme) {
+    std::ostringstream oss;
+    oss << "{\n";
+    oss << "  \"format\": \"pdf_note_theme_v1\",\n";
+    oss << "  \"tone_id\": \"" << WideToUTF8(toneId) << "\",\n";
+    theme::WriteThemeObject(oss, "  ", theme);
+    oss << "}\n";
+    return oss.str();
+}
+
 static bool WriteThemeFile(const std::wstring& root, const ThemeColors& theme, std::wstring* outFileId) {
     if (outFileId) outFileId->clear();
     if (!kThemeUseThemeFiles) return false;
@@ -334,13 +344,7 @@ static bool WriteThemeFile(const std::wstring& root, const ThemeColors& theme, s
     std::filesystem::path path = AllocUniqueThemeFilePathByIdHex(root, toneId);
     if (path.empty()) return false;
 
-    std::ostringstream oss;
-    oss << "{\n";
-    oss << "  \"format\": \"pdf_note_theme_v1\",\n";
-    oss << "  \"tone_id\": \"" << WideToUTF8(toneId) << "\",\n";
-    theme::WriteThemeObject(oss, "  ", theme);
-    oss << "}\n";
-    std::string data = oss.str();
+    const std::string data = BuildThemeFileJson(toneId, theme);
     std::wstring err;
     if (!workspace_config::AtomicWriteUtf8WithWorkspaceDirs(path, data, std::filesystem::path(root), &err)) return false;
     if (outFileId) *outFileId = path.filename().wstring();
@@ -868,6 +872,29 @@ static std::wstring SanitizeThemeId(const std::wstring& raw) {
     return out;
 }
 
+static bool ReadThemeFileById(const std::wstring& themeId, std::filesystem::path* outPath,
+                              ThemeColors* out, std::wstring* err) {
+    const auto path = g_workspaceRoot.empty() ? std::filesystem::path{}
+                                              : ThemeFilePathFromId(g_workspaceRoot, themeId);
+    if (path.empty()) {
+        if (err) *err = localization::Text(L"theme.file_name_invalid");
+        return false;
+    }
+    if (!ReadThemeFile(path, DefaultThemeCatalog(), *out, err)) return false;
+    if (outPath) *outPath = path;
+    return true;
+}
+
+// The current theme before the color tendency is applied. g_theme already
+// includes the tendency, and applying a saved copy of it would add it twice.
+static ThemeColors CurrentThemeBaseColors() {
+    ThemeColors base;
+    if (ReadThemeFileById(g_themeName, nullptr, &base, nullptr)) return base;
+    const auto builtIns = DefaultThemeCatalog();
+    if (const ThemeColors* entry = theme::FindThemeById(builtIns, g_themeName)) return *entry;
+    return g_theme;
+}
+
 bool CreateThemeFromCurrent(HWND owner,
                             const std::wstring& displayName,
                             std::wstring* outThemeId,
@@ -900,7 +927,7 @@ bool CreateThemeFromCurrent(HWND owner,
         }
     }
 
-    ThemeColors t = g_theme;
+    ThemeColors t = CurrentThemeBaseColors();
     t.name = cand;
     t.nameJp = label;
 
@@ -915,13 +942,11 @@ bool CreateThemeFromCurrent(HWND owner,
         return false;
     }
 
-    // Add a placeholder catalog entry (display name comes from the file content; id is the file name).
+    // Add the catalog entry (display name comes from the file content; id is the file name).
     {
-        ThemeColors entry = DefaultThemeCatalog().empty() ? ThemeColors{} : DefaultThemeCatalog().front();
+        ThemeColors entry = t;
         entry.name = fileId;
         entry.nameJp = label;
-        entry.accent = t.accent;
-        entry.noteBg = t.noteBg;
         size_t idxExisting = static_cast<size_t>(-1);
         for (size_t i = 0; i < g_themeCatalog.size(); ++i) {
             if (g_themeCatalog[i].name == fileId) { idxExisting = i; break; }
@@ -935,5 +960,54 @@ bool CreateThemeFromCurrent(HWND owner,
         return false;
     }
     if (outThemeId) *outThemeId = fileId;
+    return true;
+}
+
+bool LoadThemeFileForEdit(const std::wstring& themeId, ThemeColors* out, std::wstring* err) {
+    if (err) err->clear();
+    if (!out) return false;
+    ThemeColors loaded;
+    if (!ReadThemeFileById(themeId, nullptr, &loaded, err)) return false;
+    loaded.name = themeId;
+    *out = std::move(loaded);
+    return true;
+}
+
+bool SaveEditedThemeFile(HWND owner, const ThemeColors& edited, std::wstring* err) {
+    if (err) err->clear();
+    const std::wstring themeId = edited.name;
+    std::filesystem::path path;
+    ThemeColors stored;
+    if (!ReadThemeFileById(themeId, &path, &stored, err)) return false;
+
+    // The tone id must keep matching the file name even when the accent changes.
+    std::wstring toneId;
+    if (!theme::TryParseThemeIdHexFromFileId(themeId, &toneId)) {
+        if (err) *err = localization::Text(L"theme.file_name_invalid");
+        return false;
+    }
+    ThemeColors toWrite = edited;
+    toWrite.name = stored.name;
+    toWrite.nameJp = stored.nameJp;
+    std::wstring writeError;
+    if (!workspace_config::AtomicWriteUtf8WithWorkspaceDirs(path, BuildThemeFileJson(toneId, toWrite),
+                                                            std::filesystem::path(g_workspaceRoot), &writeError)) {
+        if (err) {
+            *err = localization::Text(L"core.app.900e2c9b810f");
+            if (!writeError.empty()) *err += L"\n" + writeError;
+        }
+        return false;
+    }
+
+    for (auto& entry : g_themeCatalog) {
+        if (entry.name != themeId) continue;
+        entry = toWrite;
+        entry.name = themeId;
+        break;
+    }
+    if (!ApplyThemeByName(themeId, owner, /*persist=*/true)) {
+        if (err) *err = localization::Text(L"core.app.c1d4688a7531");
+        return false;
+    }
     return true;
 }

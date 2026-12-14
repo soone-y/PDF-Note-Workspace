@@ -601,8 +601,7 @@ static int GetSelectedTextBoxAnnotationIndex() {
     return -1;
 }
 
-static bool ChangeSelectedTextBoxFont(HWND hwnd, bool enlarge) {
-    int idx = GetSelectedTextBoxAnnotationIndex();
+static bool ChangeTextBoxFontAtIndex(HWND hwnd, int idx, bool enlarge) {
     if (idx < 0 || idx >= static_cast<int>(g_annots.size())) return false;
     Annotation before = g_annots[static_cast<size_t>(idx)];
     if (before.type != Annotation::Type::TextBox) return false;
@@ -624,6 +623,30 @@ static bool ChangeSelectedTextBoxFont(HWND hwnd, bool enlarge) {
     SyncToolbarFontSizeCombo(true);
     InvalidateRect(hwnd, nullptr, FALSE);
     return true;
+}
+
+static bool ChangeSelectedTextBoxFont(HWND hwnd, bool enlarge) {
+    return ChangeTextBoxFontAtIndex(hwnd, GetSelectedTextBoxAnnotationIndex(), enlarge);
+}
+
+void ResizePdfOrSelectedTextBox(HWND hwnd, bool enlarge) {
+    if (!g_pdf.editingText) {
+        const HWND list = g_hAnnotList;
+        if (!list) return;
+        const bool startedOnList = GetFocus() == list;
+        const auto selected = SendMessageW(list, LB_GETCURSEL, 0, 0);
+        if (ChangeTextBoxFontAtIndex(hwnd, static_cast<int>(selected), enlarge) &&
+            startedOnList && GetFocus() == hwnd && IsWindowVisible(list) && IsWindowEnabled(list)) {
+            SetFocus(list);
+        }
+        return;
+    }
+    RECT client{};
+    if (!GetClientRect(hwnd, &client) || IsRectEmpty(&client)) return;
+    POINT anchor{client.right / 2, client.bottom / 2};
+    POINT caret{};
+    if (InlineCaretClientPoint(caret) && PtInRect(&client, caret)) anchor = caret;
+    SetPdfScale(hwnd, ZoomInputBaseScale() * (enlarge ? 1.15 : 1.0 / 1.15), anchor);
 }
 
 bool ApplyActiveColorToSelectedAnnotation(HWND hwnd) {
@@ -803,7 +826,7 @@ static void ApplyCurrentLineToolStyle(Annotation& ann) {
 }
 
 static bool CanShowTextBoxEditCursorAtPoint(const POINT& pt) {
-    if (g_pdf.kind != DocKind::Pdf) return false;
+    if (g_pdf.kind == DocKind::None) return false;
     if (g_toolMode == ToolMode::TextBox && (GetKeyState(VK_MENU) & 0x8000)) return false;
     if (g_pdf.editingText) {
         size_t unused = 0;
@@ -824,7 +847,7 @@ static bool CanShowTextBoxEditCursorAtPoint(const POINT& pt) {
 }
 
 static bool CanShowAnnotationMoveCursorAtPoint(const POINT& pt) {
-    if (g_pdf.kind != DocKind::Pdf) return false;
+    if (g_pdf.kind == DocKind::None) return false;
     if (g_pdf.editingText || g_pdf.drawingAnnot || g_pdf.movingAnnot || g_pdf.pendingTextBoxHit ||
         g_pdf.selectingText || g_pdf.panning || g_pdf.erasing) {
         return false;
@@ -937,6 +960,19 @@ static embedded_pdf_link::PageView EmbeddedLinkPageAt(POINT point) {
         if (page.Contains(point)) return page;
     }
     return {};
+}
+
+static std::wstring EmbeddedBrowserUrlAt(HWND hwnd, POINT point) {
+    RECT client{};
+    if (!GetClientRect(hwnd, &client) || !PtInRect(&client, point)) return {};
+    if (!CanUseEmbeddedPdfLink() || !browser_handoff::Enabled()) return {};
+    const auto page = EmbeddedLinkPageAt(point);
+    if (!page.Contains(point)) return {};
+    int noteLinkIndex = -1;
+    if (HitTestLinkMarkerAtPoint(point, noteLinkIndex)) return {};
+    std::lock_guard<std::recursive_mutex> lock(g_pdfiumMutex);
+    auto uri = embedded_pdf_link::ReadUri(g_pdf.doc, page, &point, 1);
+    return browser_handoff::IsWebUrl(uri) ? std::move(uri) : std::wstring{};
 }
 
 static void DismissEmbeddedPdfLinkPreview(HWND hwnd) {
@@ -1637,7 +1673,8 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             SetCapture(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
         };
-        if (g_linkPending.active && !g_linkPending.id.empty() && g_pdf.kind == DocKind::Pdf) {
+        const bool canAnnotate = clrop_bridge::CanEditCurrentAnnotations();
+        if (canAnnotate && g_linkPending.active && !g_linkPending.id.empty() && g_pdf.kind == DocKind::Pdf) {
             if (hitPage) {
                 Annotation ann;
                 ann.type = Annotation::Type::LinkMarker;
@@ -1687,16 +1724,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 return 0;
             }
         }
-        if (g_pdf.kind != DocKind::Pdf) {
-            if (!g_pdf.pages.empty()) {
-                SetCapture(hwnd);
-                g_pdf.panning = true;
-                g_pdf.panAnchor = pt;
-                g_pdf.panStartY = g_pdf.scrollY;
-                g_pdf.panStartX = g_pdf.scrollX;
-            }
-            return 0;
-        }
+        if (g_pdf.kind == DocKind::None) return 0;
         if (g_pdf.editingText) {
             if (!(newTextBox && hitPage) && BeginTextBoxEditClickSelection(hwnd, pt, shiftDown)) {
                 return 0;
@@ -1717,7 +1745,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 UpdateToolbarUI(GetParent(hwnd));
             }
         }
-        if (ctrlDown) {
+        if (ctrlDown && canAnnotate) {
             int idx = -1;
             Annotation::Type pref = PreferredMoveAnnotationTypeForTool();
             if (HitTestAnnotationForMove(pt, pref, idx)) {
@@ -1735,12 +1763,11 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 return 0;
             }
         }
-        if (g_toolMode == ToolMode::TextBox && hitPage) {
+        if (canAnnotate && g_toolMode == ToolMode::TextBox && hitPage) {
             NotifyAnnotationInputWhileHidden(hwnd);
             if (!newTextBox) {
                 const int hitIdx = FindTextReeditAnnotation(hitPageIndex, hitPx, hitPy);
                 if (hitIdx >= 0) {
-                    SelectAnnotPanelAnnotationByIndex(hitIdx);
                     g_pdf.pendingTextBoxHit = true;
                     g_pdf.pendingTextBoxIndex = hitIdx;
                     (void)SyncTextBoxToolFontFromAnnotationIndex(hitIdx);
@@ -1764,7 +1791,8 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
-        if (g_toolMode == ToolMode::Pan) {
+        if (g_toolMode == ToolMode::Pan ||
+            (g_pdf.kind == DocKind::Image && g_toolMode == ToolMode::Select)) {
             BeginEmbeddedPdfLinkClick(wParam, pt);
             SetCapture(hwnd);
             g_pdf.panning = true;
@@ -1774,7 +1802,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             g_pdf.panAxisLock = PanAxisLock::None;
             return 0;
         }
-        if (g_toolMode == ToolMode::Eraser) {
+        if (canAnnotate && g_toolMode == ToolMode::Eraser) {
             g_pdf.erasing = true;
             g_pdf.eraserCursorValid = true;
             g_pdf.eraserCursor = pt;
@@ -1793,6 +1821,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         if (hitPage) {
+            if (g_pdf.kind == DocKind::Image && IsMarkerTextMode(g_toolMode)) return 0;
             if (IsMarkerTextMode(g_toolMode) || g_toolMode == ToolMode::Select) {
                 if (IsMarkerTextMode(g_toolMode)) {
                     NotifyAnnotationInputWhileHidden(hwnd);
@@ -1800,7 +1829,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     BeginEmbeddedPdfLinkClick(wParam, pt);
                 }
                 beginTextSelection(hitPageIndex, ApplyPdfPointerOffset(pt));
-            } else {
+            } else if (canAnnotate) {
                 NotifyAnnotationInputWhileHidden(hwnd);
                 g_pdf.drawingAnnot = true;
                 g_pdf.drawPageIndex = hitPageIndex;
@@ -1968,7 +1997,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         bool wantHoverCaret = (g_toolMode == ToolMode::TextBox &&
-                               g_pdf.kind == DocKind::Pdf &&
+                               g_pdf.kind != DocKind::None &&
                                !g_linkPending.active &&
                                (GetKeyState(VK_CONTROL) & 0x8000) == 0 &&
                                !g_pdf.editingText && !g_pdf.drawingAnnot &&
@@ -2423,28 +2452,31 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (reinterpret_cast<HWND>(wParam) != hwnd) break;
         ClearPdfQuickAnnotRightDrag();
         EnsurePdfViewFocus(hwnd);
-        POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-        bool textSelectionAtPoint = false;
-        if (!g_pdf.editingText && g_pdf.hasSelection) {
-            POINT clientPt = pt;
-            if (pt.x == -1 && pt.y == -1) {
-                GetCursorPos(&clientPt);
+        POINT screenPt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        const bool keyboardInvocation = screenPt.x == -1 && screenPt.y == -1;
+        POINT clientPt = screenPt;
+        std::wstring browserUrl;
+        if (keyboardInvocation) {
+            RECT client{};
+            if (!GetClientRect(hwnd, &client) || IsRectEmpty(&client)) return 0;
+            clientPt = {client.right / 2, client.bottom / 2};
+            POINT caret{};
+            if (g_pdf.editingText && InlineCaretClientPoint(caret) && PtInRect(&client, caret)) {
+                clientPt = caret;
             }
-            ScreenToClient(hwnd, &clientPt);
-            textSelectionAtPoint = PdfTextSelectionContainsClientPoint(clientPt);
-            if (!textSelectionAtPoint) {
-                ClearPdfTextSelection();
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
+            screenPt = clientPt;
+            if (!ClientToScreen(hwnd, &screenPt)) return 0;
+        } else {
+            if (ConsumeQuickAnnotDragContextMenu(hwnd)) return 0;
+            if (!ScreenToClient(hwnd, &clientPt)) return 0;
+            browserUrl = EmbeddedBrowserUrlAt(hwnd, clientPt);
         }
-        const bool preferTextContextMenu = g_pdf.editingText || textSelectionAtPoint;
-        if (!preferTextContextMenu && HandleQuickAnnotContextMenu(hwnd, &pt, true)) {
-            return 0;
-        }
-        ShowPdfContextMenu(hwnd, pt);
+        ShowPdfContextMenu(hwnd, screenPt, clientPt, keyboardInvocation, browserUrl);
         return 0;
     }
     case WM_RBUTTONDOWN: {
+        // A fresh press is independent of the previous right-drag gesture.
+        (void)ConsumeQuickAnnotDragContextMenu(hwnd);
         EnsurePdfViewFocus(hwnd);
         POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         if (g_pdf.editingText) {
@@ -2662,10 +2694,10 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 }
                 return 0;
             }
-            if (wParam == VK_OEM_PLUS || wParam == VK_ADD) {
+            if (!altDown && (wParam == VK_OEM_PLUS || wParam == VK_ADD)) {
                 if (ChangeSelectedTextBoxFont(hwnd, true)) return 0;
             }
-            if (wParam == VK_OEM_MINUS || wParam == VK_SUBTRACT) {
+            if (!altDown && (wParam == VK_OEM_MINUS || wParam == VK_SUBTRACT)) {
                 if (ChangeSelectedTextBoxFont(hwnd, false)) return 0;
             }
             if (g_toolMode == ToolMode::Select) {
@@ -2712,7 +2744,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 }
                 const bool enlarge = wParam == VK_OEM_PLUS || wParam == VK_ADD;
                 const bool shrink = wParam == VK_OEM_MINUS || wParam == VK_SUBTRACT;
-                if (enlarge || shrink) {
+                if (!altDown && (enlarge || shrink)) {
                     // Resize the text only while the whole edit box is on screen, so the
                     // change is visible; otherwise the shortcut zooms the PDF and keeps
                     // doing so until editing resumes, so a zoom-out sequence never
@@ -2968,7 +3000,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             break;
         case VK_OEM_PLUS:
         case VK_ADD: {
-            if (!ctrlDown) break;
+            if (!ctrlDown || altDown) break;
             RECT rc{};
             GetClientRect(hwnd, &rc);
             POINT pt{ (rc.right - rc.left) / 2, (rc.bottom - rc.top) / 2 };
@@ -2977,7 +3009,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case VK_OEM_MINUS:
         case VK_SUBTRACT: {
-            if (!ctrlDown) break;
+            if (!ctrlDown || altDown) break;
             RECT rc{};
             GetClientRect(hwnd, &rc);
             POINT pt{ (rc.right - rc.left) / 2, (rc.bottom - rc.top) / 2 };
@@ -3283,8 +3315,9 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (g_hBottomNote) InvalidateRect(g_hBottomNote, nullptr, FALSE);
                 return 0;
             }
-            // If editing, commit changes which also disables IME.
-            CommitTextEditing(hwnd, true);
+            // Moving into the annotation list should keep its current rows
+            // in place while a newly typed box is committed to it.
+            CommitTextEditing(hwnd, true, nextFocus != g_hAnnotList);
         }
         if (g_pdf.textBoxHoverValid) {
             g_pdf.textBoxHoverValid = false;

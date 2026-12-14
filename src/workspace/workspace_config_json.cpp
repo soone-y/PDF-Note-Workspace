@@ -233,6 +233,9 @@ void Apply(const std::string& json, WorkspaceConfig& cfg) {
     if (auto b = ParseJsonBoolField(json, "debugLogOfficeConversion")) {
         cfg.debugLogs.officeConversion = *b;
     }
+    if (auto b = ParseJsonBoolField(json, "debugLogSound")) {
+        cfg.debugLogs.sound = *b;
+    }
     if (auto v = ParseJsonIntField(json, "leftWidth"))  cfg.leftWidth  = *v;
     if (auto v = ParseJsonIntField(json, "rightWidth")) cfg.rightWidth = *v;
     if (auto v = ParseJsonIntField(json, "topHeight"))  cfg.topHeight  = *v;
@@ -771,6 +774,7 @@ std::optional<std::string> Serialize(const WorkspaceConfig& cfg,
     ofs << "  \"debugLogCrash\": " << (cfg.debugLogs.crash ? "true" : "false") << ",\n";
     ofs << "  \"debugLogStartupWatchdog\": " << (cfg.debugLogs.startupWatchdog ? "true" : "false") << ",\n";
     ofs << "  \"debugLogOfficeConversion\": " << (cfg.debugLogs.officeConversion ? "true" : "false") << ",\n";
+    ofs << "  \"debugLogSound\": " << (cfg.debugLogs.sound ? "true" : "false") << ",\n";
     ofs << "  \"leftWidth\": "    << cfg.leftWidth  << ",\n";
     ofs << "  \"rightWidth\": "   << cfg.rightWidth << ",\n";
     ofs << "  \"topHeight\": "    << cfg.topHeight  << ",\n";
@@ -980,7 +984,7 @@ static bool IsWorkspaceConfigKnownTopLevelField(const std::string& key) {
         "exportStandardTextAnnots", "quickPdfScalePercent", "quickPdfStandardTextAnnots",
         "quickPdfKeepPageRotation", "quickPdfEmbedEditableData", "quickPdfMatchPdfPaneTextLayout", "quickPdfTextColorMode", "quickPdfTextColorBackground", "quickNoteStripMarkup", "quickNoteIncludeComments",
         "quickNoteMathPlaceholder", "quickNoteMathPlaceholderText", "debugLogPreviewTrace", "debugLogSwitchTiming",
-        "debugLogCrash", "debugLogStartupWatchdog", "debugLogOfficeConversion",
+        "debugLogCrash", "debugLogStartupWatchdog", "debugLogSound", "debugLogOfficeConversion",
         "leftWidth", "rightWidth", "topHeight",
         "windowWidth", "windowHeight", "defaultWindowWidth", "defaultWindowHeight",
         "leftSplit1", "leftSplit2", "defaultLeftWidth", "defaultRightWidth",

@@ -12,6 +12,7 @@
 #include "pdf_view/textbox_font_update.h"
 #include "pdf_view/text_coverage.h"
 #include "pdf_view/embedded_pdf_link.h"
+#include "core/browser_handoff.h"
 #include "pdf_view/worker_render.h"
 #include "pdf_view/path_multiply.h"
 #include "pdf_view/marker_composite.h"
@@ -20,6 +21,9 @@
 #include "ui/scroll_input_win32.h"
 #include "ui/empty_view_guide.h"
 #include "ui/gdi_scoped.h"
+#include "core/gdi_alpha_draw.h"
+#include "core/clipboard_text.h"
+#include "ui/menus/context_menu_helpers.h"
 #include "ui/window_dpi.h"
 #include "ui/shortcut_help.h"
 #include "core/annotation_rotation.h"
@@ -80,8 +84,13 @@
 #include <imm.h>
 #include <wincodec.h>
 
+using gdi_alpha::DarkenColor;
+using gdi_alpha::FillRectAlpha;
+using gdi_alpha::BuildWavePointsPx;
+using gdi_alpha::DrawPolylineAlphaPx;
+using gdi_alpha::FillPolygonAlphaPx;
+
 // helper for translucent fill / strokes
-static void FillRectAlpha(HDC hdc, const RECT& r, COLORREF color, BYTE alpha);
 static void FillTextMarker(HDC hdc, const RECT& rectangle, COLORREF color, BYTE alpha,
                            MarkerDisplayMode mode = MarkerDisplayMode::Multiply);
 static void DrawMultiplyShape(HDC dc, ShapeKind kind, ShapeDrawMode drawMode, const RECT& bounds,
@@ -105,8 +114,6 @@ static bool PagePixelRectHasVisibleInk(const PageCache& page, const RECT& inner,
 static bool TextBoxReadableBackground(const Annotation& ann, COLORREF* outColor, BYTE* outAlpha);
 static void DrawTextBoxReadableBackground(HDC hdc, const RECT& r, const Annotation& ann);
 static TextBackgroundAssistMode CurrentTextBoxBackgroundAssistMode();
-static void DrawPolylineAlphaPx(HDC hdc, const std::vector<POINT>& pts, int penW, COLORREF color, BYTE alpha);
-static COLORREF DarkenColor(COLORREF c, double factor = 0.85);
 static std::uint64_t g_pdfTextInputGeneration = 0;
 static bool g_pdfTextInputPublished = false;
 static text_input_accessibility::Snapshot g_pdfTextInputLast;
@@ -173,7 +180,6 @@ static void DrawMultiplyStroke(HDC dc,const std::vector<POINT>& points,int penWi
 static ShapeBounds NormalizeShapeBounds(ShapeKind kind, double x1, double y1, double x2, double y2);
 static bool TryBuildFreehandCorrection(const Annotation& source, FreehandCorrectionResult* out);
 static bool TryBuildFreehandSmoothing(const Annotation& source, Annotation* out);
-static void FillPolygonAlphaPx(HDC hdc, const std::vector<POINT>& pts, COLORREF color, BYTE alpha);
 static void FillEllipseAlphaPx(HDC hdc, const RECT& r, COLORREF color, BYTE alpha);
 static std::vector<POINT> BuildEllipseOutlinePointsPx(const RECT& r);
 static double EffectiveRotatedEllipseAngleRad(double angleRad);
@@ -449,7 +455,6 @@ static bool EnsureEditLayoutCache(bool includeComp);
 static void DrawArrowLinePx(HDC hdc, const POINT& p1, const POINT& p2, int penW, COLORREF color, BYTE alpha,
                             ArrowHead arrowHead);
 static void DrawWaveLinePx(HDC hdc, const POINT& p1, const POINT& p2, int penW, COLORREF color, BYTE alpha);
-static std::vector<POINT> BuildWavePointsPx(const POINT& p1, const POINT& p2, double amplitude, double wavelength);
 void MarkAnnotsDirty(HWND owner);
 static void DrawTextBoxStable(HDC hdc, HDC scratchDc, const RECT& r, const Annotation& ann);
 
@@ -604,44 +609,6 @@ bool ShouldShowEmptyViewGuide() {
 // ---------------------------------------------------------------------
 // helper for translucent fill
 // ---------------------------------------------------------------------
-static void FillRectAlpha(HDC hdc, const RECT& r, COLORREF color, BYTE alpha) {
-    int w = r.right - r.left;
-    int h = r.bottom - r.top;
-    if (w <= 0 || h <= 0) return;
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    std::vector<DWORD> buf(static_cast<size_t>(w) * h, 0);
-    // premultiply to avoid黒縁; AlphaBlend expects premultiplied colors when AC_SRC_ALPHA
-    double a = alpha / 255.0;
-    BYTE rC = static_cast<BYTE>(std::round(GetRValue(color) * a));
-    BYTE gC = static_cast<BYTE>(std::round(GetGValue(color) * a));
-    BYTE bC = static_cast<BYTE>(std::round(GetBValue(color) * a));
-    DWORD premul = (static_cast<DWORD>(alpha) << 24) | (rC << 16) | (gC << 8) | bC;
-    for (int y = 0; y < h; ++y) {
-        DWORD* row = buf.data() + static_cast<size_t>(y) * w;
-        for (int x = 0; x < w; ++x) {
-            row[x] = premul;
-        }
-    }
-    HDC mem = CreateCompatibleDC(hdc);
-    void* bits = nullptr;
-    HBITMAP hbmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (hbmp) {
-        memcpy(bits, buf.data(), buf.size() * sizeof(DWORD));
-        HGDIOBJ old = SelectObject(mem, hbmp);
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA }; // use per-pixel alpha
-        AlphaBlend(hdc, r.left, r.top, w, h, mem, 0, 0, w, h, bf);
-        SelectObject(mem, old);
-        DeleteObject(hbmp);
-    }
-    DeleteDC(mem);
-}
-
 static void FillTextMarker(HDC hdc, const RECT& rectangle, COLORREF color, BYTE alpha, MarkerDisplayMode mode) {
     if (mode == MarkerDisplayMode::Legacy) {
         FillRectAlpha(hdc, rectangle, DarkenColor(color, 0.85), alpha);
@@ -1478,80 +1445,6 @@ bool TryCorrectFreehandAnnotation(const Annotation& source, Annotation* correcte
     return true;
 }
 
-static void FillPolygonAlphaPx(HDC hdc, const std::vector<POINT>& pts, COLORREF color, BYTE alpha) {
-    if (pts.size() < 3 || alpha == 0) return;
-    LONG minX = pts[0].x;
-    LONG maxX = pts[0].x;
-    LONG minY = pts[0].y;
-    LONG maxY = pts[0].y;
-    for (const auto& p : pts) {
-        minX = std::min(minX, p.x);
-        maxX = std::max(maxX, p.x);
-        minY = std::min(minY, p.y);
-        maxY = std::max(maxY, p.y);
-    }
-    int w = static_cast<int>(maxX - minX + 1);
-    int h = static_cast<int>(maxY - minY + 1);
-    if (w <= 0 || h <= 0) return;
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    std::vector<DWORD> buf(static_cast<size_t>(w) * h, 0);
-    const double a = alpha / 255.0;
-    const DWORD premul = (static_cast<DWORD>(alpha) << 24) |
-                         (static_cast<DWORD>(std::lround(GetRValue(color) * a)) << 16) |
-                         (static_cast<DWORD>(std::lround(GetGValue(color) * a)) << 8) |
-                         static_cast<DWORD>(std::lround(GetBValue(color) * a));
-
-    std::vector<POINT> local;
-    local.reserve(pts.size());
-    for (const auto& p : pts) {
-        local.push_back(POINT{ p.x - minX, p.y - minY });
-    }
-    auto inside = [&](double x, double y) {
-        bool hit = false;
-        size_t j = local.size() - 1;
-        for (size_t i = 0; i < local.size(); ++i) {
-            const double xi = static_cast<double>(local[i].x);
-            const double yi = static_cast<double>(local[i].y);
-            const double xj = static_cast<double>(local[j].x);
-            const double yj = static_cast<double>(local[j].y);
-            const bool intersect = ((yi > y) != (yj > y)) &&
-                                   (x < (xj - xi) * (y - yi) / ((yj - yi) == 0.0 ? 1.0 : (yj - yi)) + xi);
-            if (intersect) hit = !hit;
-            j = i;
-        }
-        return hit;
-    };
-
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            if (inside(static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5)) {
-                buf[static_cast<size_t>(y) * w + static_cast<size_t>(x)] = premul;
-            }
-        }
-    }
-
-    HDC mem = CreateCompatibleDC(hdc);
-    void* bits = nullptr;
-    HBITMAP hbmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (hbmp) {
-        memcpy(bits, buf.data(), buf.size() * sizeof(DWORD));
-        HGDIOBJ old = SelectObject(mem, hbmp);
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        AlphaBlend(hdc, minX, minY, w, h, mem, 0, 0, w, h, bf);
-        SelectObject(mem, old);
-        DeleteObject(hbmp);
-    }
-    DeleteDC(mem);
-}
-
 static void FillEllipseAlphaPx(HDC hdc, const RECT& r, COLORREF color, BYTE alpha) {
     int w = r.right - r.left;
     int h = r.bottom - r.top;
@@ -1729,76 +1622,6 @@ static void TintRectTextPixels(HDC hdc, const RECT& r, COLORREF color,
     }
 }
 
-static void DrawPolylineAlphaPx(HDC hdc, const std::vector<POINT>& pts, int penW, COLORREF color, BYTE alpha) {
-    if (pts.size() < 2 || penW <= 0 || alpha == 0) return;
-    LONG minX = pts[0].x, maxX = pts[0].x;
-    LONG minY = pts[0].y, maxY = pts[0].y;
-    for (const auto& p : pts) {
-        minX = std::min<LONG>(minX, p.x);
-        maxX = std::max<LONG>(maxX, p.x);
-        minY = std::min<LONG>(minY, p.y);
-        maxY = std::max<LONG>(maxY, p.y);
-    }
-    int margin = penW / 2 + 2;
-    int w = (maxX - minX + 1) + margin * 2;
-    int h = (maxY - minY + 1) + margin * 2;
-    if (w <= 0 || h <= 0) return;
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!hbmp || !bits) {
-        if (hbmp) DeleteObject(hbmp);
-        return;
-    }
-    std::fill_n(static_cast<DWORD*>(bits), static_cast<size_t>(w) * h, 0);
-
-    HDC mem = CreateCompatibleDC(hdc);
-    HGDIOBJ oldBmp = SelectObject(mem, hbmp);
-    // IMPORTANT: draw with a non-zero mask color so that black strokes are distinguishable
-    // from the transparent background in the DIB (0x00000000).
-    HPEN pen = CreatePen(PS_SOLID, penW, RGB(255, 255, 255));
-    HGDIOBJ oldPen = SelectObject(mem, pen);
-    std::vector<POINT> local;
-    local.reserve(pts.size());
-    for (const auto& p : pts) {
-        POINT lp{};
-        lp.x = p.x - minX + margin;
-        lp.y = p.y - minY + margin;
-        local.push_back(lp);
-    }
-    Polyline(mem, local.data(), static_cast<int>(local.size()));
-    SelectObject(mem, oldPen);
-    DeleteObject(pen);
-
-    // convert drawn pixels to premultiplied alpha so背景は透明のまま
-    DWORD* px = static_cast<DWORD*>(bits);
-    double a = alpha / 255.0;
-    BYTE rT = static_cast<BYTE>(std::round(GetRValue(color) * a));
-    BYTE gT = static_cast<BYTE>(std::round(GetGValue(color) * a));
-    BYTE bT = static_cast<BYTE>(std::round(GetBValue(color) * a));
-    for (int i = 0; i < w * h; ++i) {
-        if (px[i] == 0) {
-            px[i] = 0; // keep transparent
-            continue;
-        }
-        px[i] = (static_cast<DWORD>(alpha) << 24) | (static_cast<DWORD>(rT) << 16) | (static_cast<DWORD>(gT) << 8) | bT;
-    }
-
-    BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    AlphaBlend(hdc, minX - margin, minY - margin, w, h, mem, 0, 0, w, h, bf);
-
-    SelectObject(mem, oldBmp);
-    DeleteObject(hbmp);
-    DeleteDC(mem);
-}
-
 static std::vector<POINT> BuildEllipseOutlinePointsPx(const RECT& r) {
     constexpr double kTwoPi = 6.28318530717958647692;
     std::vector<POINT> pts;
@@ -1896,14 +1719,6 @@ static void DrawShapeOutlineAlphaPx(HDC hdc, ShapeKind kind, const RECT& r, cons
         border.push_back(pts.front());
         DrawPolylineAlphaPx(hdc, border, penW, color, alpha);
     }
-}
-
-static COLORREF DarkenColor(COLORREF c, double factor) {
-    factor = std::clamp(factor, 0.0, 1.0);
-    int r = static_cast<int>(std::round(GetRValue(c) * factor));
-    int g = static_cast<int>(std::round(GetGValue(c) * factor));
-    int b = static_cast<int>(std::round(GetBValue(c) * factor));
-    return RGB(r, g, b);
 }
 
 static TextBackgroundAssistMode CurrentTextBoxBackgroundAssistMode() {
@@ -2019,7 +1834,7 @@ bool TryBuildCurrentAnnotationSaveSnapshot(std::vector<Annotation>* outAnnotatio
     return true;
 }
 
-void CommitTextEditing(HWND hwnd, bool commit) {
+void CommitTextEditing(HWND hwnd, bool commit, bool revealNewAnnotation) {
     if (!g_pdf.editingText) return;
     ForceImeComplete(hwnd, commit);
     const bool editingExistingAnnot = g_editingExistingAnnot;
@@ -2157,7 +1972,7 @@ void CommitTextEditing(HWND hwnd, bool commit) {
     switch (pendingAction) {
     case PendingCommitAction::Add:
         InsertAnnotAt(pendingAnnot, pendingIndex);
-        RecordAnnotAdd(pendingIndex, g_annots[static_cast<size_t>(pendingIndex)]);
+        RecordAnnotAdd(pendingIndex, g_annots[static_cast<size_t>(pendingIndex)], revealNewAnnotation);
         MarkAnnotsDirty(owner);
         break;
     case PendingCommitAction::Update:
@@ -2237,26 +2052,11 @@ static std::vector<TextLineLayout> LayoutTextLines(HDC hdc, const std::wstring& 
             SIZE sz{};
             GetTextExtentExPointW(hdc, text.c_str() + pos, static_cast<int>(paraLen),
                                   std::numeric_limits<int>::max(), nullptr, dx.data(), &sz);
-            AdjustDxForIdeographicSpace(std::wstring_view(text).substr(pos, paraLen), dx, ideographicWidth);
+            const auto paragraph = std::wstring_view(text).substr(pos, paraLen);
+            AdjustDxForIdeographicSpace(paragraph, dx, ideographicWidth);
             size_t start = 0;
             while (start < paraLen) {
-                size_t bestBreak = start;
-                size_t lastSpace = start;
-                for (size_t i = start; i < paraLen; ++i) {
-                    int base = (start > 0) ? dx[start - 1] : 0;
-                    int w = dx[i] - base;
-                    if (w <= maxWidth + kTextWrapEpsilonPx) {
-                        bestBreak = i + 1;
-                        if (text[pos + i] == L' ' || text[pos + i] == L'\t') {
-                            lastSpace = i + 1;
-                        }
-                    } else {
-                        if (lastSpace > start) bestBreak = lastSpace;
-                        else if (bestBreak == start) bestBreak = i + 1;
-                        break;
-                    }
-                }
-                if (bestBreak <= start) bestBreak = std::min(start + 1, paraLen);
+                const size_t bestBreak = annotation_text::MeasuredLineEnd(paragraph, dx, start, maxWidth);
                 int base = (start > 0) ? dx[start - 1] : 0;
                 std::vector<int> widths;
                 widths.reserve(bestBreak - start);
@@ -2277,6 +2077,18 @@ static std::vector<TextLineLayout> LayoutTextLines(HDC hdc, const std::wstring& 
     }
     if (lines.empty()) lines.push_back({ 0, 0, {} });
     return lines;
+}
+
+static void FitTextBoxCaretWidths(TextLayoutResult& layout, std::wstring_view text, int innerWidth) {
+    const int available = innerWidth + LayoutPadPx() - kTextBoxGlyphOverhangPadPx;
+    for (auto& line : layout.lines) {
+        if (line.widths.empty()) continue;
+        const int naturalWidth = line.widths.back();
+        const int fittedWidth = annotation_text::FittedLineWidth(text.substr(line.start, line.len), naturalWidth, available);
+        if (fittedWidth < naturalWidth) {
+            for (auto& width : line.widths) width = MulDiv(width, fittedWidth, naturalWidth);
+        }
+    }
 }
 
 static std::wstring NormalizeTextBoxTextForCommit(std::wstring text) {
@@ -2710,7 +2522,10 @@ static bool BuildTextLayout(int innerWidth, const std::wstring& text, TextLayout
         const int height = PtToLayoutPx(std::abs(g_pdf.editY1 - g_pdf.editY2)) - 2 * LayoutPadPx();
         out->verticalLayout = vertical_text::Build(text, std::max(1, height / cell));
         out->lines = {{0, text.size(), {}}};
-    } else out->lines = LayoutTextLines(hdc, text, innerWidth);
+    } else {
+        out->lines = LayoutTextLines(hdc, text, innerWidth);
+        FitTextBoxCaretWidths(*out, text, innerWidth);
+    }
     if (oldFont) SelectObject(hdc, oldFont);
     if (hFont) DeleteObject(hFont);
     ReleaseDC(g_hPdfView, hdc);
@@ -3183,34 +2998,7 @@ static bool CopyEditSelectionToClipboard(HWND hwnd) {
     if (start > end) std::swap(start, end);
     if (end > g_pdf.editText.size()) end = g_pdf.editText.size();
     if (start >= end) return false;
-    std::wstring text = g_pdf.editText.substr(start, end - start);
-    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!hmem) return false;
-    void* dst = GlobalLock(hmem);
-    if (!dst) {
-        GlobalFree(hmem);
-        return false;
-    }
-    std::memcpy(dst, text.c_str(), bytes);
-    GlobalUnlock(hmem);
-    if (!OpenClipboard(hwnd)) {
-        GlobalFree(hmem);
-        return false;
-    }
-    if (!EmptyClipboard()) {
-        CloseClipboard();
-        GlobalFree(hmem);
-        return false;
-    }
-    if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
-        GlobalFree(hmem);
-        CloseClipboard();
-        return false;
-    }
-    CloseClipboard();
-    ShowPdfCopySuccessNotice(hwnd);
-    return true;
+    return CopyTextToClipboard(hwnd, g_pdf.editText.substr(start, end - start));
 }
 
 bool PasteClipboardIntoActivePdfTextBox(HWND hwnd) {
@@ -3506,6 +3294,7 @@ static void ForceImeComplete(HWND hwnd, bool commit) {
 
     out.bounds = {newLeft, newTop, newRight, newBottom};
     out.innerWidth = std::max(1, PtToLayoutPx(std::abs(newRight - newLeft)) - padPx * 2);
+    FitTextBoxCaretWidths(layout, text, out.innerWidth);
     out.layout = std::move(layout);
     return true;
 }

@@ -165,6 +165,8 @@ def main():
                        help='Check the formal PDF menu, grayscale pixels, and process-only setting.')
     scope.add_argument('--pdf-rotation-only', action='store_true',
                        help='Check all view/intrinsic angles, tab isolation, selection and transient rotation.')
+    scope.add_argument('--image-annotations-only', action='store_true',
+                       help='Check image annotation toggling, placement, EXIF orientation and identity.')
     scope.add_argument('--file-range-only', action='store_true',
                        help='Check precise bounded binary/text reads and canceled or invalid range changes.')
     scope.add_argument('--focus-only', action='store_true',
@@ -174,7 +176,8 @@ def main():
     scope.add_argument('--navigation-only', action='store_true',
                        help='Check folder navigation and independent next-startup registrations, including ON with zero targets.')
     args = parser.parse_args()
-    protect_entry_point(interactive=not (args.pdf_rotation_only or args.pdf_selection_only or args.file_range_only or args.focus_only or args.navigation_only))
+    protect_entry_point(interactive=not (args.pdf_rotation_only or args.pdf_selection_only or
+                            args.image_annotations_only or args.file_range_only or args.focus_only or args.navigation_only))
     exe = args.exe.resolve(strict=True)
     global WINDOW_CLASS
     WINDOW_CLASS = 'PdfReadonlyViewerWindow' if args.variant == 'standard' else 'PdfReadonlyViewerNextWindow'
@@ -279,6 +282,122 @@ def main():
                 process.terminate(); process.wait(timeout=5)
                 raise RuntimeError('Owned test process did not close')
             require(process.returncode == 0, f'prototype exit {process.returncode}')
+
+    if args.image_annotations_only:
+        from PIL import Image, ImageChops, ImageDraw
+
+        def create_fixture(name, orientation=1, mismatched=False):
+            path = output / name
+            image = Image.new('RGB', (320, 200), '#dddddd')
+            ImageDraw.Draw(image).rectangle((28, 40, 108, 108), fill='#00cc00')
+            if path.suffix.lower() == '.png':
+                image.save(path, dpi=(96, 96))
+            else:
+                exif = Image.Exif()
+                exif[274] = orientation
+                image.save(path, dpi=(96, 96), exif=exif, quality=95)
+            sidecar = path.with_name(path.name + '.clrop')
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            timestamps = {'created': '2026-10-25T00:00:00Z', 'updated': '2026-10-25T00:00:00Z'}
+            items = [{'type': 'shape', 'id': 'shape', **timestamps,
+                      'bbox': [36, 111, 30, 23], 'color': '#ff0000', 'alpha': 1,
+                      'shape_kind': 'rectangle', 'shape_draw_mode': 'fill'}]
+            if path.suffix == '.png' and not mismatched:
+                for mode, y in (('normal', 116), ('multiply', 86)):
+                    marker = {'type': 'marker-free', 'id': mode, **timestamps, 'width': 8,
+                              'bbox': [86, y - 4, 68, 8], 'path': [[90, y], [150, y]],
+                              'color': '#ffff00', 'alpha': 0.5}
+                    if mode == 'multiply':
+                        marker['blend_mode'] = mode
+                    items.append(marker)
+            sidecar.write_text(json.dumps({'version': 2, 'pdf_id': {
+                'path': path.name, 'size': path.stat().st_size, 'page_count': 1,
+                'sha256': '0' * 64 if mismatched else digest},
+                'pages': [{'page': 0, 'items': items}]}), encoding='utf-8')
+            originals[path] = digest
+            originals[sidecar] = hashlib.sha256(sidecar.read_bytes()).hexdigest()
+            return path
+
+        def menu_state(hwnd):
+            view = u.GetSubMenu(u.GetMenu(hwnd), 1)
+            require(view, 'image uses the formal View menu')
+            send(hwnd, 0x0117, view, 1)
+            state = u.GetMenuState(view, 1101, 0)
+            require(state != 0xffffffff, 'annotation toggle is present')
+            return state
+
+        def capture(hwnd, label):
+            panel = u.GetDlgItem(hwnd, 822)
+            require(panel and u.IsWindowVisible(panel), 'image pane is visible')
+            path = output / f'{label}.png'
+            screenshot(panel, path)
+            with Image.open(path) as image:
+                return image.convert('RGB')
+
+        def bounds(image, color):
+            channels = image.split()
+            mask = channels[color].point(lambda value: 255 if value > 140 else 0)
+            for index, channel in enumerate(channels):
+                if index != color:
+                    mask = ImageChops.multiply(mask, channel.point(lambda value: 255 if value < 60 else 0))
+            return mask.getbbox()
+
+        def check_overlay(hwnd, fixture, zoom=False):
+            before = capture(hwnd, f'{fixture.stem}-before')
+            target = bounds(before, 1)
+            require(target and not bounds(before, 0), 'the original image is displayed first')
+            state = menu_state(hwnd)
+            detail = text(u.GetDlgItem(hwnd, 818))
+            require(state & 11 == 0, f'verified overlay can be enabled: flags={state:#x}, detail={detail!r}')
+            send(hwnd, 0x0111, 1101)
+            require(menu_state(hwnd) & 8, 'View menu reflects the overlay setting')
+            enabled = capture(hwnd, f'{fixture.stem}-enabled')
+            marked = bounds(enabled, 0)
+            require(marked and target[0] <= marked[0] < marked[2] <= target[2] and
+                    target[1] <= marked[1] < marked[3] <= target[3],
+                    f'{fixture.name} overlay follows source geometry and camera orientation: {target}, {marked}')
+            if zoom:
+                x = target[0] + round((160 - 28) * (target[2] - target[0]) / 81)
+                y_normal = target[1] + round((45 - 40) * (target[3] - target[1]) / 69)
+                y_multiply = target[1] + round((85 - 40) * (target[3] - target[1]) / 69)
+                normal = enabled.getpixel((x, y_normal))
+                multiply = enabled.getpixel((x, y_multiply))
+                gray = before.getpixel((x, y_normal))[0]
+                require(normal[0] > gray and multiply[0] == gray and
+                        0 < normal[2] == multiply[2] < gray, f'marker blend modes: {normal}, {multiply}, base {gray}')
+            send(hwnd, 0x0111, 1101)
+            hidden = capture(hwnd, f'{fixture.stem}-hidden')
+            require(not menu_state(hwnd) & 8 and not ImageChops.difference(before, hidden).getbbox(),
+                    'hiding annotations restores the same displayed image')
+            if zoom:
+                send(hwnd, 0x0111, 813)
+                enlarged = bounds(capture(hwnd, 'zoom-original'), 1)
+                send(hwnd, 0x0111, 1101)
+                enlarged_mark = bounds(capture(hwnd, 'zoom-annotated'), 0)
+                require(enlarged and enlarged_mark and enlarged[0] <= enlarged_mark[0] < enlarged_mark[2] <= enlarged[2] and
+                        enlarged[1] <= enlarged_mark[1] < enlarged_mark[3] <= enlarged[3] and
+                        enlarged_mark[2] - enlarged_mark[0] > marked[2] - marked[0], 'overlay follows image zoom')
+
+        fixtures = [create_fixture('overlay.png'), create_fixture('rotated.jpg', 6),
+                    create_fixture('transposed.jpeg', 5), create_fixture('transverse.jpeg', 7)]
+        for fixture in fixtures:
+            run(fixture, lambda hwnd, fixture=fixture: check_overlay(hwnd, fixture, fixture.suffix == '.png'))
+        wrong = create_fixture('different.png', mismatched=True)
+        catalog = json.loads((root / 'locales' / f'{locale}.json').read_text(encoding='utf-8'))
+
+        def check_mismatch(hwnd):
+            require(menu_state(hwnd) & 3, 'a mismatched image cannot show the sidecar')
+            require(catalog['readonly.image.annotations_mismatch'] in text(u.GetDlgItem(hwnd, 818)),
+                    'mismatch is reported without closing the image')
+            pixels = capture(hwnd, 'mismatch')
+            require(bounds(pixels, 1) and not bounds(pixels, 0), 'original image is still visible')
+
+        run(wrong, check_mismatch)
+        for path, digest in originals.items():
+            require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, f'original unchanged: {path}')
+        print('PASS: image overlay toggle, zoom, marker blending, three EXIF orientations, identity rejection and original bytes')
+        print(f'Evidence: {output}')
+        return
 
     if args.navigation_only:
         catalog = json.loads((root / 'locales' / f'{locale}.json').read_text(encoding='utf-8'))

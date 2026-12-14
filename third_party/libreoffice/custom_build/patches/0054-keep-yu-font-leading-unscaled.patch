@@ -1,0 +1,88 @@
+diff --git a/sw/source/core/inc/swfont.hxx b/sw/source/core/inc/swfont.hxx
+--- a/sw/source/core/inc/swfont.hxx
++++ b/sw/source/core/inc/swfont.hxx
+@@ -87,6 +87,7 @@ class SwSubFont final : public SvxFont
+     TextFrameIndex GetModelPositionForViewPoint_( SwDrawTextInfo& rInf );
+     TextFrameIndex GetCapitalCursorOfst( SwDrawTextInfo& rInf );
+     bool HasCJKCodePages(SwViewShell const* pSh, const OutputDevice& rOut);
++    sal_uInt16 GetLeading(SwViewShell const* pSh, const OutputDevice& rOut);
+ 
+     inline void SetColor( const Color& rColor );
+     inline void SetFillColor( const Color& rColor );
+@@ -349,6 +350,8 @@ public:
+ 
+     bool HasCJKCodePages( SwViewShell const *pSh, const OutputDevice &rOut )
+         { return m_aSub[m_nActual].HasCJKCodePages(pSh, rOut); }
++    sal_uInt16 GetLeading( SwViewShell const *pSh, const OutputDevice &rOut )
++        { return m_aSub[m_nActual].GetLeading(pSh, rOut); }
+ 
+     void Invalidate()
+         { m_bFontChg = m_bOrgChg = true; }
+diff --git a/sw/source/core/text/inftxt.hxx b/sw/source/core/text/inftxt.hxx
+--- a/sw/source/core/text/inftxt.hxx
++++ b/sw/source/core/text/inftxt.hxx
+@@ -271,6 +271,7 @@ public:
+     sal_uInt16 GetAscent() const;
+     sal_uInt16 GetHangingBaseline() const;
+     bool FontHasCJKCodePages() const;
++    sal_uInt16 GetFontLeading() const;
+ 
+     TextFrameIndex GetIdx() const { return m_nIdx; }
+     void SetIdx(const TextFrameIndex nNew) { m_nIdx = nNew; }
+@@ -796,6 +797,12 @@ inline bool SwTextSizeInfo::FontHasCJKCodePages() const
+     return const_cast<SwFont*>(GetFont())->HasCJKCodePages(m_pVsh, *GetOut());
+ }
+ 
++inline sal_uInt16 SwTextSizeInfo::GetFontLeading() const
++{
++    assert(GetOut());
++    return const_cast<SwFont*>(GetFont())->GetLeading(m_pVsh, *GetOut());
++}
++
+ inline SwPositiveSize SwTextSizeInfo::GetTextSize( const OUString &rText ) const
+ {
+     return GetTextSize(m_pOut, nullptr, rText, TextFrameIndex(0), TextFrameIndex(rText.getLength()));
+diff --git a/sw/source/core/text/itrform2.cxx b/sw/source/core/text/itrform2.cxx
+--- a/sw/source/core/text/itrform2.cxx
++++ b/sw/source/core/text/itrform2.cxx
+@@ -884,7 +884,23 @@ void SwTextFormatter::CalcAscent( SwTextFormatInfo &rInf, SwLinePortion *pPor )
+                 = pFamilyName
+                   && (pFamilyName->equalsIgnoreAsciiCase(u"Yu Gothic") || *pFamilyName == u"游ゴシック"
+                       || pFamilyName->equalsIgnoreAsciiCase(u"Yu Mincho") || *pFamilyName == u"游明朝");
+-            sal_uInt16 nAdjustedHeight = (nHeight * (bTightCjkFont ? 108 : 127)) / 100;
++            if (bTightCjkFont)
++            {
++                // Keep the metric these fonts were calibrated with: scale the glyph
++                // height and ascent, then add the font leading unscaled. Scaling the
++                // leading too widens every line and lengthens DOCX tables.
++                const sal_uInt16 nLeading = std::min(rInf.GetFontLeading(), nHeight);
++#if !defined(MACOSX) // the ascent includes the leading, see SwFntObj::GetFontAscent
++                const sal_uInt16 nAscentLeading = std::min(nLeading, nAscent);
++#else
++                const sal_uInt16 nAscentLeading = 0;
++#endif
++                const sal_uInt16 nTightHeight = ((nHeight - nLeading) * 108) / 100 + nLeading;
++                const sal_uInt16 nTightAscent
++                    = ((nAscent - nAscentLeading) * 108) / 100 + nAscentLeading;
++                return std::make_tuple(nTightHeight, nTightAscent);
++            }
++            sal_uInt16 nAdjustedHeight = (nHeight * 127) / 100;
+             sal_uInt16 nAdjustedAscent = nAdjustedHeight - (nHeight - nAscent);
+             return std::make_tuple(nAdjustedHeight, nAdjustedAscent);
+         }
+diff --git a/sw/source/core/txtnode/swfont.cxx b/sw/source/core/txtnode/swfont.cxx
+--- a/sw/source/core/txtnode/swfont.cxx
++++ b/sw/source/core/txtnode/swfont.cxx
+@@ -1019,6 +1019,12 @@ bool SwSubFont::HasCJKCodePages(SwViewShell const* pSh, const OutputDevice& rOut
+     return aFntAccess.Get()->GetFontHasCJKCodePages(pSh, rOut);
+ }
+ 
++sal_uInt16 SwSubFont::GetLeading(SwViewShell const* pSh, const OutputDevice& rOut)
++{
++    SwFntAccess aFntAccess(m_nFontCacheId, m_nFontIndex, this, pSh);
++    return aFntAccess.Get()->GetFontLeading(pSh, rOut);
++}
++
+ Size SwSubFont::GetTextSize_( SwDrawTextInfo& rInf )
+ {
+     // Robust: the font is supposed to be set already, but better safe than

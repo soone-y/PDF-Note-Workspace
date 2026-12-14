@@ -8,6 +8,7 @@
 #include "clrop/bridge.h"
 #include "clrop/hash.h"
 #include "clrop/json.h"
+#include "core/annotation_sidecar_path.h"
 #include "core/annotation_rotation.h"
 #include "core/localization.h"
 #include "core/secure_memory.h"

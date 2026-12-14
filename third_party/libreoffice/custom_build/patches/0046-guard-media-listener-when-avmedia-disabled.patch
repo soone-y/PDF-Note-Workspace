@@ -1,16 +1,7 @@
+diff --git a/svx/source/svdraw/svdomedia.cxx b/svx/source/svdraw/svdomedia.cxx
+index 8f9d251..5123a33 100644
 --- a/svx/source/svdraw/svdomedia.cxx
 +++ b/svx/source/svdraw/svdomedia.cxx
-@@ -70,9 +70,9 @@ struct SdrMediaObj::Impl
-     // It may be shared between multiple documents in case of copy/paste,
-     // hence the shared_ptr.
-     std::shared_ptr< ::avmedia::MediaTempFile >  m_pTempFile;
-+    rtl::Reference<avmedia::PlayerListener> m_xPlayerListener;
- #endif
-     uno::Reference< graphic::XGraphic >   m_xCachedSnapshot;
--    rtl::Reference<avmedia::PlayerListener> m_xPlayerListener;
-     OUString m_LastFailedPkgURL;
-     // owned by the link manager while registered, null otherwise
-     SdrMediaLink* m_pMediaLink = nullptr;
 @@ -491,7 +491,9 @@ void SdrMediaObj::mediaPropertiesChanged( const ::avmedia::MediaItem& rNewProper
          ( rNewProperties.getURL() != getURL() ))
      {

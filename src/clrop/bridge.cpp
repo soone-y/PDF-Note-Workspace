@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "core/annotation_sidecar_path.h"
 #include "core/annotation_rotation.h"
 
 #include <algorithm>
@@ -25,6 +26,10 @@
 
 namespace clrop_bridge {
 namespace {
+
+std::wstring currentSidecarSource;
+std::optional<std::wstring> currentSidecarOverride;
+std::mutex currentSidecarMutex;
 
 struct AnnotationLoadCacheEntry {
     std::wstring key;
@@ -639,9 +644,38 @@ void ComputeLoadMismatch(const clrop::PdfId& actualLoadedId,
 } // namespace
 
 std::wstring ClropPathForPdf(const std::wstring& pdfPath) {
-    std::filesystem::path p(pdfPath);
-    p.replace_extension(L".clrop");
-    return p.wstring();
+    if (pdfPath.empty()) return {};
+    {
+        const std::lock_guard<std::mutex> lock(currentSidecarMutex);
+        if (currentSidecarOverride && pdfPath == currentSidecarSource) return *currentSidecarOverride;
+    }
+    return annotation_sidecar::PreferredPath(pdfPath).wstring();
+}
+
+void SetCurrentAnnotationSidecar(std::optional<std::wstring> path) {
+    const std::lock_guard<std::mutex> lock(currentSidecarMutex);
+    currentSidecarSource = path ? g_pdf.path : std::wstring{};
+    currentSidecarOverride = std::move(path);
+}
+
+std::optional<std::wstring> CurrentAnnotationSidecarOverride() {
+    const std::lock_guard<std::mutex> lock(currentSidecarMutex);
+    return g_pdf.path == currentSidecarSource ? currentSidecarOverride : std::nullopt;
+}
+
+bool CanEditCurrentAnnotations() {
+    const std::lock_guard<std::mutex> lock(currentSidecarMutex);
+    return g_pdf.kind == DocKind::None || g_pdf.path != currentSidecarSource ||
+        !currentSidecarOverride || !currentSidecarOverride->empty();
+}
+
+bool SidecarNamesAndMatchesSource(const std::filesystem::path& sidecar,
+                                 const std::filesystem::path& source) {
+    clrop::Document document;
+    std::wstring error;
+    return clrop::LoadClropFile(sidecar.wstring(), document, error) &&
+        NormalizePathKey(document.pdfId.path) == NormalizePathKey(source.wstring()) &&
+        clrop::PdfIdStrongMatches(document.pdfId, clrop::ComputePdfId(source.wstring()));
 }
 
 bool LoadAnnotations(const std::wstring& clropPath,
@@ -651,14 +685,17 @@ bool LoadAnnotations(const std::wstring& clropPath,
                      clrop::PdfId* loadedId,
                      std::wstring& err,
                      LoadAnnotationsValidation validation,
-                     const clrop::PdfId* expectedPdfId) {
+                     const clrop::PdfId* expectedPdfId,
+                     CorruptFileHandling corruptFile) {
     out.clear();
     mismatch = false;
-    const std::wstring cacheKey = NormalizePathKey(clropPath);
+    const bool isImage = annotation_sidecar::IsImageSource(pdfPath);
+    const std::wstring cacheKey = isImage || corruptFile == CorruptFileHandling::KeepOriginal
+        ? std::wstring{} : NormalizePathKey(clropPath);
     std::uint64_t cacheFileSize = 0;
     std::int64_t cacheMtimeMs = 0;
     clrop::PdfId cachedLoadedId;
-    if (TryGetFileMeta(clropPath, &cacheFileSize, &cacheMtimeMs) &&
+    if (!cacheKey.empty() && TryGetFileMeta(clropPath, &cacheFileSize, &cacheMtimeMs) &&
         TryGetCachedAnnotationLoad(cacheKey, cacheFileSize, cacheMtimeMs, &cachedLoadedId, &out)) {
         if (loadedId) *loadedId = cachedLoadedId;
         ComputeLoadMismatch(cachedLoadedId, pdfPath, validation, expectedPdfId, mismatch);
@@ -673,7 +710,8 @@ bool LoadAnnotations(const std::wstring& clropPath,
     clrop::LoadFileFailureKind failureKind = clrop::LoadFileFailureKind::None;
     if (!clrop::LoadClropFileToSink(clropPath, &filePdfId, sink, err, &failureKind)) {
         // Only quarantine parse-corrupt files. A transient read/open failure must not move user data.
-        if (failureKind == clrop::LoadFileFailureKind::Parse && !g_workspaceRoot.empty()) {
+        if (corruptFile == CorruptFileHandling::Quarantine && !isImage &&
+            failureKind == clrop::LoadFileFailureKind::Parse && !g_workspaceRoot.empty()) {
             std::filesystem::path wsRoot(g_workspaceRoot);
             std::filesystem::path src(clropPath);
             if (!wsRoot.empty() && IsPathUnderRoot(src, wsRoot)) {
@@ -691,7 +729,7 @@ bool LoadAnnotations(const std::wstring& clropPath,
     if (loadedId) *loadedId = filePdfId;
     ComputeLoadMismatch(filePdfId, pdfPath, validation, expectedPdfId, mismatch);
     out = std::move(loadedAnnots);
-    if (TryGetFileMeta(clropPath, &cacheFileSize, &cacheMtimeMs)) {
+    if (!cacheKey.empty() && TryGetFileMeta(clropPath, &cacheFileSize, &cacheMtimeMs)) {
         StoreCachedAnnotationLoad(cacheKey, cacheFileSize, cacheMtimeMs, filePdfId, out);
     }
     return true;
@@ -702,11 +740,16 @@ bool SaveAnnotations(const std::wstring& clropPath,
                      const std::vector<Annotation>& annots,
                      std::wstring& err,
                      const std::wstring& publishedPdfPath) {
+    const bool isImage = annotation_sidecar::IsImageSource(pdfPath);
     auto buildDocument = [&](clrop::Document* outDoc) -> bool {
         if (!outDoc) return false;
         clrop::Document doc;
         doc.version = 2;
         doc.pdfId = clrop::ComputePdfId(pdfPath);
+        if (isImage && doc.pdfId.sha256.empty()) {
+            err = localization::Text(L"pdf.image_annotations.identity_failed");
+            return false;
+        }
         if (!publishedPdfPath.empty()) {
             if (!clrop::PdfIdHasFastFingerprint(doc.pdfId) || doc.pdfId.sha256.empty()) {
                 err = L"Failed to compute the PDF identity for the detached copy.";
@@ -803,7 +846,7 @@ bool SaveAnnotations(const std::wstring& clropPath,
     }
     std::uint64_t writtenSize = 0;
     std::int64_t writtenMtimeMs = 0;
-    if (publishedPdfPath.empty() && TryGetFileMeta(clropPath, &writtenSize, &writtenMtimeMs)) {
+    if (!isImage && publishedPdfPath.empty() && TryGetFileMeta(clropPath, &writtenSize, &writtenMtimeMs)) {
         StoreCachedAnnotationLoad(NormalizePathKey(clropPath), writtenSize, writtenMtimeMs, doc.pdfId, annots);
     }
     return true;
@@ -816,7 +859,15 @@ bool SerializeAnnotations(const std::wstring& pdfPath,
     clrop::Document doc;
     std::map<int, std::vector<clrop::Item>> perPage;
     doc.version = 2;
-    doc.pdfId = clrop::ComputePdfFastId(pdfPath);
+    if (annotation_sidecar::IsImageSource(pdfPath)) {
+        doc.pdfId = clrop::ComputePdfId(pdfPath);
+        if (doc.pdfId.sha256.empty()) {
+            err = localization::Text(L"pdf.image_annotations.identity_failed");
+            return false;
+        }
+    } else {
+        doc.pdfId = clrop::ComputePdfFastId(pdfPath);
+    }
     for (const auto& input : annots) {
         const auto canonical = annotation_rotation::Canonical(input);
         if (!canonical) { err = L"Invalid annotation coordinate basis."; return false; }

@@ -119,8 +119,8 @@ struct NoteRenderFinalWin32AdapterStateInput {
 
 enum class NoteRenderFinalWin32AdapterStateRefreshResult {
     // The previous immutable structural publication exactly matches the
-    // current canonical text and layout.  Only the presentation frame was
-    // rebuilt for new owner/selection/preedit facts.
+    // current canonical text and layout. The presentation frame is rebuilt
+    // only when owner/selection/preedit facts or measurement options change.
     PublishedReusedStructural,
     // The accepted editor ticket proved a marker-free, same-line Markdown
     // edit. Syntax, source plan, layout, placement, owner, and presentation
@@ -146,6 +146,7 @@ enum class NoteRenderFinalWin32AdapterStateRefreshResult {
 struct NoteRenderFinalWin32AdapterStateTestWork {
     uint64_t refresh_calls = 0;
     uint64_t structural_reuse_attempts = 0;
+    uint64_t complete_frame_reuses = 0;
     uint64_t local_transaction_attempts = 0;
     uint64_t local_transaction_builds = 0;
     uint64_t complete_transaction_attempts = 0;
@@ -193,6 +194,10 @@ private:
     // native fallback, but `frame_` is cleared in that state.
     std::shared_ptr<const NoteRenderFinalPublication> structural_publication_;
     std::shared_ptr<const NoteRenderFinalWin32AdapterFrame> frame_;
+    // Values only: never retain the caller's borrowed TextCore or HDC. Live
+    // preedit is deliberately excluded from this exact-event reuse proof.
+    std::optional<NotePresentationOwnerInput> frame_owner_input_;
+    NoteRenderFinalGdiMeasurementOptions frame_measurement_options_{};
 #if !defined(NDEBUG)
     NoteRenderFinalWin32AdapterStateTestWork test_work_{};
 #endif

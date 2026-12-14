@@ -42,31 +42,52 @@ class LibreOfficeCustomPatchTests(unittest.TestCase):
         self.assertIn(' #define HIDDEN  __attribute__((visibility("hidden")))', patch)
         self.assertNotIn("dllexport", patch)
 
-    def test_md4c_backport_is_complete_and_preserves_old_reference_ownership(self):
-        outer = (PATCH_DIR / "0050-backport-md4c-allocation-failure-cleanup.patch").read_text(encoding="utf-8")
-        self.assertIn("+$(eval $(call gb_UnpackedTarball_set_patchlevel,md4c,1))", outer)
-        marker = "+++ b/external/md4c/allocation-failure-cleanup.patch.1\n"
+    def test_upstreamed_patches_are_withdrawn_and_numbers_reserved(self):
+        # LibreOffice 26.8 bundles MD4C 0.6.0 with the allocation cleanup fixes
+        # (0050) and guards the OpenCL heuristic itself (0045).
+        self.assertEqual(list(PATCH_DIR.glob("0045-*.patch")), [])
+        self.assertEqual(list(PATCH_DIR.glob("0050-*.patch")), [])
+        for patch in PATCH_DIR.glob("*.patch"):
+            text = patch.read_text(encoding="utf-8")
+            self.assertNotIn("external/md4c/", text, patch.name)
+            self.assertNotIn("opencl/source/openclwrapper.cxx", text, patch.name)
+
+    def test_mdds_equality_patch_moves_body_without_changing_it(self):
+        outer = (PATCH_DIR / "0053-inline-mdds-flat-segment-tree-equality-for-msvc.patch").read_text(encoding="utf-8")
+        self.assertIn("+    external/mdds/msvc-inline-flat-segment-tree-equality.patch.1 \\\n", outer)
+        marker = "+++ b/external/mdds/msvc-inline-flat-segment-tree-equality.patch.1\n"
         creation = outer.split(marker, 1)[1].splitlines()
         count = re.fullmatch(r"@@ -0,0 \+1,(\d+) @@", creation[0])
         self.assertIsNotNone(count)
         self.assertTrue(all(line.startswith("+") for line in creation[1:]))
-        self.assertEqual(len(creation) - 1, int(count.group(1)))
+        self.assertEqual(len(creation) - 1, int(count.group(1)), "Outer patch must not truncate its generated patch")
         nested = [line[1:] for line in creation[1:]]
         hunks = [i for i, line in enumerate(nested) if line.startswith("@@ ")]
-        self.assertEqual(len(hunks), 4)
+        self.assertEqual(len(hunks), 2)
+        bodies = []
         for index, start in enumerate(hunks):
             match = re.match(r"@@ -\d+,(\d+) \+\d+,(\d+) @@", nested[start])
             self.assertIsNotNone(match)
-            end = hunks[index + 1] if index + 1 < len(hunks) else len(nested)
+            end = hunks[index + 1] - 3 if index + 1 < len(hunks) else len(nested)
             body = nested[start + 1:end]
-            self.assertTrue(all(line.startswith((" ", "+", "-")) for line in body))
             self.assertEqual(sum(line.startswith((" ", "-")) for line in body), int(match.group(1)))
             self.assertEqual(sum(line.startswith((" ", "+")) for line in body), int(match.group(2)))
-        self.assertIn("+            ret = -1;", nested)
-        self.assertIn("+    if(build->substr_types != build->trivial_types) {", nested)
-        self.assertEqual(sum("+" == line[:1] and "MD_CHECK(md_end_current_block(ctx));" in line for line in nested), 2)
-        self.assertFalse(any(line.startswith("-") and "free(def->" in line for line in nested))
-        self.assertNotIn("MD4C_USE_UTF16", "\n".join(nested))
+            bodies.append(body)
+        added = [line[1:].strip() for line in bodies[0] if line.startswith("+")]
+        removed = [line[1:].strip() for line in bodies[1] if line.startswith("-")]
+        # The in-class body must equal the removed out-of-class body.
+        self.assertEqual([line for line in added[1:] if line], [line for line in removed[2:] if line])
+        self.assertIn("bool operator==(const flat_segment_tree& other) const noexcept(nothrow_eq_comparable_v)", added[0])
+
+    def test_tight_cjk_fonts_keep_leading_unscaled(self):
+        patch = (PATCH_DIR / "0054-keep-yu-font-leading-unscaled.patch").read_text(encoding="utf-8")
+        self.assertIn("+    sal_uInt16 GetLeading(SwViewShell const* pSh, const OutputDevice& rOut);\n", patch)
+        self.assertIn("+    return aFntAccess.Get()->GetFontLeading(pSh, rOut);\n", patch)
+        self.assertIn("+                const sal_uInt16 nTightHeight = ((nHeight - nLeading) * 108) / 100 + nLeading;\n", patch)
+        self.assertIn("+                    = ((nAscent - nAscentLeading) * 108) / 100 + nAscentLeading;\n", patch)
+        self.assertIn("-            sal_uInt16 nAdjustedHeight = (nHeight * (bTightCjkFont ? 108 : 127)) / 100;\n", patch)
+        self.assertIn("+            sal_uInt16 nAdjustedHeight = (nHeight * 127) / 100;\n", patch)
+        self.assertIn("+#if !defined(MACOSX) // the ascent includes the leading, see SwFntObj::GetFontAscent\n", patch)
 
     def test_libxml2_http_patch_is_withdrawn_and_number_reserved(self):
         # libxml2 2.15 removed its HTTP client; nanohttp.c only holds ABI stubs.
@@ -82,13 +103,14 @@ class LibreOfficeCustomPatchTests(unittest.TestCase):
         self.assertNotIn("bin.msvc", patch)
         self.assertEqual(sum(line.startswith(("+", "-")) and not line.startswith(("+++", "---")) for line in patch.splitlines()), 2)
 
-    def test_media_listener_guards_both_declaration_and_url_change(self):
+    def test_media_listener_guards_url_change(self):
+        # 26.8 declares m_xPlayerListener only with HAVE_FEATURE_AVMEDIA; the
+        # remaining use in mediaPropertiesChanged needs the same guard.
         patch = (PATCH_DIR / "0046-guard-media-listener-when-avmedia-disabled.patch").read_text(encoding="utf-8")
-        self.assertIn("@@ -491,7 +491,9 @@", patch)
+        self.assertIn("+#if HAVE_FEATURE_AVMEDIA\n         m_xImpl->m_xPlayerListener.clear();\n+#endif\n", patch)
         self.assertEqual(patch.count("+#if HAVE_FEATURE_AVMEDIA\n"), 1)
         self.assertEqual(patch.count("+#endif\n"), 1)
-        self.assertIn("+    rtl::Reference<avmedia::PlayerListener> m_xPlayerListener;\n", patch)
-
+        self.assertEqual(sum(line.startswith(("+", "-")) and not line.startswith(("+++", "---")) for line in patch.splitlines()), 2)
 
 if __name__ == "__main__":
     unittest.main()

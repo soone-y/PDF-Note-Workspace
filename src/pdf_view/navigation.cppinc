@@ -377,6 +377,7 @@ void ClearPdfState() {
     g_pdf.selectionByText = false;
     g_pdf.selCharAnchor = -1;
     g_pdf.selCharFocus = -1;
+    clrop_bridge::SetCurrentAnnotationSidecar(std::nullopt);
     g_pdf.path.clear();
     SecureClearString(g_pdf.openPasswordUtf8);
     g_pdf.imagePixels.clear();
@@ -437,7 +438,8 @@ void ClearPdfState() {
 bool EnsureEditingTextBoxVisible(HWND hwnd, const wchar_t* reason, TextBoxRevealIntent intent) {
     if (!hwnd || !g_pdf.editingText || g_pdf.editPage < 0) return false;
     const auto now = GetTickCount64();
-    if (intent != TextBoxRevealIntent::TextInput && !g_pdfTextEditViewFollow.Following(now)) return false;
+    const bool wasFollowing = g_pdfTextEditViewFollow.Following(now);
+    if (intent != TextBoxRevealIntent::TextInput && !wasFollowing) return false;
     if (intent != TextBoxRevealIntent::Layout) g_pdfTextEditViewFollow.Input(now);
 
     RECT client{};
@@ -446,25 +448,24 @@ bool EnsureEditingTextBoxVisible(HWND hwnd, const wchar_t* reason, TextBoxReveal
     RECT r{};
     if (!GetEditingTextBoxClientRect(&r)) return false;
 
-    constexpr int kEditVisibleMarginPx = 24;
-    const int visibleLeft = client.left + kEditVisibleMarginPx;
-    const int visibleTop = client.top + kEditVisibleMarginPx;
-    const int visibleRight = client.right - kEditVisibleMarginPx;
-    const int visibleBottom = client.bottom - kEditVisibleMarginPx;
-
-    double dx = 0.0;
-    double dy = 0.0;
-    if (r.right > visibleRight) {
-        dx = static_cast<double>(r.right - visibleRight);
-    } else if (r.left < visibleLeft) {
-        dx = static_cast<double>(r.left - visibleLeft);
-    }
-    if (r.bottom > visibleBottom) {
-        dy = static_cast<double>(r.bottom - visibleBottom);
-    } else if (r.top < visibleTop) {
-        dy = static_cast<double>(r.top - visibleTop);
+    std::optional<pdf_text_edit::AxisSpan> caretX, caretY;
+    POINT caret{};
+    int lineHeight = 0;
+    if (InlineCaretClientPoint(caret, &lineHeight)) {
+        constexpr POINT directions[] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+        const bool vertical = g_pdf.editWritingMode == TextWritingMode::VerticalRl;
+        const POINT direction = directions[page_rotation::Normalize(g_pdf.editContentRotation + (vertical ? 0 : 1))];
+        const POINT end{caret.x + direction.x * lineHeight, caret.y + direction.y * lineHeight};
+        caretX = pdf_text_edit::AxisSpan{std::min(caret.x, end.x), std::max(caret.x, end.x) + 1};
+        caretY = pdf_text_edit::AxisSpan{std::min(caret.y, end.y), std::max(caret.y, end.y) + 1};
     }
 
+    // At entry or after navigation, reveal a fitting box. During active
+    // editing its edges can grow and shrink without moving the visible caret.
+    const double dx = pdf_text_edit::RevealAxisDelta(
+        {client.left, client.right}, {r.left, r.right}, caretX, !wasFollowing);
+    const double dy = pdf_text_edit::RevealAxisDelta(
+        {client.top, client.bottom}, {r.top, r.bottom}, caretY, !wasFollowing);
     if (std::abs(dx) < 0.5 && std::abs(dy) < 0.5) return false;
 
     const double beforeX = g_pdf.scrollX;

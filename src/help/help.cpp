@@ -1,5 +1,6 @@
 // file: help.cpp
 #include "help/help.h"
+#include "core/clipboard_text.h"
 
 #include "bridge/view_bridge.h"
 #include "core/app_core.h"
@@ -78,29 +79,7 @@ static std::wstring NormalizeNewlines(const std::wstring& s) {
 }
 
 static bool CopyTextToClipboard(HWND owner, const std::wstring& text) {
-    if (text.empty()) return false;
-    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!memory) return false;
-    void* destination = GlobalLock(memory);
-    if (!destination) {
-        GlobalFree(memory);
-        return false;
-    }
-    memcpy(destination, text.c_str(), bytes);
-    GlobalUnlock(memory);
-    if (!OpenClipboard(owner)) {
-        GlobalFree(memory);
-        return false;
-    }
-    EmptyClipboard();
-    if (!SetClipboardData(CF_UNICODETEXT, memory)) {
-        CloseClipboard();
-        GlobalFree(memory);
-        return false;
-    }
-    CloseClipboard();
-    return true;
+    return !text.empty() && clipboard_text::SetUnicodeText(owner, text);
 }
 
 // The in-app help is intentionally a quick, read-only reference rather than a
@@ -368,7 +347,7 @@ static std::wstring DefaultHelpTextJa() {
         L"- Shift+クリックの逆循環は注釈ツール/オプションボタン上だけで使い、PDF面のShift+クリックはテキストボックス選択を優先します。\n"
         L"- 設定ファイル: __pdf_note_workspace__/__settings__/tool_shortcuts.json\n"
         L"- 例: { \"key\": \"Ctrl+Alt+7\", \"tool\": \"freehand\" } / { \"key\": \"Numpad7\", \"tool\": \"freehand\" }\n"
-        L"- ノート入力中、PDFテキスト編集中、IME変換中は、文字入力を優先します。\n"
+        L"- " + localization::Text(L"help.subtitle.shortcuts") + L"\n"
         L"\n"
         L"■ 補足\n"
         L"- 一時フォルダ (__pdf_note_workspace__/__tmp__) は、書き込み途中の一時ファイルと Office 変換に使います。各フォルダーを削除してよいかは __pdf_note_workspace__/DELETE_OR_KEEP.txt に書いています。\n"
@@ -464,7 +443,7 @@ static std::wstring DefaultHelpTextEn() {
         L"- Shift+click reverse cycling applies only on annotation tool/option buttons; Shift+click on the PDF surface keeps text-box selection priority.\n"
         L"- Config file: __pdf_note_workspace__/__settings__/tool_shortcuts.json\n"
         L"- Example: { \"key\": \"Ctrl+Alt+7\", \"tool\": \"freehand\" } / { \"key\": \"Numpad7\", \"tool\": \"freehand\" }\n"
-        L"- Text input takes priority while editing notes, PDF text boxes, or IME composition.\n"
+        L"- " + localization::Text(L"help.subtitle.shortcuts") + L"\n"
         L"\n"
         L"■ Notes\n"
         L"- The temporary folder (__pdf_note_workspace__/__tmp__) holds files being written and Office conversion work. __pdf_note_workspace__/DELETE_OR_KEEP.txt says which folders may be deleted.\n"
@@ -677,8 +656,8 @@ static std::wstring HelpSectionBody(int section, bool english) {
             : L"■ 安全な保存\r\n- 編集中に元の PDF やノートを直接上書きしません。\r\n- 自動作業保護により、編集途中も復旧できるよう保持します。\r\n- Ctrl+S、「保存 > 作業保存」、通常終了、出力の直前には、バックアップを作成してから安全に原本へ保存します。\r\n- ファイル・回次・授業の切替では、保護中の作業を残し、原本は書き換えません。\r\n\r\n■ 復元\r\n- 「復元 > PDF位置」「復元 > 最終オープン時刻」では、対応する保護状態を削除または復元できます。\r\n- 「復元 > ファイル最終オープン履歴」では、回次ごとの最後に開いたPDF／ノートの記録を削除または復元できます。「復元 > バックアップ」では、保存済みバックアップを一覧から復元または個別に削除できます。\r\n- 保護中の作業があるときは、復元前に「保存状態を確認」を開いてください。\r\n\r\n■ 主な保存先\r\n- 内部作業保護: __pdf_note_workspace__/__unsaved__/\r\n- バックアップ: __pdf_note_workspace__/__backup__/\r\n- 編集内容の復旧: __pdf_note_workspace__/__recovery__/\r\n";
     case kHelpSectionOutput:
         return english
-            ? L"■ Quick output\r\n- Quick PDF exports the current PDF with annotations. To save the current PDF options, use Set as Quick PDF under Quick output in the output dialog.\r\n- Quick Note exports the current note as TXT. To save the current TXT options, use Set as Quick Note under Quick output. View quick output settings opens the corresponding settings page.\r\n\r\n■ Output dialog\r\n- Choose PDF output, PNG, TXT, Markdown, or HTML. The PDF page field initially selects all pages; edit it to choose a subset or change the order. Set a destination folder and output file name, then choose Export now or Add to queue. Adding to the queue keeps the current source, format, and inputs on screen. The queue stays available until the app exits, even if you close the dialog or open another file.\r\n- Select a reservation to change its destination or file name, then choose Update destination. Export all queued creates a separate file for each reservation. Use Queue actions to export the selection, change the order, or remove reservations. Successful jobs leave the queue; failed or canceled jobs remain. Add reservations from each PDF you want to combine, then choose Merge queued PDFs when the queue contains at least two PDF outputs and every reservation is a PDF output. The merged file uses each reservation's pages, crop, scale, and annotations. Cancellation or failure retains the queue. Hover over the output folder field to see its complete path. TXT markup removal defaults to OFF. Output safely integrates current edits first; the open original and duplicate queued destinations are rejected.\r\n- The results dialog can reveal output in Explorer. PDFs can open in the read-only viewer; other formats open in their associated application.\r\n\r\n■ Safety\r\n- Output creates a separate result. Existing output files require explicit overwrite confirmation; protected PDFs can restrict copy and export.\r\n"
-            : L"■ 簡単出力\r\n- 簡単PDFは、現在のPDFを注釈入りの別ファイルへ出力します。出力ダイアログの「簡単出力」メニューで「簡単PDFに設定」を選ぶと、現在の出力条件を保存できます。\r\n- 簡単ノートは、現在のノートをtxtで出力します。出力ダイアログでtxtを選び、「簡単出力」メニューの「簡単ノートに設定」で出力条件を保存できます。「簡単出力設定を見る」では、対応する設定ページを開きます。\r\n\r\n■ 出力ダイアログ\r\n- PDF出力、PNG、txt、Markdown、HTMLを選べます。PDFのページ欄は全ページが初期値で、一部のページや順序の指定も同じ欄で行えます。保存先フォルダと出力ファイル名を指定し、「今すぐ出力」または「予約に追加」を選びます。予約を追加した後も、選択中のPDF・ノートと出力形式、入力した条件はそのままです。ダイアログを閉じたり別のファイルを開いたりしても、アプリ終了まで予約は残ります。\r\n- 予約を選び、保存先・ファイル名を変更して「保存先を更新」で確定します。「予約を一括出力」は予約ごとに別ファイルを作ります。「予約の操作」メニューから、選択した予約の出力、並べ替え、削除ができます。成功した予約が外れ、失敗・上書き取消では予約が残ります。複数のPDFを結合するには、各PDFを開いて必要なページを予約に追加します。PDFだけの予約が2件以上あると、「PDFを結合出力」で各予約のページ・抜き出し・倍率・注釈を反映して、上から1つのPDFにまとめられます。取消・失敗では予約を保持します。保存先フォルダ欄はホバーで全文を確認できます。txtのマークアップ除去は初期OFFです。出力前には現在の変更を安全に統合し、原本と同じ出力先や予約間の重複を防ぎます。\r\n- 出力後の結果一覧から、エクスプローラーで表示できます。PDFは閲覧専用ソフトで開き、その他の形式は対応アプリで開けます。\r\n\r\n■ 安全性\r\n- 出力は別の結果ファイルを作ります。既存の出力先だけは上書きを確認します。保護付きPDFではコピー・出力が制限されます。\r\n";
+            ? L"■ Quick output\r\n- Quick PDF exports the current PDF with annotations. To save the current PDF options, use Set as Quick PDF under Quick output in the output dialog.\r\n- Quick Note exports the current note as TXT. To save the current TXT options, use Set as Quick Note under Quick output. View quick output settings opens the corresponding settings page.\r\n\r\n■ Output dialog\r\n- Choose PDF output, PNG, TXT, Markdown, or HTML. The PDF page field initially selects all pages; edit it to choose a subset or change the order. Set a destination folder and output file name, then choose Export now or Add to queue. Adding to the queue keeps the current source, format, and inputs on screen. The queue stays available until the app exits, even if you close the dialog or open another file.\r\n- Select a reservation to change its destination or file name, then choose Update destination. Export all queued creates a separate file for each reservation. Use Queue actions to export the selection, change the order, or remove reservations. Successful jobs leave the queue; failed or canceled jobs remain. Add reservations from each PDF you want to combine, then choose Merge queued PDFs when the queue contains at least two PDF outputs and every reservation is a PDF output. The merged file uses each reservation's pages, crop, scale, and annotations. Cancellation or failure retains the queue. Hover over the output folder field to see its complete path. TXT markup removal defaults to OFF. Output safely integrates current edits first; the open original and duplicate queued destinations are rejected.\r\n- The results dialog can reveal output in Explorer and open PDF or Markdown in the read-only viewer. Turn on Settings > Allow Browser Handoff to show Open with Default App.\r\n\r\n■ Safety\r\n- Output creates a separate result. Existing output files require explicit overwrite confirmation; protected PDFs can restrict copy and export.\r\n"
+            : L"■ 簡単出力\r\n- 簡単PDFは、現在のPDFを注釈入りの別ファイルへ出力します。出力ダイアログの「簡単出力」メニューで「簡単PDFに設定」を選ぶと、現在の出力条件を保存できます。\r\n- 簡単ノートは、現在のノートをtxtで出力します。出力ダイアログでtxtを選び、「簡単出力」メニューの「簡単ノートに設定」で出力条件を保存できます。「簡単出力設定を見る」では、対応する設定ページを開きます。\r\n\r\n■ 出力ダイアログ\r\n- PDF出力、PNG、txt、Markdown、HTMLを選べます。PDFのページ欄は全ページが初期値で、一部のページや順序の指定も同じ欄で行えます。保存先フォルダと出力ファイル名を指定し、「今すぐ出力」または「予約に追加」を選びます。予約を追加した後も、選択中のPDF・ノートと出力形式、入力した条件はそのままです。ダイアログを閉じたり別のファイルを開いたりしても、アプリ終了まで予約は残ります。\r\n- 予約を選び、保存先・ファイル名を変更して「保存先を更新」で確定します。「予約を一括出力」は予約ごとに別ファイルを作ります。「予約の操作」メニューから、選択した予約の出力、並べ替え、削除ができます。成功した予約が外れ、失敗・上書き取消では予約が残ります。複数のPDFを結合するには、各PDFを開いて必要なページを予約に追加します。PDFだけの予約が2件以上あると、「PDFを結合出力」で各予約のページ・抜き出し・倍率・注釈を反映して、上から1つのPDFにまとめられます。取消・失敗では予約を保持します。保存先フォルダ欄はホバーで全文を確認できます。txtのマークアップ除去は初期OFFです。出力前には現在の変更を安全に統合し、原本と同じ出力先や予約間の重複を防ぎます。\r\n- 出力後の結果一覧からエクスプローラーで表示でき、PDFとMarkdownは閲覧専用で開けます。「設定 > ブラウザー連携を許可」をオンにすると「既定のアプリで開く」が表示されます。\r\n\r\n■ 安全性\r\n- 出力は別の結果ファイルを作ります。既存の出力先だけは上書きを確認します。保護付きPDFではコピー・出力が制限されます。\r\n";
     case kHelpSectionView:
         return english
             ? L"■ View menu\r\n- Reset/set zoom and use first/previous/next/last/jump-to page for PDF navigation.\r\n- Left column changes workspace navigation visibility. Bottom-right pane function switches between note, headings, math, and status assist immediately for the current run. Status assist has a subtle dedicated header and scrolls vertically when needed. Its Change settings group contains only controls available from this pane, including the page-number and zoom displays drawn over the PDF. These displays can be turned on or off independently. Monitor contains information only. Enabling keyboard controls moves focus directly to the note's normal mode. It does not save the pane choice; reloading the workspace or starting again restores the General settings default.\r\n- Readable low-contrast text improves difficult PDF text; single-page mode and scroll direction change reading behavior.\r\n- Note wrap is unavailable while rendered note mode requires its own layout.\r\n"
@@ -695,8 +674,8 @@ static std::wstring HelpSectionBody(int section, bool english) {
         return localization::Text(L"help.settings.content");
     case kHelpSectionShortcuts:
         return english
-            ? L"■ Annotation shortcuts\r\n- Ctrl+Alt+number or a numpad key selects an annotation tool. Ctrl+Alt+arrow cycles tool category/detail; Ctrl+Up/Down cycles the current tool color.\r\n\r\n■ Vim-style note editing\r\n- The note settings choose whether normal mode keeps its structured rendering or shows its caret row as raw text, and whether a click enters insert mode. Insert mode always shows its caret or selection rows as raw text.\r\n- Text input, PDF text boxes, and IME composition take priority; do not assume navigation keys are commands while entering text.\r\n- Fixed annotation navigation keys cannot be replaced by the shortcut editor.\r\n"
-            : L"■ 注釈ショートカット\r\n- Ctrl+Alt+数字またはテンキー単独で注釈ツールを切り替えます。Ctrl+Alt+矢印はカテゴリ／詳細種を循環し、Ctrl+↑／Ctrl+↓は現在のツール色を切り替えます。\r\n\r\n■ Vim的なノート編集\r\n- ノート設定では、通常モードを構成表示のままにするか、キャレット行を生テキスト表示にするかと、クリックでインサートモードへ入るかを選べます。インサートモードでは、キャレット行または選択行を常に生テキスト表示にします。\r\n- ノート入力、PDFテキストボックス、IME変換中は文字入力を優先します。入力中に移動キーをコマンドとして扱うとは限りません。\r\n- 注釈の固定循環キーは、ショートカット編集では置き換えられません。\r\n";
+            ? L"■ Annotation shortcuts\r\n- Ctrl+Alt+number or a numpad key selects an annotation tool. Ctrl+Alt+arrow cycles tool category/detail; Ctrl+Up/Down cycles the current tool color.\r\n\r\n■ Vim-style note editing\r\n- The note settings choose whether normal mode keeps its structured rendering or shows its caret row as raw text, and whether a click enters insert mode. Insert mode always shows its caret or selection rows as raw text.\r\n- Note input and IME composition take priority over navigation shortcuts.\r\n- Fixed annotation navigation keys cannot be replaced by the shortcut editor.\r\n"
+            : L"■ 注釈ショートカット\r\n- Ctrl+Alt+数字またはテンキー単独で注釈ツールを切り替えます。Ctrl+Alt+矢印はカテゴリ／詳細種を循環し、Ctrl+↑／Ctrl+↓は現在のツール色を切り替えます。\r\n\r\n■ Vim的なノート編集\r\n- ノート設定では、通常モードを構成表示のままにするか、キャレット行を生テキスト表示にするかと、クリックでインサートモードへ入るかを選べます。インサートモードでは、キャレット行または選択行を常に生テキスト表示にします。\r\n- ノート入力中とIME変換中は、移動のショートカットより文字入力を優先します。\r\n- 注釈の固定循環キーは、ショートカット編集では置き換えられません。\r\n";
     case kHelpSectionTroubleshooting:
         return english
             ? L"■ Start with safe checks\r\n- If a file does not open, confirm its type and local path. If saving fails, keep the original and inspect staged changes, recovery copies, and backups.\r\n- For display or conversion differences, check the produced PDF or output before replacing or sharing anything.\r\n- Protected PDFs follow the rights holder's terms; this app restricts copy and export.\r\n\r\n■ Search words\r\n- Try: open, import, stage, backup, restore, export, color, shortcut, font, conversion, or Viewer.\r\n"
@@ -1425,24 +1404,12 @@ static LRESULT CALLBACK PdfInfoDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LP
         return 0;
     }
     case WM_THEMECHANGED:
-        ApplyThemeToDialog(hWnd);
-        return 0;
-    case WM_ERASEBKGND: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hWnd, &rc);
-        HBRUSH bg = g_hThemeWindowBrush ? g_hThemeWindowBrush : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        FillRect(hdc, &rc, bg);
-        return 1;
-    }
+    case WM_ERASEBKGND:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-    case WM_CTLCOLORBTN: {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        HWND ctl = reinterpret_cast<HWND>(lParam);
-        return ThemeCtlColorPanel(ctl, hdc);
-    }
+    case WM_CTLCOLORBTN:
+        return HandleThemedDialogMessage(hWnd, msg, wParam, lParam);
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
         if (DrawThemeButton(dis)) return TRUE;
@@ -1508,14 +1475,7 @@ static void ShowHelpCenterDialog(HWND owner, int initialSection) {
     static bool registered = false;
     static const wchar_t kClass[] = L"HelpDialogClass";
     if (!registered) {
-        WNDCLASSW wc{};
-        wc.lpfnWndProc = HelpDialogProc;
-        wc.hInstance = g_hInst;
-        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.hbrBackground = g_hThemeWindowBrush ? g_hThemeWindowBrush
-                                              : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        wc.lpszClassName = kClass;
-        RegisterClassW(&wc);
+        RegisterThemedWindowClass(kClass, HelpDialogProc);
         registered = true;
     }
 
@@ -1597,14 +1557,7 @@ void ShowPdfInfoDialog(HWND owner) {
     static bool registered = false;
     static const wchar_t kClass[] = L"PdfInfoDialogClass";
     if (!registered) {
-        WNDCLASSW wc{};
-        wc.lpfnWndProc = PdfInfoDialogProc;
-        wc.hInstance = g_hInst;
-        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.hbrBackground = g_hThemeWindowBrush ? g_hThemeWindowBrush
-                                              : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        wc.lpszClassName = kClass;
-        RegisterClassW(&wc);
+        RegisterThemedWindowClass(kClass, PdfInfoDialogProc);
         registered = true;
     }
 

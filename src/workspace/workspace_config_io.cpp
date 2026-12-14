@@ -4,7 +4,7 @@
 #include "core/app_core.h"
 #include "core/line_tool_styles.h"
 #include "core/json_string.h"
-#include "core/json_number_token.h"
+#include "core/json_fields.h"
 #include "ui/core/main_window_api.h"
 #include "ui/dialogs/dialogs.h"
 #include "clrop/bridge.h"
@@ -450,7 +450,7 @@ void ShowTempExternalLectureAccessWarning(HWND owner,
     ShowSoftNotice(owner, msg, SoftNoticeKind::Warning);
 }
 
-static bool TryWriteTempDeleteOnCloseFile(const std::filesystem::path& dir, std::wstring* outErr) {
+bool TryWriteTempDeleteOnCloseFile(const std::filesystem::path& dir, std::wstring* outErr) {
     if (outErr) outErr->clear();
     if (dir.empty()) {
         if (outErr) *outErr = L"invalid directory path";
@@ -1403,102 +1403,12 @@ static std::string TrimAsciiForSettingsBundle(std::string s) {
     return s;
 }
 
-static void SkipSettingsJsonWhitespace(const std::string& json, size_t* pos) {
-    while (pos && *pos < json.size() && std::isspace(static_cast<unsigned char>(json[*pos]))) ++(*pos);
-}
-
-static bool ParseSettingsJsonStringToken(const std::string& json, size_t* pos) {
-    std::string decoded;
-    return json_string::DecodeToken(json, pos, &decoded);
-}
-
-static bool ParseSettingsJsonValue(const std::string& json, size_t* pos, int depth);
-
-static bool ParseSettingsJsonLiteral(const std::string& json, size_t* pos, const char* literal) {
-    if (!pos || !literal) return false;
-    const size_t len = std::char_traits<char>::length(literal);
-    if (json.size() - *pos < len || json.compare(*pos, len, literal) != 0) return false;
-    *pos += len;
-    return true;
-}
-
-static bool ParseSettingsJsonArray(const std::string& json, size_t* pos, int depth) {
-    if (!pos || *pos >= json.size() || json[*pos] != '[') return false;
-    ++(*pos);
-    SkipSettingsJsonWhitespace(json, pos);
-    if (*pos < json.size() && json[*pos] == ']') {
-        ++(*pos);
-        return true;
-    }
-    while (*pos < json.size()) {
-        if (!ParseSettingsJsonValue(json, pos, depth + 1)) return false;
-        SkipSettingsJsonWhitespace(json, pos);
-        if (*pos >= json.size()) return false;
-        if (json[*pos] == ',') {
-            ++(*pos);
-            SkipSettingsJsonWhitespace(json, pos);
-            continue;
-        }
-        if (json[*pos] == ']') {
-            ++(*pos);
-            return true;
-        }
-        return false;
-    }
-    return false;
-}
-
-static bool ParseSettingsJsonObject(const std::string& json, size_t* pos, int depth) {
-    if (!pos || *pos >= json.size() || json[*pos] != '{') return false;
-    ++(*pos);
-    SkipSettingsJsonWhitespace(json, pos);
-    if (*pos < json.size() && json[*pos] == '}') {
-        ++(*pos);
-        return true;
-    }
-    while (*pos < json.size()) {
-        if (!ParseSettingsJsonStringToken(json, pos)) return false;
-        SkipSettingsJsonWhitespace(json, pos);
-        if (*pos >= json.size() || json[*pos] != ':') return false;
-        ++(*pos);
-        if (!ParseSettingsJsonValue(json, pos, depth + 1)) return false;
-        SkipSettingsJsonWhitespace(json, pos);
-        if (*pos >= json.size()) return false;
-        if (json[*pos] == ',') {
-            ++(*pos);
-            SkipSettingsJsonWhitespace(json, pos);
-            continue;
-        }
-        if (json[*pos] == '}') {
-            ++(*pos);
-            return true;
-        }
-        return false;
-    }
-    return false;
-}
-
-static bool ParseSettingsJsonValue(const std::string& json, size_t* pos, int depth) {
-    if (!pos || depth > 64) return false;
-    SkipSettingsJsonWhitespace(json, pos);
-    if (*pos >= json.size()) return false;
-    const char ch = json[*pos];
-    if (ch == '{') return ParseSettingsJsonObject(json, pos, depth + 1);
-    if (ch == '[') return ParseSettingsJsonArray(json, pos, depth + 1);
-    if (ch == '"') return ParseSettingsJsonStringToken(json, pos);
-    if (ch == 't') return ParseSettingsJsonLiteral(json, pos, "true");
-    if (ch == 'f') return ParseSettingsJsonLiteral(json, pos, "false");
-    if (ch == 'n') return ParseSettingsJsonLiteral(json, pos, "null");
-    if (ch == '-' || std::isdigit(static_cast<unsigned char>(ch))) return json_number_token::Skip(json, pos);
-    return false;
-}
-
 static bool IsSettingsJsonObjectSyntaxValid(const std::string& rawJson) {
     const std::string json = TrimAsciiForSettingsBundle(rawJson);
     if (json.size() < 2 || json.front() != '{' || json.back() != '}') return false;
     size_t pos = 0;
-    if (!ParseSettingsJsonValue(json, &pos, 0)) return false;
-    SkipSettingsJsonWhitespace(json, &pos);
+    if (!json_fields::ParseJsonValueLite(json, &pos, 0)) return false;
+    json_fields::SkipJsonWhitespace(json, &pos);
     return pos == json.size();
 }
 
@@ -1507,24 +1417,24 @@ static std::optional<std::wstring> ExtractSettingsJsonStringField(const std::str
     if (!key || !*key) return std::nullopt;
     const std::string json = TrimAsciiForSettingsBundle(rawJson);
     size_t pos = 0;
-    SkipSettingsJsonWhitespace(json, &pos);
+    json_fields::SkipJsonWhitespace(json, &pos);
     if (pos >= json.size() || json[pos++] != '{') return std::nullopt;
     for (;;) {
-        SkipSettingsJsonWhitespace(json, &pos);
+        json_fields::SkipJsonWhitespace(json, &pos);
         std::string field;
         if (!json_string::DecodeToken(json, &pos, &field)) return std::nullopt;
-        SkipSettingsJsonWhitespace(json, &pos);
+        json_fields::SkipJsonWhitespace(json, &pos);
         if (pos >= json.size() || json[pos++] != ':') return std::nullopt;
-        SkipSettingsJsonWhitespace(json, &pos);
+        json_fields::SkipJsonWhitespace(json, &pos);
         const size_t start = pos;
-        if (!ParseSettingsJsonValue(json, &pos, 0)) return std::nullopt;
+        if (!json_fields::ParseJsonValueLite(json, &pos, 0)) return std::nullopt;
         if (field == key) {
             size_t cursor = start;
             std::string decoded;
             if (!json_string::DecodeToken(json, &cursor, &decoded)) return std::nullopt;
             return UTF8ToWide(decoded);
         }
-        SkipSettingsJsonWhitespace(json, &pos);
+        json_fields::SkipJsonWhitespace(json, &pos);
         if (pos >= json.size() || json[pos++] != ',') return std::nullopt;
     }
 }
@@ -1980,7 +1890,7 @@ bool ImportSettingsPresetFromFile(const std::filesystem::path& inputPath, std::w
             if (name == L"workspace.json" || IsThemeBundleEntryName(name)) continue;
             const auto importedEntry = entries.find(name);
             // Older workspace presets predate this collection. Absence is not an
-            // instruction to erase five user sets; an explicit empty document clears them.
+            // instruction to erase user sets; an explicit empty document clears them.
             if (name == L"palette_presets.json" && importedEntry == entries.end()) continue;
             fault_injection::MaybeThrow(L"settings_import_before_aux_write");
             if (importedEntry == entries.end()) {
@@ -2193,7 +2103,7 @@ void ShowRecoveryDialog(HWND hWnd) {
             if (LoadNoteFile(hWnd, restoredDest.wstring())) {
                 SyncBottomPaneAfterNoteLoad(hWnd);
             }
-        } else if (g_pdf.kind == DocKind::Pdf && !CurrentLogicalPdfPath().empty()) {
+        } else if (g_pdf.kind != DocKind::None && !CurrentLogicalPdfPath().empty()) {
             std::wstring curClropKey = NormalizePathKey(clrop_bridge::ClropPathForPdf(CurrentLogicalPdfPath()));
             if (destKey == curClropKey) {
                 LoadAnnotationsForCurrentPdf(hWnd);
@@ -2245,7 +2155,7 @@ void ShowRestoreBackupListDialogAndExecute(HWND hWnd) {
                 if (LoadNoteFile(hWnd, restoredDest.wstring())) {
                     SyncBottomPaneAfterNoteLoad(hWnd);
                 }
-            } else if (g_pdf.kind == DocKind::Pdf && !CurrentLogicalPdfPath().empty()) {
+            } else if (g_pdf.kind != DocKind::None && !CurrentLogicalPdfPath().empty()) {
                 std::wstring curClropKey = NormalizePathKey(clrop_bridge::ClropPathForPdf(CurrentLogicalPdfPath()));
                 if (destKey == curClropKey) {
                     LoadAnnotationsForCurrentPdf(hWnd);

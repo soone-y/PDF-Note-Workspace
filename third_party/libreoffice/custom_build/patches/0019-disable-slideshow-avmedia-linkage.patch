@@ -11,27 +11,3 @@ index 9b9a2e204f0a..0c47024bf337 100644
  	basegfx \
  	canvastools \
  	comphelper \
-diff --git a/slideshow/source/engine/shapes/viewmediashape.cxx b/slideshow/source/engine/shapes/viewmediashape.cxx
-index 511603d4cc0d..e99453e65cf8 100644
---- a/slideshow/source/engine/shapes/viewmediashape.cxx
-+++ b/slideshow/source/engine/shapes/viewmediashape.cxx
-@@ -407,6 +407,11 @@ namespace slideshow::internal
-                                                                  const uno::Sequence< uno::Any >& rVCLDeviceParams )
-         {
-             SAL_INFO("slideshow", "ViewMediaShape::implInitializePlayerWindow" );
-+#if !HAVE_FEATURE_AVMEDIA
-+            (void) rBounds;
-+            (void) rVCLDeviceParams;
-+            return;
-+#else
-             if( mpMediaWindow || rBounds.isEmpty() )
-                 return;
- 
-@@ -512,6 +517,7 @@ namespace slideshow::internal
-             {
-                 TOOLS_WARN_EXCEPTION( "slideshow", "" );
-             }
-+#endif
-         }
- }
- 

@@ -171,8 +171,10 @@ static void CloseSettings(HWND settings, int action, const char* context = "work
         // FindWindow can observe WM_CREATE before the modal dialog is ready.
         // Match WaitWindow's visible boundary before choosing Discard drafts.
         if (prompt && IsWindowVisible(prompt) && IsWindowEnabled(prompt) && GetWindow(prompt, GW_OWNER) == settings) {
-            const HWND discard = GetDlgItem(prompt, 5103);
-            if (discard && IsWindowEnabled(discard)) Send(prompt, WM_COMMAND, 5103);
+            const bool paletteDiscard = WindowText(GetDlgItem(prompt, 5102)) == L"編集を破棄して閉じる";
+            const int discardId = paletteDiscard ? 5102 : 5103;
+            const HWND discard = GetDlgItem(prompt, discardId);
+            if (discard && IsWindowEnabled(discard)) Send(prompt, WM_COMMAND, discardId);
         }
         return !IsWindow(settings);
     });
@@ -309,23 +311,12 @@ static void SettingsMatrix(const fs::path& executable, const fs::path& workspace
     reverted.bottomSpaceFixed = baseline.bottomSpaceFixed; reverted.bottomSpaceFont = baseline.bottomSpaceFont;
     reverted.bottomSpaceViewport = baseline.bottomSpaceViewport; Expect(settings, reverted);
     CloseSettings(settings, IDCANCEL, "cancel multi-tab drafts");
+    settings = OpenSettings(app.main); Expect(settings, baseline);
     Draft immediate = baseline; immediate.hex = changed.hex;
-    settings = OpenSettings(app.main); Expect(settings, immediate);
     (void)Change(settings, baseline);
     Send(Descendant(settings, L"PaletteSettingsDlgClass"), WM_COMMAND, 5282);
     const auto paletteBytes = Read(palettePath);
     const auto configBytes = Read(configPath);
-    Type(DescendantId(settings, 5220), L"999");
-    Require(WindowText(DescendantId(settings, 5220)) == L"999", "invalid RGB draft reached the real editor unchanged");
-    Page(settings, 0);
-    Send(settings, WM_COMMAND, 7101);
-    if (!IsWindow(settings) || !Equals(configPath, configBytes) || !Equals(palettePath, paletteBytes))
-        std::cerr << "Invalid-draft boundary: open=" << IsWindow(settings) << " config_unchanged=" << Equals(configPath, configBytes)
-            << " palette_unchanged=" << Equals(palettePath, paletteBytes) << '\n';
-    Require(IsWindow(settings) && Equals(configPath, configBytes) && Equals(palettePath, paletteBytes),
-            "invalid late color draft prevents every earlier page from saving");
-    Type(DescendantId(settings, 5224), changed.hex.c_str());
-    Send(Descendant(settings, L"PaletteSettingsDlgClass"), WM_COMMAND, 5282);
     Page(settings, 0);
     HANDLE lock = CreateFileW(configPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     Require(lock != INVALID_HANDLE_VALUE, "hold owned first settings file against replacement");
@@ -333,10 +324,13 @@ static void SettingsMatrix(const fs::path& executable, const fs::path& workspace
     Require(IsWindow(settings) && Equals(configPath, configBytes), "first-file save failure keeps settings open and original file intact");
     Expect(settings, changed); CloseSettings(settings, IDCANCEL, "cancel after first-file save failure");
     settings = OpenSettings(app.main); Expect(settings, immediate); (void)Change(settings, baseline);
-    // Stock and palette are immediate independent saves; other tab drafts are not.
+    // The stock action takes the adjusted color directly from the palette draft.
+    Type(DescendantId(settings, 5224), L"#161803");
     Send(Descendant(settings, L"PaletteSettingsDlgClass"), WM_COMMAND, 5253);
     const auto stockPath = workspace / L"__pdf_note_workspace__" / L"__settings__" / L"color_stock.json";
-    const auto stockBytes = Read(stockPath); Require(stockBytes.find("#314159") != std::string::npos, "independent stock save uses the edited color");
+    const auto stockBytes = Read(stockPath);
+    Require(stockBytes.find("#161803") != std::string::npos && Equals(palettePath, paletteBytes),
+        "independent stock save uses the adjusted color without applying it");
     CloseSettings(settings, IDCANCEL, "cancel after independent stock save"); app.Stop();
     app.Start(executable, workspace); settings = OpenSettings(app.main); Expect(settings, immediate);
     Require(Equals(stockPath, stockBytes) && Equals(palettePath, paletteBytes), "restart preserves stock and active palette but discards cancelled non-palette drafts");
@@ -344,11 +338,11 @@ static void SettingsMatrix(const fs::path& executable, const fs::path& workspace
     lock = CreateFileW(palettePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     Require(lock != INVALID_HANDLE_VALUE, "hold owned last settings file against replacement");
     Type(DescendantId(settings, 5224), L"#271828");
-    Page(settings, 0);
     const auto beforePaletteFailure = Read(configPath);
-    Send(settings, WM_COMMAND, 7101); CloseHandle(lock);
+    Send(Descendant(settings, L"PaletteSettingsDlgClass"), WM_COMMAND, 5282);
+    CloseHandle(lock);
     Require(IsWindow(settings) && Equals(palettePath, paletteBytes) && Equals(configPath, beforePaletteFailure),
-        "pending palette save failure prevents unrelated settings writes and preserves original files");
+        "an explicit palette apply failure preserves the original files and other drafts");
     Draft pending = changed; pending.hex = L"#271828";
     Expect(settings, pending);
     HWND retry = WaitWindow(L"PdfNotePendingWriteRetry");
@@ -361,12 +355,19 @@ static void SettingsMatrix(const fs::path& executable, const fs::path& workspace
     app.Start(executable, workspace); settings = OpenSettings(app.main);
     immediate.hex = pending.hex;
     Expect(settings, immediate); Require(Equals(stockPath, stockBytes), "palette retry preserves stock and cancelled non-palette settings");
-    (void)Change(settings, baseline); Page(settings, 0); Send(settings, WM_COMMAND, 7101);
-    Require(IsWindow(settings), "successful explicit Save keeps settings open");
+    (void)Change(settings, baseline);
+    const auto beforeOtherSave = Read(palettePath);
+    Type(DescendantId(settings, 5220), L"999");
+    Page(settings, 0); Send(settings, WM_COMMAND, 7101);
+    Require(IsWindow(settings) && Equals(palettePath, beforeOtherSave) &&
+        WindowText(DescendantId(settings, 5220)) == L"999" && Read(configPath) != beforePaletteFailure,
+        "saving other settings succeeds while an invalid palette draft remains unapplied");
     CloseSettings(settings, IDCANCEL, "close after explicit save"); app.Stop();
-    app.Start(executable, workspace); settings = OpenSettings(app.main); Expect(settings, changed);
+    app.Start(executable, workspace); settings = OpenSettings(app.main);
+    Draft savedOther = changed; savedOther.hex = immediate.hex;
+    Expect(settings, savedOther);
     CloseSettings(settings, IDCANCEL, "close restarted settings"); app.Stop();
-    std::cout << "[PASS] multi-tab cancel/revert/explicit failure/palette auto-save/restart\n";
+    std::cout << "[PASS] multi-tab cancel/revert/explicit failure/palette apply/restart\n";
 }
 
 static void PaletteDocumentRetryMatrix(const fs::path& executable, const fs::path& workspace) {
@@ -1354,11 +1355,11 @@ static void CrashSettings(const fs::path& executable, const fs::path& workspace)
         gate.Arm(); Require(PostMessageW(settings, WM_COMMAND, 7101, 0), "start multi-file settings checkpoint"); gate.Wait();
         Require(Read(workspace / L"workspace.json").find("\"sessionFileLayout\": \"session_root\"") != std::string::npos &&
             Equals(palettePath, paletteAfter),
-            "checkpoint preserves the earlier palette auto-save");
+            "checkpoint preserves the earlier explicit palette save");
         app.Stop(true);
     }
     OwnedApp restart; restart.Start(executable, workspace); HWND settings = OpenSettings(restart.main);
-    // Palette auto-save is independent; the settings checkpoint committed Basic,
+    // The palette's explicit save is independent; the settings checkpoint committed Basic,
     // and the palette retains its independently saved value.
     Draft expected = before; expected.layout = changed.layout; expected.hex = changed.hex;
     Expect(settings, expected); Require(Equals(palettePath, paletteAfter),

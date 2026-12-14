@@ -4,9 +4,11 @@
 #include "core/ui_notify.h"
 #include "core/ui_prompts.h"
 #include "pdf_view/pdf_view.h"
-#include "recovery/annotation_transfer.h"
+#include "recovery/annotation_history.h"
 #include "recovery/recovery_visual.h"
 #include "recovery/stage_recovery.h"
+#include "ui/core/edit_beep_guard.h"
+#include "ui/lists/local_path_actions.h"
 #include "ui/noop_nav_guard.h"
 #include "ui/window_corners.h"
 #include "ui/window_dpi.h"
@@ -45,11 +47,12 @@ struct WindowState {
   Review &review;
   Candidate candidate;
   size_t &targetIndex;
+  const std::vector<ReviewTarget> &targets;
   HWND view = nullptr, tree = nullptr, list = nullptr, editor = nullptr,
        detail = nullptr, target = nullptr, label = nullptr, overview = nullptr;
   HWND sourceTitle = nullptr, previewTitle = nullptr, finalTitle = nullptr,
        actionsTitle = nullptr, detailTitle = nullptr, status = nullptr;
-  std::vector<std::vector<Annotation>> undo, redo;
+  AnnotationHistory annotationHistory;
   std::vector<TreeEntry> items;
   std::optional<ReviewItem> drag;
   std::unique_ptr<DocumentOpenLockCandidate> selectedPdfLock;
@@ -375,10 +378,10 @@ void RefreshActions() {
   SendMessageW(ui->editor, EM_SETREADONLY, !Editable(), 0);
   EnableWindow(GetDlgItem(ui->view, Undo),
                Editable() && (note ? SendMessageW(ui->editor, EM_CANUNDO, 0, 0) != 0
-                                   : !ui->undo.empty()));
+                                    : ui->annotationHistory.CanUndo()));
   EnableWindow(GetDlgItem(ui->view, Redo),
                Editable() && (note ? SendMessageW(ui->editor, EM_CANREDO, 0, 0) != 0
-                                   : !ui->redo.empty()));
+                                    : ui->annotationHistory.CanRedo()));
   const bool maySave = CanSave();
   EnableWindow(GetDlgItem(ui->view, Save),
                ui->candidate.saved || (maySave && ui->candidate.targetConfirmed));
@@ -472,10 +475,14 @@ void Refresh() {
     g_annots = ui->candidate.annotations;
     g_annotsDirty = g_annotsNeedsIntegrate = false;
     SendMessageW(ui->list, LB_RESETCONTENT, 0, 0);
-    for (const auto &annotation : ui->candidate.annotations) {
-      const auto label = Description(annotation);
-      SendMessageW(ui->list, LB_ADDSTRING, 0,
-                   reinterpret_cast<LPARAM>(label.c_str()));
+    for (size_t i = 0; i < ui->candidate.annotations.size(); ++i) {
+      const auto label = Description(ui->candidate.annotations[i]);
+      if (SendMessageW(ui->list, LB_ADDSTRING, 0,
+                       reinterpret_cast<LPARAM>(label.c_str())) != static_cast<LRESULT>(i)) {
+        // An incomplete list would map later rows to different annotations.
+        SendMessageW(ui->list, LB_RESETCONTENT, 0, 0);
+        break;
+      }
     }
     InvalidateRect(g_hPdfView, nullptr, FALSE);
   }
@@ -498,26 +505,23 @@ bool DropTarget(POINT screen) {
                           : target == g_hPdfView || IsChild(g_hPdfView, target) ||
                                 target == ui->list;
 }
+[[nodiscard]] bool PersistAnnotations() noexcept {
+  return file_output::ProtectStageRecovery(ui->review, ui->candidate);
+}
+
 void AddAnnotations(const std::vector<Annotation> &source) {
   for (const auto &annotation : source)
     if (annotation.pageIndex < 0 || annotation.pageIndex >= g_pdf.pageCount) {
       Status(L"annotation_page_missing");
       return;
     }
-  auto next = ui->candidate;
-  if (!AppendAnnotations(&next.annotations, source)) {
-    Status(L"operation_failed");
-    return;
-  }
-  ui->undo.push_back(ui->candidate.annotations);
-  if (!file_output::ProtectStageRecovery(ui->review, next)) {
-    ui->undo.pop_back();
-    Status(L"protect_failed");
-    return;
-  }
   const int first = static_cast<int>(ui->candidate.annotations.size());
-  ui->redo.clear();
-  ui->candidate = std::move(next);
+  const auto result = ui->annotationHistory.Append(ui->candidate.annotations, source,
+                                                   PersistAnnotations);
+  if (result != AnnotationEditResult::Applied) {
+    Status(result == AnnotationEditResult::ProtectFailed ? L"protect_failed" : L"operation_failed");
+    return;
+  }
   ui->review.candidate = ui->candidate;
   Refresh();
   SendMessageW(ui->list, LB_SETCURSEL, first, 0);
@@ -575,20 +579,15 @@ void History(bool undo) {
     RefreshActions();
     return;
   }
-  auto &from = undo ? ui->undo : ui->redo;
-  auto &to = undo ? ui->redo : ui->undo;
-  if (from.empty())
+  auto &history = ui->annotationHistory;
+  if (undo ? !history.CanUndo() : !history.CanRedo())
     return;
-  auto next = ui->candidate;
-  next.annotations = from.back();
-  to.push_back(ui->candidate.annotations);
-  if (!file_output::ProtectStageRecovery(ui->review, next)) {
-    to.pop_back();
+  auto &annotations = ui->candidate.annotations;
+  if (!(undo ? history.Undo(annotations, PersistAnnotations)
+             : history.Redo(annotations, PersistAnnotations))) {
     Status(L"protect_failed");
     return;
   }
-  ui->candidate = std::move(next);
-  from.pop_back();
   ui->review.candidate = ui->candidate;
   Refresh();
 }
@@ -629,6 +628,8 @@ void PlaceText(POINT point) {
   AddAnnotations({std::move(annotation)});
 }
 void Finish(ReviewExit result, size_t target = 0) {
+  if (result == ReviewExit::SwitchTarget && target >= ui->targets.size())
+    return;
   if (!Protect())
     return;
   if (result == ReviewExit::SwitchTarget)
@@ -679,6 +680,11 @@ void RequestClose() {
   } else if (result == SilentDialogResult::No)
     Finish(ReviewExit::Deferred);
 }
+[[nodiscard]] bool LoadAnnotationPreview(const std::filesystem::path& source) {
+  return IsImageFile(source) ? LoadImageDocument(g_hPdfView, source.wstring())
+                             : LoadPdfDocument(g_hPdfView, source.wstring());
+}
+
 void ChooseTarget() {
   ui->placingText = false;
   wchar_t file[32768]{};
@@ -688,7 +694,9 @@ void ChooseTarget() {
   dialog.hwndOwner = ui->view;
   dialog.lpstrFile = file;
   dialog.nMaxFile = 32768;
-  dialog.lpstrFilter = L"PDF (*.pdf)\0*.pdf\0\0";
+  dialog.lpstrFilter = IsImageFile(ui->review.originalTarget)
+      ? L"PNG / JPEG (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0\0"
+      : L"PDF (*.pdf)\0*.pdf\0\0";
   dialog.lpstrTitle = title.c_str();
   dialog.Flags =
       OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
@@ -714,7 +722,7 @@ void ChooseTarget() {
     Status(L"operation_failed");
     return;
   }
-  ui->pdfReady = LoadPdfDocument(g_hPdfView, next.pdf.wstring());
+  ui->pdfReady = LoadAnnotationPreview(next.pdf);
   if (!ui->pdfReady) {
     ui->candidate.targetConfirmed = false;
     (void)Protect();
@@ -725,15 +733,17 @@ void ChooseTarget() {
   ui->selectedPdfLock = std::move(lock);
   ui->candidate = std::move(next);
   ui->review.candidate = ui->candidate;
-  ui->undo.clear();
-  ui->redo.clear();
+  ui->annotationHistory = {};
   Refresh();
   Status(L"pdf_selected");
 }
 void SaveAsNew() {
   wchar_t file[32768]{};
-  wcscpy_s(file, ui->review.isNote ? L"recovered-note.md"
-                                   : L"recovered-document.pdf");
+  const bool isImage = IsImageFile(ui->candidate.pdf);
+  const auto extension = ui->review.isNote ? std::wstring(L".md")
+      : (isImage ? ui->candidate.pdf.extension().wstring() : L".pdf");
+  const auto filename = (ui->review.isNote ? L"recovered-note" : L"recovered-document") + extension;
+  wcscpy_s(file, filename.c_str());
   const auto title = T(L"save_as_close");
   OPENFILENAMEW dialog{};
   dialog.lStructSize = sizeof(dialog);
@@ -742,8 +752,9 @@ void SaveAsNew() {
   dialog.nMaxFile = 32768;
   dialog.lpstrTitle = title.c_str();
   dialog.lpstrFilter = ui->review.isNote ? L"Markdown (*.md)\0*.md\0\0"
-                                         : L"PDF (*.pdf)\0*.pdf\0\0";
-  dialog.lpstrDefExt = ui->review.isNote ? L"md" : L"pdf";
+      : isImage ? L"PNG / JPEG (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0\0"
+                : L"PDF (*.pdf)\0*.pdf\0\0";
+  dialog.lpstrDefExt = extension.empty() ? nullptr : extension.c_str() + 1;
   dialog.Flags =
       OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
   if (GetSaveFileNameW(&dialog))
@@ -789,10 +800,12 @@ LRESULT CALLBACK PdfGate(HWND window, UINT message, WPARAM wp, LPARAM lp,
   case WM_TOUCH:
     CloseTouchInputHandle(reinterpret_cast<HTOUCHINPUT>(lp));
     return 0;
+  case WM_GESTURE:
+    CloseGestureInfoHandle(reinterpret_cast<HGESTUREINFO>(lp));
+    return 0;
   case WM_POINTERDOWN:
   case WM_POINTERUPDATE:
   case WM_POINTERUP:
-  case WM_GESTURE:
   case WM_MBUTTONDOWN:
   case WM_MBUTTONUP:
   case WM_XBUTTONDOWN:
@@ -1111,8 +1124,10 @@ empty_view_guide::Content RecoveryPreviewGuide() {
 
 ReviewExit RunStageRecoveryWindow(
     Review &review, HWND parent,
-    const std::vector<std::filesystem::path> &targets, size_t &targetIndex) {
-  WindowState state{review, review.candidate, targetIndex};
+    const std::vector<ReviewTarget> &targets, size_t &targetIndex) {
+  if (targetIndex >= targets.size())
+    return ReviewExit::Failed;
+  WindowState state{review, review.candidate, targetIndex, targets};
   ui = &state;
   struct Reset {
     HWND previousMain;
@@ -1134,6 +1149,7 @@ ReviewExit RunStageRecoveryWindow(
       LoadLibraryExW(L"Msftedit.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!rich)
     return ReviewExit::Failed;
+  ::ui::edit_beep_guard::Install();
   struct Unload {
     HMODULE module;
     ~Unload() { FreeLibrary(module); }
@@ -1196,7 +1212,7 @@ ReviewExit RunStageRecoveryWindow(
         INVALID_FILE_ATTRIBUTES;
   state.sourceTitle = create(L"STATIC", T(L"sources"), 0);
   state.target = create(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST |
-                        WS_VSCROLL, TargetPicker);
+                        WS_VSCROLL | WS_HSCROLL, TargetPicker);
   state.tree = create(WC_TREEVIEWW, L"", WS_TABSTOP | WS_BORDER | TVS_HASLINES |
                       TVS_LINESATROOT | TVS_HASBUTTONS | TVS_SHOWSELALWAYS, Sources);
   state.detailTitle = create(L"STATIC", T(L"source_detail"), 0);
@@ -1256,27 +1272,59 @@ ReviewExit RunStageRecoveryWindow(
   for (auto label : {ReviewLabel::Unreviewed, ReviewLabel::Resolved,
                      ReviewLabel::NeedsReview}) {
     const auto text = T(LabelText(label));
-    SendMessageW(state.label, CB_ADDSTRING, 0,
-                 reinterpret_cast<LPARAM>(text.c_str()));
-  }
-  for (const auto &target : targets) {
-    const auto relative = target.lexically_relative(g_workspaceRoot);
-    const auto name = target.empty() ? T(L"target_unknown")
-                      : !relative.empty() && *relative.begin() != L".." ? relative.wstring()
-                      : (target.parent_path().filename() / target.filename()).wstring();
-    if (SendMessageW(state.target, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(name.c_str())) < 0)
+    if (SendMessageW(state.label, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(text.c_str())) != static_cast<LRESULT>(label))
       return ReviewExit::Failed;
   }
-  SendMessageW(state.target, CB_SETDROPPEDWIDTH, Px(400), 0);
-  SendMessageW(state.target, CB_SETCURSEL, targetIndex, 0);
+  const std::filesystem::path workspace(g_workspaceRoot);
+  std::map<std::wstring, size_t> nameCounts;
+  std::vector<std::wstring> names;
+  names.reserve(targets.size());
+  for (const auto &target : targets) {
+    auto name = target.SelectionPath(workspace).wstring();
+    if (target.document.empty())
+      name = T(L"target_unknown") + L" — " + name;
+    ++nameCounts[name];
+    names.push_back(std::move(name));
+  }
+  for (size_t i = 0; i < names.size(); ++i)
+    if (nameCounts.at(names[i]) > 1)
+      names[i] += L" — " + targets[i].stage.filename().wstring();
+  int targetWidth = 0;
+  HDC dc = GetDC(state.target);
+  HGDIOBJ oldFont = dc && g_hUIFont ? SelectObject(dc, g_hUIFont) : nullptr;
+  bool addedTargets = true;
+  for (size_t i = 0; i < names.size(); ++i) {
+    const auto &name = names[i];
+    SIZE measured{};
+    if (dc && GetTextExtentPoint32W(dc, name.c_str(), static_cast<int>(name.size()), &measured))
+      targetWidth = std::max(targetWidth, static_cast<int>(measured.cx));
+    if (SendMessageW(state.target, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(name.c_str())) != static_cast<LRESULT>(i)) {
+      addedTargets = false;
+      break;
+    }
+  }
+  if (dc) {
+    if (oldFont && oldFont != HGDI_ERROR)
+      SelectObject(dc, oldFont);
+    ReleaseDC(state.target, dc);
+  }
+  if (!addedTargets)
+    return ReviewExit::Failed;
+  SendMessageW(state.target, CB_SETHORIZONTALEXTENT, targetWidth + Px(12), 0);
+  const int dropWidth = std::min(static_cast<int>(work.right - work.left),
+                                 std::max(Px(400), targetWidth + Px(40)));
+  SendMessageW(state.target, CB_SETDROPPEDWIDTH, dropWidth, 0);
+  if (SendMessageW(state.target, CB_SETCURSEL, targetIndex, 0) == CB_ERR)
+    return ReviewExit::Failed;
   Layout();
   FillTree();
   ShowWindow(state.view, SW_SHOW);
   SetForegroundWindow(state.view);
   SetFocus(state.tree);
   if (!note && !state.candidate.pdf.empty()) {
-    state.pdfReady = LoadPdfDocument(g_hPdfView, state.candidate.pdf.wstring());
+    state.pdfReady = LoadAnnotationPreview(state.candidate.pdf);
     if (!state.pdfReady && !state.candidate.saved) {
       state.candidate.targetConfirmed = false;
       if (Protect())
@@ -1294,6 +1342,13 @@ ReviewExit RunStageRecoveryWindow(
     }
     if (message.message == WM_KEYDOWN &&
         GetAncestor(message.hwnd, GA_ROOT) == state.view) {
+      if (message.hwnd == state.target && message.wParam == 'C' &&
+          (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
+        const auto &target = state.targets[state.targetIndex];
+        (void)CopyPathToClipboard(state.view,
+                                  (target.document.empty() ? target.stage : target.document).wstring());
+        continue;
+      }
       if (message.wParam == VK_ESCAPE && (state.drag || state.placingText)) {
         CancelDrag();
         if (state.placingText)

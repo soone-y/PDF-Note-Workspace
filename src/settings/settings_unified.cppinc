@@ -7,14 +7,7 @@ static void ShowUnifiedSettingsDialog(HWND owner, int initialCategory, int initi
     static const wchar_t kClass[] = L"UnifiedSettingsShellClass";
     static bool registered = false;
     if (!registered) {
-        WNDCLASSW wc{};
-        wc.lpfnWndProc = UnifiedSettingsShellProc;
-        wc.hInstance = g_hInst;
-        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.hbrBackground = g_hThemeWindowBrush ? g_hThemeWindowBrush
-                                               : reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-        wc.lpszClassName = kClass;
-        RegisterClassW(&wc);
+        RegisterThemedWindowClass(kClass, UnifiedSettingsShellProc);
         registered = true;
     }
 

@@ -2,6 +2,7 @@
 // NOTE: Included by operations.cppinc. This fragment owns safe rename/move flows
 // and any linked note-path rewrites needed to keep data consistent.
 #include "clrop/hash.h"
+#include "core/annotation_sidecar_path.h"
 #include "core/workspace_layout.h"
 #include "note/note_file_policy.h"
 #include "core/workspace_relocation.h"
@@ -76,7 +77,8 @@ static bool ValidateOperationDestinationFolder(HWND owner,
 // explicit confirmation admits a nonstandard suffix. No format conversion.
 [[nodiscard]] static bool ValidateOperationNewFileName(HWND owner,
                                                        const std::wstring& input,
-                                                       bool isPdf) {
+                                                       bool isPdf,
+                                                       const std::filesystem::path& source) {
     const bool invalid =
         input.empty() || input == L"." || input == L".." ||
         input.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos ||
@@ -87,9 +89,13 @@ static bool ValidateOperationDestinationFolder(HWND owner,
         return false;
     }
     const std::filesystem::path name(input);
-    if (isPdf ? ToLowerAscii(name.extension().wstring()) != L".pdf" : name.extension().empty()) {
-        ShowSoftNotice(owner, localization::Text(isPdf ? L"workspace.file_ops.pdf_extension_required"
-                                                      : L"workspace.file_ops.note_extension_required"),
+    const bool isImage = IsImageFile(source);
+    const auto extension = ToLowerAscii(name.extension().wstring());
+    const auto requiredExtension = isImage ? ToLowerAscii(source.extension().wstring()) : L".pdf";
+    if (isPdf ? extension != requiredExtension : extension.empty()) {
+        const auto message = isImage ? L"workspace.file_ops.image_extension_required"
+            : isPdf ? L"workspace.file_ops.pdf_extension_required" : L"workspace.file_ops.note_extension_required";
+        ShowSoftNotice(owner, localization::Text(message),
                        SoftNoticeKind::Warning);
         return false;
     }
@@ -2433,9 +2439,27 @@ static bool BuildOperationMoveSet(const std::filesystem::path& src,
     if (!pushIfExists(src, dest)) return false;
     if (!isPdf) return true;
 
-    std::filesystem::path srcClrop(clrop_bridge::ClropPathForPdf(src.wstring()));
-    std::filesystem::path destClrop(clrop_bridge::ClropPathForPdf(dest.wstring()));
-    if (!pushIfExists(srcClrop, destClrop)) return false;
+    const auto full = annotation_sidecar::PathFor(src);
+    const auto fullDestination = annotation_sidecar::PathFor(dest);
+    if (PathExistsWin32(full) && PathExistsWin32(std::filesystem::path(src.wstring() + L".pdf")) &&
+        !clrop_bridge::SidecarNamesAndMatchesSource(full, src)) {
+        if (outErr) *outErr = localization::Text(L"pdf.annotation_sidecar.read_only");
+        return false;
+    }
+    if (!pushIfExists(full, fullDestination)) return false;
+    if (IsImageFile(src)) return true;
+    if (!annotation_sidecar::HasOtherSourceForLegacyPdfPath(src)) {
+        const auto legacy = annotation_sidecar::LegacyPdfPathFor(src);
+        if (PathExistsWin32(legacy) && annotation_sidecar::HasOtherSourceForLegacyPdfPath(dest)) {
+            if (PathExistsWin32(full)) {
+                if (outErr) *outErr = localization::Text(L"pdf.annotation_sidecar.read_only");
+                return false;
+            }
+            if (!pushIfExists(legacy, fullDestination)) return false;
+        } else if (!pushIfExists(legacy, annotation_sidecar::LegacyPdfPathFor(dest))) {
+            return false;
+        }
+    }
 
     std::filesystem::path srcHistory = PdfAnnotHistoryPathForPdf(src);
     std::filesystem::path destHistory = PdfAnnotHistoryPathForPdf(dest);
@@ -3052,8 +3076,8 @@ static bool RenameOrMoveOperationTarget(HWND owner, bool isPdf, bool renameOnly,
     } else if (renameOnly) {
         std::wstring input;
         const std::wstring initial = src.filename().wstring();
-        const auto validateName = [isPdf](HWND dialog, const std::wstring& value) {
-            return ValidateOperationNewFileName(dialog, TrimWhitespace(value), isPdf);
+        const auto validateName = [isPdf, &src](HWND dialog, const std::wstring& value) {
+            return ValidateOperationNewFileName(dialog, TrimWhitespace(value), isPdf, src);
         };
         if (!PromptSimpleText(owner, title, initial, input, validateName)) return false;
         input = TrimWhitespace(input);
@@ -3104,7 +3128,7 @@ static bool RenameOrMoveOperationTarget(HWND owner, bool isPdf, bool renameOnly,
     std::wstring err;
 
     OperationNoteChange noteChange;
-    if (isPdf && !organizing && !MaybePreparePairedNoteChangeForPdf(owner, src, dest, renameOnly, title, &noteChange)) {
+    if (IsPdfFile(src) && !organizing && !MaybePreparePairedNoteChangeForPdf(owner, src, dest, renameOnly, title, &noteChange)) {
         return false;
     }
 
@@ -3358,8 +3382,9 @@ bool OrganizeSessionFile(HWND owner, const std::filesystem::path& source,
                                   source.extension().wstring()));
         bool occupied = false;
         for (const auto& path : {destination,
-                bundled ? std::filesystem::path(clrop_bridge::ClropPathForPdf(destination.wstring())) : destination,
-                bundled ? PdfAnnotHistoryPathForPdf(destination) : destination}) {
+                bundled ? annotation_sidecar::PathFor(destination) : destination,
+                IsPdfFile(source) ? annotation_sidecar::LegacyPdfPathFor(destination) : destination,
+                IsPdfFile(source) ? PdfAnnotHistoryPathForPdf(destination) : destination}) {
             bool present = false;
             std::wstring err;
             if (!IsOperationPathPresent(path, &present, &err)) {

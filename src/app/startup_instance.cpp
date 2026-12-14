@@ -28,6 +28,7 @@ int g_uiAutomationExitCode = 0;
 #endif
 std::wstring g_pendingStartupOpenDocumentPath;
 std::atomic<HWND> g_selfMainWindow{nullptr};
+std::atomic<int> g_startupUserDecisions{0};
 
 bool IsStartupOptionName(const std::wstring& value) {
     return value.rfind(L"--", 0) == 0 || value.rfind(L"/", 0) == 0;
@@ -349,6 +350,18 @@ std::wstring ProcessShutdownRequestEventName() {
 
 void PublishSelfMainWindow(HWND window) noexcept {
     g_selfMainWindow.store(window, std::memory_order_release);
+}
+
+void BeginStartupUserDecision() noexcept {
+    g_startupUserDecisions.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void EndStartupUserDecision() noexcept {
+    g_startupUserDecisions.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+bool IsStartupUserDecisionPending() noexcept {
+    return g_startupUserDecisions.load(std::memory_order_acquire) > 0;
 }
 
 bool IsSelfMainWindowVisible() noexcept {

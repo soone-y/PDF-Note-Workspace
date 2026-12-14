@@ -31,6 +31,19 @@ bool SignalSingleInstanceShutdownRequest();
 [[nodiscard]] std::wstring ProcessShutdownRequestEventName();
 void PublishSelfMainWindow(HWND window) noexcept;
 [[nodiscard]] bool IsSelfMainWindowVisible() noexcept;
+// While a startup question waits for the user (for example a settings file
+// that needs a decision before the main window appears), the main-window
+// monitor counts the application as responsive instead of offering recovery.
+void BeginStartupUserDecision() noexcept;
+void EndStartupUserDecision() noexcept;
+[[nodiscard]] bool IsStartupUserDecisionPending() noexcept;
+class ScopedStartupUserDecision {
+public:
+    ScopedStartupUserDecision() noexcept { BeginStartupUserDecision(); }
+    ~ScopedStartupUserDecision() { EndStartupUserDecision(); }
+    ScopedStartupUserDecision(const ScopedStartupUserDecision&) = delete;
+    ScopedStartupUserDecision& operator=(const ScopedStartupUserDecision&) = delete;
+};
 // UI-owner-only recovery. Does not activate another process or change data.
 [[nodiscard]] bool RestoreSelfMainWindowOnUiThread() noexcept;
 [[nodiscard]] bool PostSelfMainWindowRecovery(UINT message) noexcept;

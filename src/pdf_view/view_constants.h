@@ -12,8 +12,7 @@ static constexpr int kPdfSidePadding = 16; // 左右に少し余白を設けて�
 static constexpr int kFitWidthSlackPx = 2; // avoid 1-2px overflow causing horizontal scrollbar
 static constexpr int kFitHeightSlackPx = 2;
 static constexpr int kTextPadPx = 4;       // テキストボックスの内側余白
-static constexpr int kTextWrapEpsilonPx = 1; // wrap tolerance for rounding/overhang
-static constexpr int kTextBoxGlyphOverhangPadPx = 2; // P1-1: keep right-edge glyph overhang from being clipped after commit/save
+static constexpr int kTextBoxGlyphOverhangPadPx = annotation_text::kGlyphOverhangPad;
 // P3-6: annotation TextBox glyphs are rendered in their own high-DPI raster cache,
 // separate from the PDF page bitmap cache, so low-resolution page rendering does not
 // permanently degrade annotation text quality.

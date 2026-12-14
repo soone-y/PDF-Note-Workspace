@@ -1,0 +1,6 @@
+# Official core source input for the adopted 26.8.3.1 custom build.
+# Runtime adopted after fixed-input build, runtime gates and quality comparison.
+# No separate dictionaries/help/translations archive is consumed by this configuration.
+# Archive bodies/signatures are outside Git; SHA-256 verified, GPG check not performed.
+archive	source_url	sha256	sha256_url	asc_url
+libreoffice-26.8.3.1.tar.xz	https://download.documentfoundation.org/libreoffice/src/26.8.3/libreoffice-26.8.3.1.tar.xz	83006a81376988d04a73eaa4dcf44f6f12774a81fd763726406a831905a9de28	https://download.documentfoundation.org/libreoffice/src/26.8.3/libreoffice-26.8.3.1.tar.xz.sha256	https://download.documentfoundation.org/libreoffice/src/26.8.3/libreoffice-26.8.3.1.tar.xz.asc

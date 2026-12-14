@@ -16,6 +16,7 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 Push-Location -LiteralPath $repoRoot
 try {
     & (Join-Path $PSScriptRoot "run_page_rotation_tests.ps1")
+    & (Join-Path $PSScriptRoot "run_text_selection_join_tests.ps1")
     & (Join-Path $PSScriptRoot "run_scroll_input_policy_tests.ps1")
     & (Join-Path $PSScriptRoot "run_md4c_allocation_failure_tests.ps1")
     Invoke-TestBuild -Name "input_fuzz_regression_tests" -RepoRoot $repoRoot -Compiler $compiler.Source `

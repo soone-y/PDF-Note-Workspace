@@ -488,13 +488,12 @@ class DialogActionLabelTests(unittest.TestCase):
         self.assertIn("state.confirmLabel", browser)
 
 
-class PaletteGradientAutoSaveContractTests(unittest.TestCase):
+class PaletteGradientApplyContractTests(unittest.TestCase):
     def test_drag_repaints_local_controls_without_erasing_the_palette_page(self) -> None:
         page = (REPO_ROOT / "src/settings/settings_palette.cppinc").read_text(encoding="utf-8")
         edit = page[page.index("static void SetPaletteSettingsColor"):page.index("static void UpdatePaletteSettingsFromRgb")]
         self.assertNotIn("InvalidateRect(hWnd", edit)
         self.assertIn("InvalidatePaletteSlot(hWnd, idx)", edit)
-        self.assertIn("InvalidatePaletteSlot(hWnd, previousChangedSlot)", edit)
         self.assertIn("InvalidateRect(ctx->selectedPreview, nullptr, FALSE)", page)
         self.assertIn("if (current == text) return", page)
         self.assertIn("SetPaletteControlText(edit, std::to_wstring(value))", page)
@@ -510,14 +509,10 @@ class PaletteGradientAutoSaveContractTests(unittest.TestCase):
         create = shell[start:shell.index("return shell->childPalette", start)]
         self.assertIn("WS_CLIPCHILDREN", create)
 
-    def test_removed_palette_footer_notice_is_not_replaced_or_catalogued(self) -> None:
+    def test_palette_footer_leaves_color_application_to_the_editor(self) -> None:
         shell = (REPO_ROOT / "src/settings/settings_shell.cppinc").read_text(encoding="utf-8")
-        self.assertNotIn("settings.palette.auto.footer", shell)
-        self.assertIn('L"settings.navigation.palette_autosave"', shell)
+        self.assertIn("selecting || paletteOnly ? std::wstring{}", shell)
         self.assertIn("SetWindowTextW(ctx->labelApplyHint, hint.c_str())", shell)
-        for locale in ("ja", "en"):
-            catalog = json.loads((REPO_ROOT / f"locales/{locale}.json").read_text(encoding="utf-8"))
-            self.assertNotIn("settings.palette.auto.footer", catalog)
 
     def test_gradient_is_inline_bounded_and_keyboard_accessible(self) -> None:
         control = (REPO_ROOT / "src/ui/color_gradient.h").read_text(encoding="utf-8")
@@ -532,15 +527,15 @@ class PaletteGradientAutoSaveContractTests(unittest.TestCase):
         self.assertNotIn("SaveDocument", control)
         self.assertIn("source != ctx->hue && source != ctx->sv", page)
 
-    def test_auto_save_validates_preserves_snapshot_and_excludes_picker(self) -> None:
+    def test_explicit_apply_validates_and_excludes_picker(self) -> None:
         page = (REPO_ROOT / "src/settings/settings_palette.cppinc").read_text(encoding="utf-8")
-        start = page.index("static bool FlushPaletteAutoSave")
-        commit = page[start:page.index("static void SchedulePaletteAutoSave", start)]
-        self.assertLess(commit.index("if (ctx->colorPickerPurpose) return true"), commit.index("palette_active::Save"))
-        self.assertLess(commit.index("ReadPaletteEditorColor"), commit.index("palette_active::Save"))
-        self.assertLess(commit.index("palette_active::Save"), commit.index("ctx->runtimePending = true"))
-        self.assertIn("SetTimer(hWnd, kPaletteAutoSaveTimer, 500", page)
-        self.assertIn("KillTimer(hWnd, kPaletteAutoSaveTimer)", page)
+        start = page.index("static void ApplyPaletteDraft")
+        commit = page[start:page.index("static bool CanClosePaletteEditor", start)]
+        self.assertLess(commit.index("ctx->colorPickerPurpose"), commit.index("palette_active::Save"))
+        self.assertLess(commit.index("ValidatePaletteSettingsEditor(page, ctx)"), commit.index("palette_active::Save"))
+        self.assertIn("id == IDC_PALETTE_APPLY && code == BN_CLICKED) { ApplyPaletteDraft(hWnd, ctx)", page)
+        self.assertEqual(page.count("ApplyPaletteDraft("), 2)
+        self.assertNotIn("SetTimer(", page)
         self.assertIn("options.defaultResult = SilentDialogResult::No", page)
         self.assertIn("options.escapeResult = SilentDialogResult::No", page)
         wrapper = (REPO_ROOT / "src/settings/palette_active_store.h").read_text(encoding="utf-8")
@@ -560,16 +555,16 @@ class PaletteGradientAutoSaveContractTests(unittest.TestCase):
         for locale in ("ja", "en"):
             catalog = json.loads((REPO_ROOT / f"locales/{locale}.json").read_text(encoding="utf-8"))
             for suffix in ("saved", "pending", "incomplete", "failed", "runtime_failed", "unavailable", "discard_confirm"):
-                self.assertTrue(catalog[f"settings.palette.auto.{suffix}"])
+                self.assertTrue(catalog[f"settings.palette.commit.{suffix}"])
 
-    def test_native_gradient_and_auto_save_failures_are_defined(self) -> None:
+    def test_native_gradient_and_apply_failures_are_defined(self) -> None:
         source = (REPO_ROOT / "tests/integration/workspace_memo_app_tests.cpp").read_text(encoding="utf-8")
         for label in ("HSV RGB round trip within one channel step", "gradient Escape restores exact color without saving",
-            "gradient release auto-saves the chosen color", "gradient arrows select and save colors",
-            "incomplete numeric input never auto-saves", "palette footer contains the current exit action only",
+            "gradient release leaves the saved color intact", "gradient arrow keys adjust only the draft",
+            "incomplete numeric input cannot be applied", "palette footer contains the current exit action only",
             "stale active palette cannot overwrite newer colors", "corrupt active palette cannot be auto-overwritten",
-            "active palette write failure preserves file and snapshot", "active auto-save retains previous palette bytes",
-            "stale UI auto-save preserves competing bytes and edited color",
+            "active palette write failure preserves file and snapshot", "active palette save retains previous palette bytes",
+            "stale UI apply preserves competing bytes and edited color",
             "palette file success and related config failure are reported separately",
             "runtime retry does not rewrite the already saved palette",
             "default Close confirmation retains unsaved edit", "explicit discard closes without overwriting corrupt original"):
@@ -584,8 +579,9 @@ class PaletteStockContractTests(unittest.TestCase):
         self.assertIn("IDC_PALETTE_SLOT_COUNT = 8", source)
         for locale in ("ja", "en"):
             catalog = json.loads((REPO_ROOT / f"locales/{locale}.json").read_text(encoding="utf-8"))
-            self.assertNotIn("固定", catalog["settings.palette.be911f831213"])
-            self.assertNotIn("Fixed", catalog["settings.palette.be911f831213"])
+            for label in ("editor_title", "selected_info"):
+                self.assertNotIn("固定", catalog[f"settings.palette.{label}"])
+                self.assertNotIn("Fixed", catalog[f"settings.palette.{label}"])
 
     def test_stock_is_separate_bounded_and_transactional(self) -> None:
         model = (REPO_ROOT / "src/settings/palette_stock.h").read_text(encoding="utf-8")
@@ -642,16 +638,17 @@ class PaletteStockContractTests(unittest.TestCase):
             self.assertIn(expected, integration)
         for locale in ("ja", "en"):
             catalog = json.loads((REPO_ROOT / f"locales/{locale}.json").read_text(encoding="utf-8"))
-            self.assertTrue(catalog["settings.palette.stock.hint"])
+            self.assertIn("{SLOT}", catalog["settings.palette.stock.use"])
             self.assertTrue(catalog["settings.palette.stock.save_failed"])
 
 
 class PalettePresetContractTests(unittest.TestCase):
-    def test_format_is_one_immutable_eight_color_set_and_five_user_slots(self) -> None:
+    def test_format_is_one_immutable_eight_color_set_and_six_user_slots(self) -> None:
         model = (REPO_ROOT / "src/settings/palette_presets.h").read_text(encoding="utf-8")
         defaults = (REPO_ROOT / "src/core/user_palette_format.cpp").read_text(encoding="utf-8")
         self.assertIn("kSlotCount = 8", model)
-        self.assertIn("kUserCount = 5", model)
+        self.assertIn("kLegacyUserCount = 5", model)
+        self.assertIn("kUserCount = 6", model)
         self.assertIn("std::array<std::optional<Colors>, kUserCount> users", model)
         self.assertIn("colors != kInitial", model)
         self.assertIn("appendColors(kInitial)", model)
@@ -679,7 +676,7 @@ class PalettePresetContractTests(unittest.TestCase):
         self.assertLess(store.index("state.bytes, temp, escape, &error"),
                         store.index("FilePath(state.root, fileName), bytes, temp, escape, &error"))
 
-    def test_selection_previews_and_apply_commits_except_in_single_color_picker(self) -> None:
+    def test_selection_previews_and_loading_only_changes_the_draft(self) -> None:
         source = (REPO_ROOT / "src/settings/settings_palette.cppinc").read_text(encoding="utf-8")
         command = source[source.index("static void HandlePaletteSetCommand"):
                          source.index("static void ScrollPaletteSettingsPage")]
@@ -688,8 +685,8 @@ class PalettePresetContractTests(unittest.TestCase):
         self.assertIn("SelectedPaletteSet(ctx)", command)
         self.assertIn("std::copy(colors->begin(), colors->end(), ctx->colors)", command)
         self.assertNotIn("SaveUserPaletteColorsForSettings", command)
-        self.assertIn("FlushPaletteAutoSave(hWnd, ctx)", command)
-        self.assertIn("if (ctx->colorPickerPurpose) return true", source)
+        self.assertIn("RefreshPaletteDraftStatus(hWnd, ctx)", command)
+        self.assertNotIn("ApplyPaletteDraft", command)
         self.assertNotIn("palette_stock::Save", command)
         self.assertIn("IDC_PALETTE_SETS_PREVIEW", source)
         self.assertIn("ValidatePaletteSettingsEditor(hWnd, ctx)", command)
@@ -718,12 +715,12 @@ class PalettePresetContractTests(unittest.TestCase):
         self.assertIn("palette_presets::FilePath(root)", assets)
         for locale in ("ja", "en"):
             catalog = json.loads((REPO_ROOT / f"locales/{locale}.json").read_text(encoding="utf-8"))
-            for suffix in ("hint", "hint_picker", "initial", "save_failed", "load_failed"):
+            for suffix in ("preview", "initial", "save_failed", "load_failed"):
                 self.assertTrue(catalog[f"settings.palette.sets.{suffix}"])
 
     def test_native_success_failure_and_cancellation_regressions_are_defined(self) -> None:
         source = (REPO_ROOT / "tests/integration/workspace_memo_app_tests.cpp").read_text(encoding="utf-8")
-        for label in ("six palette sets round trip with repeated colors",
+        for label in ("six user palette sets round trip with repeated colors",
                       "invalid palette collection preserves parsed users and immutable initial set",
                       "stale palette collection cannot overwrite newer presets",
                       "failed palette preset save retains file and snapshot",
@@ -731,7 +728,7 @@ class PalettePresetContractTests(unittest.TestCase):
                       "cancelling preset overwrite preserves saved sets and editor colors",
                       "palette preset and active application survive Close",
                       "initial palette set remains usable when the user file is invalid",
-                      "explicit preset reload restores fifth user slot access"):
+                      "explicit preset reload restores sixth user slot access"):
             self.assertIn(label, source)
         automation = (REPO_ROOT / "src/features/automation/main_ui_automation.cppinc").read_text(encoding="utf-8")
         self.assertIn('{L"palette_presets.json", settings / L"palette_presets.json"}', automation)
@@ -766,7 +763,7 @@ class PalettePresetContractTests(unittest.TestCase):
         self.assertIn("DACL_SECURITY_INFORMATION, security_.data()", helper)
         self.assertIn("scope restricted to out/tests", native)
         self.assertIn("native write probe confirms backup denial is active", native)
-        self.assertIn("backup creation failure preserves preset file and all five user slots", native)
+        self.assertIn("backup creation failure preserves preset file and all six user slots", native)
         self.assertIn("cross-process lock refuses both palette writers without changing files or snapshots", native)
         self.assertIn("preset saving resumes after the competing process releases its lock", native)
 
@@ -774,12 +771,12 @@ class PalettePresetContractTests(unittest.TestCase):
         native = (REPO_ROOT / "tests/integration/workspace_memo_app_tests.cpp").read_text(encoding="utf-8")
         for label in ("UI saves each user set without altering other sets or rewriting the saved active palette",
                       "confirmed UI overwrite replaces all eight colors in only the chosen user set",
-                      "UI applies every color from all five user sets",
-                      "automatic save persists all eight colors of the applied preset",
+                      "UI applies every color from all six user sets",
+                      "explicit apply persists all eight colors of the loaded preset",
                       "applying a preset preserves every hidden legacy palette slot",
                       "restart isolated app with its original valid workspace setup",
                       "applied preset colors survive actual process restart in all eight slots",
-                      "all five user presets and committed palette survive restart unchanged",
+                      "all six user presets and committed palette survive restart unchanged",
                       "keyboard preset selection changes preview only",
                       "palette preset and stock controls do not overlap"):
             self.assertIn(label, native)
@@ -817,7 +814,7 @@ class PalettePresetContractTests(unittest.TestCase):
 
     def test_manual_acceptance_is_not_claimed_by_static_or_simulated_dpi(self) -> None:
         procedure = (REPO_ROOT / "docs/internal/test_配色プリセット検査手順_2026-10-10.md").read_text(encoding="utf-8")
-        for text in ("ビルド禁止中", "コンパイル・実行とも未実施", "JA・EN", "100%、125%、150%、200%",
+        for text in ("検査の実行判断", "実機確認（未実施）", "JA・EN", "100%、125%、150%、200%",
                      "WM_DPICHANGED", "Windows警告音", "ディスクフル", "実際の電源断"):
             self.assertIn(text, procedure)
 
@@ -958,7 +955,7 @@ class AnnotationToolPolicyTests(unittest.TestCase):
         self.assertIn("return kAnnotSectionStroke", unified)
         shell = (REPO_ROOT / "src/settings/settings_shell.cppinc").read_text(encoding="utf-8")
         self.assertIn("shell->annotCtx->initialSection = shell->initialAnnotSection", shell)
-        self.assertIn("JumpAnnotSettingsToSection(hWnd, ctx, initialSection)", annot)
+        self.assertIn("JumpSettingsPageToSection(hWnd, ctx, initialSection)", annot)
         self.assertIn("ShowAnnotationSettingsForTool(hWnd, g_toolMode)", dispatch)
 
     def test_palette_color_creation_is_centralized_in_settings(self) -> None:
@@ -994,7 +991,8 @@ class AnnotationToolPolicyTests(unittest.TestCase):
         self.assertIn('L"settings.palette.use_color"', automation)
         self.assertIn("g_palette != originalPalette", automation)
         self.assertIn("open annotation palette through full settings", integration)
-        self.assertIn("annotation palette Close preserves immediately saved colors", integration)
+        self.assertIn("gradient arrow keys adjust only the draft", integration)
+        self.assertIn("annotation palette Close preserves explicitly applied colors", integration)
         self.assertIn("saved annotation palette survives Exit", integration)
 
     def test_annotation_automation_covers_freehand_correction_and_history(self) -> None:

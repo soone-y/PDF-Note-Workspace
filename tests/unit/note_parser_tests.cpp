@@ -6277,8 +6277,70 @@ int main() {
         const bool gdiStateInitialFrame = gdiState.has_frame() && gdiState.frame() &&
             gdiState.frame()->presentation()->SurfaceAt({1}) ==
                 note::NoteRenderFinalSurfaceKind::RawPaint;
+        const auto gdiStateFirstFrame = gdiState.frame();
         const note::NoteRenderFinalWin32AdapterStateRefreshResult gdiStateReused =
             gdiState.Refresh(gdiStateInput);
+        Expect(gdiState.frame() != nullptr && gdiState.frame() == gdiStateFirstFrame,
+               "an identical committed input reuses the entire final frame without raw measurement");
+        const bool gdiExactFrameReuseBoundaries = [&]() {
+            note::NoteTextCore core;
+            core.Reset(note::NoteId{1106}, note::NoteMetadata{L"code.clro", L"code"},
+                       L"```\ncode\nother\n```\ntail", 430, 3);
+            auto input = gdiStateInput;
+            input.text_core = &core;
+            input.owner_input.visible_lines = {{0}, {core.logical_line_count()}};
+            input.editor_selection = {{5}, {5}};
+            input.editor_caret = {5};
+            note::NoteRenderFinalWin32AdapterState state;
+            using Result = note::NoteRenderFinalWin32AdapterStateRefreshResult;
+            if (state.Refresh(input) != Result::PublishedComplete) return false;
+            const auto first = state.frame();
+            for (int repeat = 0; repeat < 20; ++repeat) {
+                if (state.Refresh(input) != Result::PublishedReusedStructural ||
+                    state.frame() != first) return false;
+            }
+            const auto rebuilds = [&](const auto& changed) {
+                const auto previous = state.frame();
+                const auto result = state.Refresh(changed);
+                if ((result != Result::PublishedComplete && result != Result::PublishedReusedStructural) ||
+                    !state.frame() || state.frame() == previous) return false;
+                const auto restore = state.Refresh(input);
+                return restore == Result::PublishedComplete || restore == Result::PublishedReusedStructural;
+            };
+            auto changed = input;
+            changed.editor_caret = {6};
+            changed.editor_selection = {{6}, {6}};
+            if (!rebuilds(changed)) return false;
+            changed = input;
+            changed.editor_selection = {{4}, {5}};
+            if (!rebuilds(changed)) return false;
+            changed = input;
+            changed.owner_input.requested_editor_lines = {{{1}, {3}}};
+            if (!rebuilds(changed)) return false;
+            changed = input;
+            changed.caret_affinity = note::NoteRenderFinalCaretAffinity::BeforeVisualWrap;
+            if (!rebuilds(changed)) return false;
+            changed = input;
+            changed.measurement_options.minimum_right_padding_px += 4;
+            if (!rebuilds(changed)) return false;
+            changed = input;
+            changed.layout_key.client_width_px += 20;
+            if (!rebuilds(changed)) return false;
+            const auto beforeWithdrawal = state.frame();
+            state.ClearFrame();
+            if (state.has_frame() || state.Refresh(input) != Result::PublishedReusedStructural ||
+                state.frame() == beforeWithdrawal) return false;
+            changed = input;
+            changed.owner_input.geometry_may_change = true;
+            if (state.Refresh(changed) != Result::RequiresNativeFallback || state.has_frame()) return false;
+            if (state.Refresh(input) != Result::PublishedReusedStructural) return false;
+            const note::TextEdit edit{{5}, 0, L"X"};
+            if (core.Apply(edit) != note::NoteTextApplyResult::Applied ||
+                state.Refresh(input) != Result::PublishedComplete) return false;
+            return state.frame() && state.frame()->presentation()->Matches(core, input.layout_key);
+        }();
+        Expect(gdiExactFrameReuseBoundaries,
+               "code-block frame reuse rejects caret, selection, ownership, font-layout, measurement, withdrawal, failure and source changes");
         gdiState.ClearFrame();
         const bool gdiStateEventWithdrawal = !gdiState.has_frame() && !gdiState.frame();
         const note::NoteRenderFinalWin32AdapterStateRefreshResult gdiStateAfterWithdrawal =

@@ -1,5 +1,6 @@
 #include "workspace/session_file_organization.h"
 
+#include "core/annotation_sidecar_path.h"
 #include "core/path_safety.h"
 #include "workspace/navigation_paths.h"
 
@@ -59,20 +60,25 @@ OrganizationResult Organize(const std::filesystem::path& sessionRoot,
         if (ec) { stats.failed++; stats.failures.push_back(dir.wstring()); return stats; }
     }
     // Move notes first: rewrite links at the PDFs' original locations before
-    // moving each PDF + clrop + history bundle. Never move a paired clrop twice.
+    // moving each document bundle. Never move a paired sidecar twice.
     std::stable_sort(files.begin(), files.end(), [isNote](const auto& a, const auto& b) {
         return isNote(a) && !isNote(b);
     });
     for (const auto& src : files) {
         const bool bundle = isPdfOrImage(src);
         const bool note = isNote(src);
-        const bool clrop = ToLowerAscii(src.extension().wstring()) == L".clrop";
-        if (!bundle && !note && !clrop) continue;
-        if (clrop) {
+        const auto extension = annotation_sidecar::LowerExtension(src);
+        const bool sidecar = extension == L".clrop";
+        if (!bundle && !note && !sidecar) continue;
+        if (sidecar) {
             const bool paired = std::any_of(files.begin(), files.end(), [&](const auto& path) {
                 return isPdfOrImage(path) &&
                     CanonicalOrSelf(path.parent_path()) == CanonicalOrSelf(src.parent_path()) &&
-                    ToLowerAscii(path.stem().wstring()) == ToLowerAscii(src.stem().wstring());
+                    (ToLowerAscii(annotation_sidecar::PathFor(path).filename().wstring()) ==
+                         ToLowerAscii(src.filename().wstring()) ||
+                     (annotation_sidecar::LowerExtension(path) == L".pdf" &&
+                      ToLowerAscii(annotation_sidecar::LegacyPdfPathFor(path).filename().wstring()) ==
+                          ToLowerAscii(src.filename().wstring())));
             });
             if (paired) continue;
         }

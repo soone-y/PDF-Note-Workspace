@@ -1,5 +1,6 @@
 // file: settings/settings.cpp
 #include "settings/settings.h"
+#include "core/explorer_path_text.h"
 #include "core/workspace_layout.h"
 #include "settings/settings_navigation.h"
 #include "settings/settings_scroll_prepaint.h"
@@ -9,6 +10,7 @@
 #include "ui/color_gradient.h"
 
 #include "core/app_core.h"
+#include "core/clipboard_text.h"
 #include "core/line_tool_styles.h"
 #include "theme/theme_calculation.h"
 #include "core/atomic_write.h"

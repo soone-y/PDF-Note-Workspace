@@ -254,11 +254,14 @@ private:
         return true;
     }
 
-    bool SkipArray(std::wstring& err, size_t depth) {
-        if (s[pos] != '[') {
-            err = L"Expected '['";
-            return false;
-        }
+    // Reads "[ element, ... ]" with pos on the '['. parseElement is called with
+    // pos on the first non-space character of each element and must consume it.
+    // checkEndBeforeElement reports input that ends before an element as
+    // "Unterminated array"; callers whose element parser reports its own end of
+    // input leave it false.
+    template <typename ParseElement>
+    bool ParseArrayElements(std::wstring& err, bool checkEndBeforeElement,
+                            ParseElement&& parseElement) {
         ++pos;
         SkipWs();
         if (pos < s.size() && s[pos] == ']') {
@@ -266,7 +269,12 @@ private:
             return true;
         }
         while (true) {
-            if (!SkipValue(err, depth + 1)) return false;
+            SkipWs();
+            if (checkEndBeforeElement && pos >= s.size()) {
+                err = L"Unterminated array";
+                return false;
+            }
+            if (!parseElement()) return false;
             SkipWs();
             if (pos >= s.size()) {
                 err = L"Unterminated array";
@@ -281,6 +289,56 @@ private:
             SkipWs();
         }
         return true;
+    }
+
+    // Reads an optional array field. A non-array value is an error carrying
+    // notArrayError, or is skipped without assigning when notArrayError is null.
+    // assigned becomes true only after the whole array was read.
+    template <typename ParseElement>
+    bool ParseMaybeArray(bool& assigned, std::wstring& err, const wchar_t* notArrayError,
+                         bool checkEndBeforeElement, ParseElement&& parseElement) {
+        assigned = false;
+        SkipWs();
+        if (pos >= s.size()) {
+            err = L"Unexpected end of input";
+            return false;
+        }
+        if (s[pos] != '[') {
+            if (!notArrayError) return SkipValue(err);
+            err = notArrayError;
+            return false;
+        }
+        if (!ParseArrayElements(err, checkEndBeforeElement,
+                                std::forward<ParseElement>(parseElement))) {
+            return false;
+        }
+        assigned = true;
+        return true;
+    }
+
+    // Reads an array of fixed-length numeric arrays such as [[x,y],...].
+    template <typename OnTuple>
+    bool ParseMaybeNumberTuples(bool& assigned, std::wstring& err, const wchar_t* notArrayError,
+                                size_t tupleSize, const wchar_t* wrongSizeError,
+                                OnTuple&& onTuple) {
+        return ParseMaybeArray(assigned, err, notArrayError, false, [&] {
+            std::vector<double> tuple;
+            bool gotTuple = false;
+            if (!ParseMaybeDoubleArray(tuple, gotTuple, err)) return false;
+            if (!gotTuple || tuple.size() != tupleSize) {
+                err = wrongSizeError;
+                return false;
+            }
+            return onTuple(tuple);
+        });
+    }
+
+    bool SkipArray(std::wstring& err, size_t depth) {
+        if (s[pos] != '[') {
+            err = L"Expected '['";
+            return false;
+        }
+        return ParseArrayElements(err, false, [&] { return SkipValue(err, depth + 1); });
     }
 
     bool SkipObject(std::wstring& err, size_t depth) {
@@ -420,248 +478,81 @@ private:
     }
 
     bool ParseMaybeDoubleArray(std::vector<double>& out, bool& assigned, std::wstring& err) {
-        assigned = false;
-        SkipWs();
-        if (pos >= s.size()) {
-            err = L"Unexpected end of input";
-            return false;
-        }
-        if (s[pos] != '[') {
-            err = L"Expected numeric array";
-            return false;
-        }
-        ++pos;
-        SkipWs();
         std::vector<double> values;
-        if (pos < s.size() && s[pos] == ']') {
-            ++pos;
-            out.clear();
-            assigned = true;
-            return true;
-        }
-        while (true) {
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            if (IsNumberStart(s[pos])) {
+        if (!ParseMaybeArray(assigned, err, L"Expected numeric array", true, [&] {
+                if (!IsNumberStart(s[pos])) {
+                    err = L"Expected number in numeric array";
+                    return false;
+                }
                 double value = 0.0;
                 if (!ParseNumber(value, err)) return false;
                 values.push_back(value);
-            } else {
-                err = L"Expected number in numeric array";
-                return false;
-            }
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            char c = s[pos++];
-            if (c == ']') break;
-            if (c != ',') {
-                err = L"Expected ',' in array";
-                return false;
-            }
-            SkipWs();
+                return true;
+            })) {
+            return false;
         }
         out = std::move(values);
-        assigned = true;
         return true;
     }
 
     bool ParseMaybeStringArray(std::vector<std::wstring>& out, bool& assigned, std::wstring& err) {
-        assigned = false;
-        SkipWs();
-        if (pos >= s.size()) {
-            err = L"Unexpected end of input";
-            return false;
-        }
-        if (s[pos] != '[') {
-            err = L"Expected string array";
-            return false;
-        }
-        ++pos;
-        SkipWs();
         std::vector<std::wstring> values;
-        if (pos < s.size() && s[pos] == ']') {
-            ++pos;
-            out.clear();
-            assigned = true;
-            return true;
-        }
-        while (true) {
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            if (s[pos] == '"') {
+        if (!ParseMaybeArray(assigned, err, L"Expected string array", true, [&] {
+                if (s[pos] != '"') {
+                    err = L"Expected string in string array";
+                    return false;
+                }
                 std::wstring value;
                 if (!ParseWideString(value, err)) return false;
                 values.push_back(std::move(value));
-            } else {
-                err = L"Expected string in string array";
-                return false;
-            }
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            char c = s[pos++];
-            if (c == ']') break;
-            if (c != ',') {
-                err = L"Expected ',' in array";
-                return false;
-            }
-            SkipWs();
+                return true;
+            })) {
+            return false;
         }
         out = std::move(values);
-        assigned = true;
         return true;
     }
 
     bool ParseMaybePointPairs(std::vector<double>& out, bool& assigned, std::wstring& err) {
-        assigned = false;
-        SkipWs();
-        if (pos >= s.size()) {
-            err = L"Unexpected end of input";
-            return false;
-        }
-        if (s[pos] != '[') {
-            err = L"Expected point-pair array";
-            return false;
-        }
-        ++pos;
-        SkipWs();
         std::vector<double> values;
-        if (pos < s.size() && s[pos] == ']') {
-            ++pos;
-            out.clear();
-            assigned = true;
-            return true;
-        }
-        while (true) {
-            std::vector<double> pair;
-            bool gotPair = false;
-            if (!ParseMaybeDoubleArray(pair, gotPair, err)) return false;
-            if (!gotPair || pair.size() != 2) {
-                err = L"point pair must contain two numbers";
-                return false;
-            }
-            values.push_back(pair[0]);
-            values.push_back(pair[1]);
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            char c = s[pos++];
-            if (c == ']') break;
-            if (c != ',') {
-                err = L"Expected ',' in array";
-                return false;
-            }
-            SkipWs();
+        if (!ParseMaybeNumberTuples(assigned, err, L"Expected point-pair array", 2,
+                                    L"point pair must contain two numbers",
+                                    [&](const std::vector<double>& pair) {
+                                        values.push_back(pair[0]);
+                                        values.push_back(pair[1]);
+                                        return true;
+                                    })) {
+            return false;
         }
         out = std::move(values);
-        assigned = true;
         return true;
     }
 
     bool ParseMaybeQuads(std::vector<double>& out, bool& assigned, std::wstring& err) {
-        assigned = false;
-        SkipWs();
-        if (pos >= s.size()) {
-            err = L"Unexpected end of input";
-            return false;
-        }
-        if (s[pos] != '[') {
-            err = L"Expected quad array";
-            return false;
-        }
-        ++pos;
-        SkipWs();
         std::vector<double> values;
-        if (pos < s.size() && s[pos] == ']') {
-            ++pos;
-            out.clear();
-            assigned = true;
-            return true;
-        }
-        while (true) {
-            std::vector<double> quad;
-            bool gotQuad = false;
-            if (!ParseMaybeDoubleArray(quad, gotQuad, err)) return false;
-            if (!gotQuad || quad.size() != 8) {
-                err = L"quad must contain eight numbers";
-                return false;
-            }
-            values.insert(values.end(), quad.begin(), quad.end());
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            char c = s[pos++];
-            if (c == ']') break;
-            if (c != ',') {
-                err = L"Expected ',' in array";
-                return false;
-            }
-            SkipWs();
+        if (!ParseMaybeNumberTuples(assigned, err, L"Expected quad array", 8,
+                                    L"quad must contain eight numbers",
+                                    [&](const std::vector<double>& quad) {
+                                        values.insert(values.end(), quad.begin(), quad.end());
+                                        return true;
+                                    })) {
+            return false;
         }
         out = std::move(values);
-        assigned = true;
         return true;
     }
 
     bool ParseMaybePageSizes(std::vector<std::array<double, 2>>& out, bool& assigned, std::wstring& err) {
-        assigned = false;
-        SkipWs();
-        if (pos >= s.size()) {
-            err = L"Unexpected end of input";
-            return false;
-        }
-        if (s[pos] != '[') {
-            err = L"Expected page-size array";
-            return false;
-        }
-        ++pos;
-        SkipWs();
         std::vector<std::array<double, 2>> values;
-        if (pos < s.size() && s[pos] == ']') {
-            ++pos;
-            out.clear();
-            assigned = true;
-            return true;
-        }
-        while (true) {
-            std::vector<double> pair;
-            bool gotPair = false;
-            if (!ParseMaybeDoubleArray(pair, gotPair, err)) return false;
-            if (!gotPair || pair.size() != 2) {
-                err = L"page size must contain two numbers";
-                return false;
-            }
-            values.push_back({ pair[0], pair[1] });
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            char c = s[pos++];
-            if (c == ']') break;
-            if (c != ',') {
-                err = L"Expected ',' in array";
-                return false;
-            }
-            SkipWs();
+        if (!ParseMaybeNumberTuples(assigned, err, L"Expected page-size array", 2,
+                                    L"page size must contain two numbers",
+                                    [&](const std::vector<double>& pair) {
+                                        values.push_back({ pair[0], pair[1] });
+                                        return true;
+                                    })) {
+            return false;
         }
         out = std::move(values);
-        assigned = true;
         return true;
     }
 
@@ -682,54 +573,21 @@ private:
     bool ParseMaybePageSizeRuleExceptions(std::vector<PageSizeRuleException>& out,
                                           bool& assigned,
                                           std::wstring& err) {
-        assigned = false;
-        SkipWs();
-        if (pos >= s.size()) {
-            err = L"Unexpected end of input";
-            return false;
-        }
-        if (s[pos] != '[') {
-            err = L"Expected page-size exception array";
-            return false;
-        }
-        ++pos;
-        SkipWs();
         std::vector<PageSizeRuleException> values;
-        if (pos < s.size() && s[pos] == ']') {
-            ++pos;
-            out.clear();
-            assigned = true;
-            return true;
-        }
-        while (true) {
-            std::vector<double> entry;
-            bool gotEntry = false;
-            if (!ParseMaybeDoubleArray(entry, gotEntry, err)) return false;
-            if (!gotEntry || entry.size() != 3) {
-                err = L"page size exception must contain page,width,height";
-                return false;
-            }
-            const int page = static_cast<int>(entry[0]);
-            if (page < 0) {
-                err = L"page size exception page is negative";
-                return false;
-            }
-            values.push_back(PageSizeRuleException{ page, { entry[1], entry[2] } });
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            char c = s[pos++];
-            if (c == ']') break;
-            if (c != ',') {
-                err = L"Expected ',' in array";
-                return false;
-            }
-            SkipWs();
+        if (!ParseMaybeNumberTuples(assigned, err, L"Expected page-size exception array", 3,
+                                    L"page size exception must contain page,width,height",
+                                    [&](const std::vector<double>& entry) {
+                                        const int page = static_cast<int>(entry[0]);
+                                        if (page < 0) {
+                                            err = L"page size exception page is negative";
+                                            return false;
+                                        }
+                                        values.push_back(PageSizeRuleException{ page, { entry[1], entry[2] } });
+                                        return true;
+                                    })) {
+            return false;
         }
         out = std::move(values);
-        assigned = true;
         return true;
     }
 
@@ -1206,29 +1064,12 @@ private:
     }
 
     bool ParseMaybeItems(std::vector<clrop::Item>& out, bool& assigned, std::wstring& err) {
-        assigned = false;
-        SkipWs();
-        if (pos >= s.size()) {
-            err = L"Unexpected end of input";
-            return false;
-        }
-        if (s[pos] != '[') return SkipValue(err);
-        ++pos;
-        SkipWs();
         std::vector<clrop::Item> items;
-        if (pos < s.size() && s[pos] == ']') {
-            ++pos;
-            out.clear();
-            assigned = true;
-            return true;
-        }
-        while (true) {
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            if (s[pos] == '{') {
+        if (!ParseMaybeArray(assigned, err, nullptr, true, [&] {
+                if (s[pos] != '{') {
+                    // Expected object but found something else? Skip it.
+                    return SkipValue(err);
+                }
                 clrop::Item item;
                 size_t startPos = pos;
                 std::wstring itemErr;
@@ -1237,29 +1078,14 @@ private:
                     if (fatalOrientationError || fatalMarkerDisplayError) { err = itemErr; return false; }
                     // Skip invalid item but continue parsing other items
                     pos = startPos;
-                    if (!SkipValue(itemErr)) return false; // Catastrophic JSON error
-                } else {
-                    items.push_back(std::move(item));
+                    return SkipValue(itemErr); // Catastrophic JSON error when false
                 }
-            } else {
-                // Expected object but found something else? Skip it.
-                if (!SkipValue(err)) return false;
-            }
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            char c = s[pos++];
-            if (c == ']') break;
-            if (c != ',') {
-                err = L"Expected ',' in array";
-                return false;
-            }
-            SkipWs();
+                items.push_back(std::move(item));
+                return true;
+            })) {
+            return false;
         }
-        out = std::move(items);
-        assigned = true;
+        if (assigned) out = std::move(items);
         return true;
     }
 
@@ -1331,100 +1157,36 @@ private:
     }
 
     bool ParseMaybePages(std::vector<clrop::Page>& out, bool& assigned, std::wstring& err) {
-        assigned = false;
-        SkipWs();
-        if (pos >= s.size()) {
-            err = L"Unexpected end of input";
-            return false;
-        }
-        if (s[pos] != '[') return SkipValue(err);
-        ++pos;
-        SkipWs();
         std::vector<clrop::Page> pages;
-        if (pos < s.size() && s[pos] == ']') {
-            ++pos;
-            out.clear();
-            assigned = true;
-            return true;
-        }
-        while (true) {
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            if (s[pos] == '{') {
+        if (!ParseMaybeArray(assigned, err, nullptr, true, [&] {
+                if (s[pos] != '{') {
+                    err = L"Expected page object";
+                    return false;
+                }
                 clrop::Page page;
                 if (!ParsePageObject(page, err)) return false;
                 pages.push_back(std::move(page));
-            } else {
-                err = L"Expected page object";
-                return false;
-            }
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            char c = s[pos++];
-            if (c == ']') break;
-            if (c != ',') {
-                err = L"Expected ',' in array";
-                return false;
-            }
-            SkipWs();
+                return true;
+            })) {
+            return false;
         }
-        out = std::move(pages);
-        assigned = true;
+        if (assigned) out = std::move(pages);
         return true;
     }
 
     bool ParseMaybePagesToSink(clrop::ItemLoadSink& sink, bool& assigned, std::wstring& err) {
-        assigned = false;
-        SkipWs();
-        if (pos >= s.size()) {
-            err = L"Unexpected end of input";
-            return false;
-        }
-        if (s[pos] != '[') return SkipValue(err);
-        ++pos;
-        SkipWs();
-        if (pos < s.size() && s[pos] == ']') {
-            ++pos;
-            assigned = true;
-            return true;
-        }
-        while (true) {
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
-            }
-            if (s[pos] == '{') {
-                clrop::Page page;
-                if (!ParsePageObject(page, err)) return false;
-                for (auto& item : page.items) {
-                    if (!sink.OnClropItem(page.page, std::move(item), err)) return false;
-                }
-            } else {
+        return ParseMaybeArray(assigned, err, nullptr, true, [&] {
+            if (s[pos] != '{') {
                 err = L"Expected page object";
                 return false;
             }
-            SkipWs();
-            if (pos >= s.size()) {
-                err = L"Unterminated array";
-                return false;
+            clrop::Page page;
+            if (!ParsePageObject(page, err)) return false;
+            for (auto& item : page.items) {
+                if (!sink.OnClropItem(page.page, std::move(item), err)) return false;
             }
-            char c = s[pos++];
-            if (c == ']') break;
-            if (c != ',') {
-                err = L"Expected ',' in array";
-                return false;
-            }
-            SkipWs();
-        }
-        assigned = true;
-        return true;
+            return true;
+        });
     }
 
     bool ParseRootObject(clrop::Document& out, std::wstring& err) {

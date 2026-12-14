@@ -41,6 +41,8 @@
 #include "reader_document.h"
 #include "byte_dump.h"
 #include "pdf_search.h"
+#include "ui/core/edit_beep_guard.h"
+#include "ui/core/silent_input_filter.h"
 #include "ui/window_corners.h"
 #include "ui/application_shortcuts.h"
 #include "ui/shortcut_input_guard.h"
@@ -248,6 +250,7 @@ struct OpenTab {
     ReaderViewPosition readingPositions[7];
     reader_next::PdfViewState pdfPosition;
     readonly_viewer::ImageViewState imagePosition;
+    bool imageAnnotationsVisible = false;
     std::shared_ptr<readonly_viewer::ReaderMathSet> math;
     textviewer::mermaid::DiagramViewState diagramPosition;
     std::vector<textviewer::mermaid::DiagramViewState> inlineDiagramPositions;
@@ -421,6 +424,12 @@ bool HasActivePdfPreview() {
         readonly_viewer::PdfPreviewPanel_GetPdfPath(g_hwndPdfPanel) == g_tabs[g_currentTab].path;
 }
 
+bool HasActiveImagePreview() {
+    return g_currentTab >= 0 && g_currentTab < static_cast<int>(g_tabs.size()) &&
+        g_tabs[g_currentTab].viewMode == ViewMode::Image &&
+        g_imagePreviewPath == g_tabs[g_currentTab].path && g_imagePreview.Image();
+}
+
 void UpdatePdfViewMenu(HWND hwnd) {
     HMENU bar = GetMenu(hwnd);
     HMENU view = bar ? GetSubMenu(bar, 1) : nullptr;
@@ -443,14 +452,20 @@ void UpdatePdfViewMenu(HWND hwnd) {
         EnableMenuItem(file, id, MF_BYCOMMAND | (IsWindowEnabled(GetDlgItem(hwnd, id)) ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(file, kTabMenuReopenClosed, MF_BYCOMMAND | (g_closedTabs.empty() ? MF_GRAYED : MF_ENABLED));
     for (UINT command : {readonly_viewer::kCmdPdfRotateLeft, readonly_viewer::kCmdPdfRotateRight,
-                         readonly_viewer::kCmdPdfRotateReset, readonly_viewer::kCmdPdfJumpPage, readonly_viewer::kCmdPdfFitPage, readonly_viewer::kCmdPdfToggleAnnots}) {
+                         readonly_viewer::kCmdPdfRotateReset, readonly_viewer::kCmdPdfJumpPage, readonly_viewer::kCmdPdfFitPage}) {
         const bool enabled = HasActivePdfPreview() && (command != readonly_viewer::kCmdPdfRotateReset ||
             readonly_viewer::PdfPreviewPanel_GetRotation(g_hwndPdfPanel) != 0);
         EnableMenuItem(view, command, MF_BYCOMMAND | (enabled ? MF_ENABLED : MF_GRAYED));
     }
     EnableMenuItem(bar, readonly_viewer::kCmdPdfExportAnnotatedPdf, MF_BYCOMMAND | (HasActivePdfPreview() ? MF_ENABLED : MF_GRAYED));
+    const bool imageAnnotations = HasActiveImagePreview() && g_imagePreview.HasAnnotations();
+    const bool annotationsVisible = HasActivePdfPreview()
+        ? readonly_viewer::PdfPreviewPanel_AreAnnotationsVisible(g_hwndPdfPanel)
+        : imageAnnotations && g_tabs[g_currentTab].imageAnnotationsVisible;
+    EnableMenuItem(view, readonly_viewer::kCmdPdfToggleAnnots, MF_BYCOMMAND |
+                  (HasActivePdfPreview() || imageAnnotations ? MF_ENABLED : MF_GRAYED));
     CheckMenuItem(view, readonly_viewer::kCmdPdfToggleAnnots, MF_BYCOMMAND |
-                  (readonly_viewer::PdfPreviewPanel_AreAnnotationsVisible(g_hwndPdfPanel) ? MF_CHECKED : MF_UNCHECKED));
+                  (annotationsVisible ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(view, readonly_viewer::kCmdPdfToggleGrayscale,
                    MF_BYCOMMAND | (HasActivePdfPreview() ? MF_ENABLED : MF_GRAYED));
     CheckMenuItem(view, readonly_viewer::kCmdPdfToggleGrayscale,
@@ -1899,6 +1914,7 @@ void ShowCurrentTab(bool rememberView = true) {
                 g_imagePreview.SetImage(std::move(image), message);
                 g_imagePreviewPath = tab.path;
             }
+            g_imagePreview.SetAnnotationsVisible(tab.imageAnnotationsVisible);
             g_imagePreview.RestoreViewState(tab.imagePosition);
             break;
         case ViewMode::Pdf:
@@ -3143,6 +3159,7 @@ void LayoutToolbarControls(HWND hWnd, int splitX, int rightPaneWidth, int height
         if (const auto* image = g_imagePreviewPath == tab.path ? g_imagePreview.Image() : nullptr) {
             detail += L"   ·   " + localization::Format(L"readonly.image.size", {
                 {L"WIDTH", std::to_wstring(image->sourceWidth)}, {L"HEIGHT", std::to_wstring(image->sourceHeight)}});
+            if (image->annotationNoticeId) detail += L"   ·   " + localization::Text(image->annotationNoticeId);
         }
         if (tab.isPartialText) detail += L"   ·   " + localization::Format(L"readonly.range.current", {
             {L"START", std::to_wstring(tab.textRange.start)}, {L"END", std::to_wstring(tab.textRange.end)}});
@@ -3369,8 +3386,9 @@ bool HandleReaderKey(const MSG& message) {
         const bool textInput = focus && (focus == g_hwndEditControl || focus == GetDlgItem(g_hwndMain, reader_next::kSearchId));
         if (!application_shortcuts::MayRun(*binding, textInput, false, false)) return false;
         if ((message.lParam & 0x40000000) != 0) return true;
-        if (binding->pdfOnly && !HasActivePdfPreview()) return true;
         using Action = application_shortcuts::Action;
+        if (binding->pdfOnly && !HasActivePdfPreview() &&
+            !(binding->action == Action::ToggleAnnotations && HasActiveImagePreview())) return true;
         switch (binding->action) {
         case Action::OpenFile: command = kOpenFileButtonId; break;
         case Action::CloseFile: CloseTabAt(g_currentTab); return true;
@@ -3462,6 +3480,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 0, 0, 0, 0, hWnd, (HMENU)103, hInst, NULL);
             g_originalTabProc = (WNDPROC)SetWindowLongPtrW(g_hwndTabControl, GWLP_WNDPROC, (LONG_PTR)TabProc);
             g_richEditModule = LoadLibraryExW(L"Msftedit.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            ui::edit_beep_guard::Install();
             const wchar_t* editClass = g_richEditModule ? MSFTEDIT_CLASS : L"EDIT";
             g_isRichEdit = g_richEditModule != NULL;
             g_hwndEditControl = CreateWindowExW(0, editClass, L"",
@@ -3766,10 +3785,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
                         UpdatePdfViewMenu(hWnd);
                     }
                     return 0;
+                case readonly_viewer::kCmdPdfToggleAnnots:
+                    if (HasActiveImagePreview() && g_imagePreview.HasAnnotations()) {
+                        auto& visible = g_tabs[g_currentTab].imageAnnotationsVisible;
+                        visible = !visible;
+                        g_imagePreview.SetAnnotationsVisible(visible);
+                    } else if (HasActivePdfPreview()) {
+                        SendMessageW(g_hwndPdfPanel, WM_COMMAND, command, 0);
+                    }
+                    UpdatePdfViewMenu(hWnd);
+                    return 0;
                 case readonly_viewer::kCmdPdfRotateLeft:
                 case readonly_viewer::kCmdPdfRotateRight:
                 case readonly_viewer::kCmdPdfRotateReset:
-                case readonly_viewer::kCmdPdfToggleAnnots:
                 case readonly_viewer::kCmdPdfExportAnnotatedPdf:
                 case readonly_viewer::kCmdPdfJumpPage:
                 case readonly_viewer::kCmdPdfFitPage:
@@ -4040,6 +4068,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
     using SetDpi = BOOL(WINAPI*)(HANDLE);
     const auto setDpi = reinterpret_cast<SetDpi>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"));
     if (setDpi) setDpi(reinterpret_cast<HANDLE>(-4));
+    // Same silent-input routes as the main application (AGENTS.md requirement 3).
+    ui::silent_input::Install();
+    ui::edit_beep_guard::Install();
     ui::ScopedAuxiliaryWindowCorners cornerScope;
     ScopedComInit scopedCom;
     ScopedPdfiumLibrary scopedPdfium;

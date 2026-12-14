@@ -229,28 +229,7 @@ static int SelectedSettingsAsset(const SettingsAssetsCtx* ctx) {
 }
 
 static bool CopySettingsAssetPathToClipboard(HWND owner, const std::wstring& path) {
-    if (path.empty() || !OpenClipboard(owner)) return false;
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (path.size() + 1) * sizeof(wchar_t));
-    if (!memory) {
-        CloseClipboard();
-        return false;
-    }
-    void* destination = GlobalLock(memory);
-    if (!destination) {
-        GlobalFree(memory);
-        CloseClipboard();
-        return false;
-    }
-    memcpy(destination, path.c_str(), (path.size() + 1) * sizeof(wchar_t));
-    GlobalUnlock(memory);
-    EmptyClipboard();
-    if (!SetClipboardData(CF_UNICODETEXT, memory)) {
-        GlobalFree(memory);
-        CloseClipboard();
-        return false;
-    }
-    CloseClipboard();
-    return true;
+    return !path.empty() && clipboard_text::SetUnicodeText(owner, path);
 }
 
 static std::wstring SettingsAssetReadError(const std::error_code& error) {
@@ -754,7 +733,8 @@ static LRESULT CALLBACK SettingsAssetsPageProc(HWND hWnd, UINT msg, WPARAM wPara
         case IDC_SETTINGS_ASSETS_COPY_PATH: {
             const int selected = SelectedSettingsAsset(ctx);
             if (selected < 0 || static_cast<size_t>(selected) >= ctx->entries.size()) return 0;
-            const bool copied = CopySettingsAssetPathToClipboard(hWnd, ctx->entries[selected].path.wstring());
+            const bool copied = CopySettingsAssetPathToClipboard(
+                hWnd, explorer_path_text::ForPaste(ctx->entries[selected].path.wstring()));
             ShowSoftNotice(hWnd, localization::Text(copied ? L"settings.assets.path_copied" : L"settings.assets.path_copy_failed"), copied ? SoftNoticeKind::Info : SoftNoticeKind::Warning); return 0;
         }
         }

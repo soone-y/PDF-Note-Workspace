@@ -6,6 +6,7 @@
 #include "file_output/note_snapshot.h"
 #include "note/note_file_policy.h"
 #include "note/note_load_decode.h"
+#include "note/note_presentation.h"
 #include "note/note_workspace_service.h"
 #include "workspace/file_entry.h"
 
@@ -41,10 +42,17 @@ std::optional<note::SemanticLinkTargetResolution> FindInOtherNotes(
 
         const auto localExclude = !sourceKey.empty() && candidateKey == sourceKey
             ? sourcePos : std::nullopt;
+        // Resolve anchors and compare content in the same text representation as the editor.
+        auto indexedText = note::NormalizeNoteIndexingText(decoded.text);
+        std::string indexedBytes;
+        if (!text_encoding::EncodeText(indexedText, text_encoding::Encoding::Utf8, &indexedBytes)) continue;
+        const auto identity = note::BuildSnapshotIdentity(
+            snapshot.identity.note_id, snapshot.identity.content_revision,
+            snapshot.identity.persistence_revision, indexedBytes);
         auto metadata = BuildNoteTextMetadata(config, std::filesystem::path(snapshot.targetPath).filename().wstring());
         const auto index = service.ResolveIndex(
-            snapshot.identity, snapshot.targetPath, std::move(metadata),
-            std::move(decoded.text), note::NoteContentKind::Markdown);
+            identity, snapshot.targetPath, std::move(metadata),
+            std::move(indexedText), note::NoteContentKind::Markdown);
         if (!index) continue;
         const auto anchorPos = note::FindWorkspaceLinkIdAnchor(*index, linkId, localExclude);
         if (!anchorPos) continue;
@@ -53,7 +61,7 @@ std::optional<note::SemanticLinkTargetResolution> FindInOtherNotes(
         }
         return note::SemanticLinkTargetResolution{
             snapshot.targetPath.empty() ? file.path : std::move(snapshot.targetPath),
-            snapshot.identity, *anchorPos};
+            identity, *anchorPos};
     }
     return std::nullopt;
 }

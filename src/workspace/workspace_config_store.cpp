@@ -2,6 +2,8 @@
 
 #include "core/app_core.h"
 #include "core/cache_dir_policy.h"
+#include "core/json_fields.h"
+#include "core/json_salvage.h"
 #include "core/localization.h"
 #include "core/path_safety.h"
 #include "core/ui_notify.h"
@@ -9,6 +11,7 @@
 #include "core/workspace_layout.h"
 #include "core/workspace_write_boundary.h"
 #include "diagnostics/normal_operations.h"
+#include "workspace/config_salvage_prompt.h"
 #include "workspace/managed_config_write.h"
 #include "workspace/workspace_config_json.h"
 #include "workspace/workspace_write_lock.h"
@@ -39,8 +42,11 @@ static std::filesystem::path MakeDamagedSettingsPath(const std::filesystem::path
     return dir / fallback;
 }
 
-static std::filesystem::path QuarantineCorruptWorkspaceJson(const std::filesystem::path& root,
-                                                            const std::filesystem::path& path) {
+// Keeps a copy of workspace.json in __failed__ before the user's rebuild
+// replaces it.  The original stays in place until the rebuilt file has been
+// written atomically, so a failure at any point leaves a readable file.
+static std::filesystem::path BackupWorkspaceJson(const std::filesystem::path& root,
+                                                 const std::filesystem::path& path) {
     const auto localRoot = identity_path_scope::LocalPath(root.wstring());
     const auto localPath = identity_path_scope::LocalPath(path.wstring());
     if (!localRoot || !localPath || localPath->parent_path() != *localRoot) return {};
@@ -57,11 +63,19 @@ static std::filesystem::path QuarantineCorruptWorkspaceJson(const std::filesyste
     const auto dest = MakeDamagedSettingsPath(dir, path);
     if (!workspace_write_boundary::Allows(root, path, {}, dest, nullptr)) return {};
 
-    // Preserve the only source copy when a same-volume rename cannot complete.
-    // MoveFileEx without REPLACE_EXISTING also protects a concurrently created recovery file.
-    if (!MoveFileExW(ToExtendedWin32PathIfAbsoluteLocal(path).c_str(),
-                     ToExtendedWin32PathIfAbsoluteLocal(dest).c_str(),
-                     MOVEFILE_WRITE_THROUGH)) return {};
+    // bFailIfExists: never replace an earlier recovery copy.
+    const std::wstring destWin32 = ToExtendedWin32PathIfAbsoluteLocal(dest);
+    if (!CopyFileW(ToExtendedWin32PathIfAbsoluteLocal(path).c_str(), destWin32.c_str(), TRUE)) return {};
+    HANDLE copy = CreateFileW(destWin32.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (copy == INVALID_HANDLE_VALUE) return {};
+    const bool flushed = FlushFileBuffers(copy) != FALSE;
+    CloseHandle(copy);
+    if (!flushed) return {};
+    const auto sourceSize = std::filesystem::file_size(path, ec);
+    if (ec) return {};
+    const auto copySize = std::filesystem::file_size(dest, ec);
+    if (ec || copySize != sourceSize) return {};
     return dest;
 }
 
@@ -85,6 +99,14 @@ static std::wstring WorkspaceConfigRootKeyForCompare(const std::filesystem::path
 static void BlockWorkspaceConfigAutoPersistForRoot(const std::filesystem::path& root) {
     g_workspaceConfigAutoPersistBlocked = true;
     g_workspaceConfigAutoPersistBlockedRootKey = WorkspaceConfigRootKeyForCompare(root);
+}
+
+static void UnblockWorkspaceConfigAutoPersistForRoot(const std::filesystem::path& root) {
+    if (g_workspaceConfigAutoPersistBlocked &&
+        WorkspaceConfigRootKeyForCompare(root) == g_workspaceConfigAutoPersistBlockedRootKey) {
+        g_workspaceConfigAutoPersistBlocked = false;
+        g_workspaceConfigAutoPersistBlockedRootKey.clear();
+    }
 }
 
 static bool IsWorkspaceConfigAutoPersistBlockedForRoot(const std::filesystem::path& root) {
@@ -148,41 +170,58 @@ WorkspaceConfig workspace_config_store::Load(const std::wstring& root, const std
         return cfg;
     }
 
+    const std::filesystem::path rootPath(root);
     std::wstring readErr;
     std::string json;
-    bool readOk = utf8_file::ReadLimited(p, workspace_config_json::kMaxWorkspaceJsonBytes, &json, &readErr);
-    if (!readOk || !workspace_config_json::LooksLikeWorkspaceJson(json)) {
-        const std::filesystem::path rootPath(root);
-        std::filesystem::path quarantined = QuarantineCorruptWorkspaceJson(rootPath, p);
-        BlockWorkspaceConfigAutoPersistForRoot(rootPath);
-        std::wstring msg = localization::Text(L"workspace.config.read_failed");
-        if (!readOk && !readErr.empty()) {
-            msg += localization::Format(L"workspace.config.read_error", {{L"ERROR", readErr}});
-        }
-        if (!quarantined.empty()) {
-            msg += localization::Format(L"workspace.config.quarantined", {{L"PATH", quarantined.wstring()}});
+    const bool readOk = utf8_file::ReadLimited(p, workspace_config_json::kMaxWorkspaceJsonBytes, &json, &readErr);
+
+    // Read what can be read.  A file that is not fully readable is never
+    // moved or rewritten here without the user's decision.
+    config_salvage::Report report;
+    report.fileName = L"workspace.json";
+    report.path = p;
+    std::string usable;
+    bool needsDecision = false;
+    if (!readOk) {
+        report.readFailed = true;
+        report.readError = readErr;
+        needsDecision = true;
+    } else {
+        // Read field by field to know where each field and problem is.
+        const auto salvaged = json_salvage::SalvageTopLevelObject(json);
+        if (workspace_config_json::LooksLikeWorkspaceJson(json)) {
+            usable = json;
         } else {
-            msg += localization::Text(L"workspace.config.quarantine_failed");
+            usable = json_salvage::BuildObject(salvaged.fields);
+            needsDecision = true;
         }
-        msg += localization::Text(L"workspace.config.manual_recovery_required");
-        ShowConfigurationMessage(nullptr, localization::Text(L"app_core.settings_title"), msg, SoftNoticeKind::Warning);
-        return cfg;
+        std::vector<std::string> unknownFields;
+        if (workspace_config_json::WorkspaceJsonHasUnknownTopLevelFields(usable, &unknownFields)) {
+            needsDecision = true;
+        }
+        const std::size_t fieldCount = json_fields::CollectTopLevelJsonObjectKeys(usable).size();
+        report.readableCount = fieldCount - std::min(fieldCount, unknownFields.size());
+        config_salvage::AddIssues(report, salvaged, unknownFields);
+        workspace_config_json::Apply(usable, cfg);
     }
-    const std::filesystem::path rootPath(root);
-    std::vector<std::string> unknownFields;
-    if (workspace_config_json::WorkspaceJsonHasUnknownTopLevelFields(json, &unknownFields)) {
+
+    if (needsDecision) {
+        // Until the user decides, nothing may overwrite the file with defaults.
         BlockWorkspaceConfigAutoPersistForRoot(rootPath);
-        std::wstring msg = localization::Text(L"workspace.config.unknown_fields");
-        const size_t limit = std::min<size_t>(unknownFields.size(), 8);
-        for (size_t i = 0; i < limit; ++i) {
-            msg += L"\n- " + UTF8ToWide(unknownFields[i]);
+        report.backupPath = MakeDamagedSettingsPath(workspace_layout::Failed(rootPath), p);
+        if (config_salvage::Ask(report) == config_salvage::Choice::Rebuild) {
+            NormalizeCacheDir(rootPath, cfg, activeRoot);
+            const auto backup = BackupWorkspaceJson(rootPath, p);
+            if (backup.empty()) {
+                config_salvage::ShowRebuildFailure(report, {}, L"");
+            } else if (!workspace_config_store::SaveToFile(p, cfg, activeRoot)) {
+                config_salvage::ShowRebuildFailure(report, backup, L"");
+            } else {
+                UnblockWorkspaceConfigAutoPersistForRoot(rootPath);
+            }
+            return cfg;
         }
-        if (unknownFields.size() > limit) {
-            msg += L"\n- ...";
-        }
-        ShowConfigurationMessage(nullptr, localization::Text(L"app_core.settings_title"), msg, SoftNoticeKind::Warning);
     }
-    workspace_config_json::Apply(json, cfg);
     NormalizeCacheDir(rootPath, cfg, activeRoot);
     return cfg;
 }

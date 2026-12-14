@@ -164,6 +164,39 @@ void CheckNativeLists() {
 }
 
 int main() {
+    using pdf_text_edit::AxisSpan;
+    using pdf_text_edit::RevealAxisDelta;
+    constexpr AxisSpan viewport{0, 500};
+    constexpr AxisSpan wideBox{24, 544};
+    Expect(RevealAxisDelta(viewport, wideBox, AxisSpan{480, 481}, false) == 0,
+           "a box wider than the pane stays put while the caret is visible");
+    const long right = RevealAxisDelta(viewport, wideBox, AxisSpan{499, 500}, false);
+    Expect(right == 24, "a caret at the right edge moves inward with room for further typing");
+    Expect(RevealAxisDelta(viewport, {wideBox.start - right, wideBox.end - right},
+                           AxisSpan{499 - right, 500 - right}, false) == 0,
+           "the next update does not scroll back to the opposite edge");
+    Expect(RevealAxisDelta(viewport, {-120, 455}, AxisSpan{-1, 0}, false) == -25,
+           "editing at the left edge can move the caret back into the pane");
+    Expect(RevealAxisDelta({0, 120}, {-100, 300}, AxisSpan{100, 118}, false) == 22,
+           "a caret line approaching the bottom moves inwards as a whole");
+    Expect(RevealAxisDelta({0, 120}, {-122, 278}, AxisSpan{78, 96}, false) == 0,
+           "an over-height box does not cause a return jump on the next update");
+    Expect(RevealAxisDelta(viewport, {100, 520}, AxisSpan{430, 431}, false) == 0 &&
+           RevealAxisDelta(viewport, {100, 512}, AxisSpan{430, 431}, false) == 0,
+           "growth and shrinkage around a visible caret do not move the pane");
+    const long resume = RevealAxisDelta(viewport, {-30, 436}, AxisSpan{430, 431}, true);
+    Expect(resume == -47 && RevealAxisDelta(viewport, {-30 - resume, 436 - resume},
+                                           AxisSpan{430 - resume, 431 - resume}, true) == 0,
+           "resuming reveals a fitting box even when the usual margins cannot both fit");
+    Expect(RevealAxisDelta(viewport, wideBox, AxisSpan{499, 500}, true) == right,
+           "resuming an oversized box reveals the active end");
+    Expect(RevealAxisDelta({0, 10}, {-20, 20}, AxisSpan{-4, 16}, false) == 0 &&
+           RevealAxisDelta({0, 10}, {-20, 20}, AxisSpan{3, 23}, false) == 3,
+           "a caret larger than the pane settles where its visible segment fits");
+    Expect(RevealAxisDelta(viewport, wideBox, std::nullopt, false) == 0 &&
+           RevealAxisDelta({0, 0}, wideBox, AxisSpan{499, 500}, false) == 0,
+           "missing caret geometry or an empty viewport cannot start an unstable scroll");
+
     pdf_text_edit::ViewFollow follow;
     Expect(!follow.Following(0), "a new view cannot inherit edit following");
     follow.Input(500);

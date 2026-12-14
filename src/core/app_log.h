@@ -11,7 +11,8 @@ enum class AppLogKind {
     SwitchTiming,
     Crash,
     StartupWatchdog,
-    OfficeConversion
+    OfficeConversion,
+    Sound
 };
 
 void SetAppLogWorkspaceRoot(const std::wstring& root);

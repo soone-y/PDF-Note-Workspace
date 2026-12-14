@@ -216,6 +216,7 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         LoadTempExternalLecturesFromSetup();
         g_config = LoadWorkspaceConfig(g_workspaceRoot);
         ApplyRuntimeLogConfigFromWorkspace(g_workspaceRoot, g_config);
+        sound_event_log::SyncWithRuntimeConfig();
         if (!EnsureWorkspaceResourceDirs(nullptr)) {
             std::wstring msg = localization::Format(L"ui.window.startup_workspace_not_writable",
                                                     {{L"ROOT", g_workspaceRoot}});
@@ -626,17 +627,6 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
     case WM_LBUTTONUP:
         if (IsSaveTransactionRunning()) return 0;
-        if (g_bottomPanePin == BottomPanePin::Math && g_hBottomMath && IsWindowVisible(g_hBottomMath)) {
-            POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-            HWND child = ChildWindowFromPointEx(hWnd, pt, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
-            if (child == g_hBottomMath) {
-                POINT childPt = pt;
-                MapWindowPoints(hWnd, g_hBottomMath, &childPt, 1);
-                LPARAM childLp = MAKELPARAM(childPt.x, childPt.y);
-                SendMessageW(g_hBottomMath, WM_LBUTTONUP, wParam, childLp);
-                return 0;
-            }
-        }
         if (ui::EndDrag(hWnd)) {
             bool changed =
                 (g_leftWidth != g_leftStart) ||
@@ -651,6 +641,17 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             // drag invalidation remains visible.
             RedrawWorkspaceLayout(hWnd);
             return 0;
+        }
+        if (g_bottomPanePin == BottomPanePin::Math && g_hBottomMath && IsWindowVisible(g_hBottomMath)) {
+            POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            HWND child = ChildWindowFromPointEx(hWnd, pt, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
+            if (child == g_hBottomMath) {
+                POINT childPt = pt;
+                MapWindowPoints(hWnd, g_hBottomMath, &childPt, 1);
+                LPARAM childLp = MAKELPARAM(childPt.x, childPt.y);
+                SendMessageW(g_hBottomMath, WM_LBUTTONUP, wParam, childLp);
+                return 0;
+            }
         }
         break;
     case WM_CAPTURECHANGED:
@@ -702,6 +703,10 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         break;
     case WM_INITMENUPOPUP: {
         HMENU menu = reinterpret_cast<HMENU>(wParam);
+        if (GetMenuState(menu, ID_SETTINGS_BROWSER_HANDOFF, MF_BYCOMMAND) != static_cast<UINT>(-1)) {
+            CheckMenuItem(menu, ID_SETTINGS_BROWSER_HANDOFF,
+                          MF_BYCOMMAND | (browser_handoff::Enabled() ? MF_CHECKED : MF_UNCHECKED));
+        }
         if (UpdateEditMenuUndoRedoState(menu)) {
             return 0;
         }

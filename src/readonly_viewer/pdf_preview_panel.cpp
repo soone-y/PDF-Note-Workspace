@@ -2,17 +2,21 @@
 #include "pdf_view_position.h"
 #include "pdf_text_selection.h"
 #include "pdf_view/embedded_pdf_link.h"
+#include "core/browser_handoff.h"
 #include "theme/built_in_theme.h"
 #include "theme/readonly_viewer_theme.h"
 #include "core/windows_command_line.h"
 #include "clrop/json.h"
 #include "clrop/rotation.h"
 #include "clrop/pdf_identity.h"
+#include "pdf_view/path_multiply.h"
+#include "core/annotation_sidecar_path.h"
 #include "core/file_sha256.h"
 #include "ui/quarter_turn_bitmap.h"
 #include "readonly_viewer/annotation_text.h"
 #include "ui/vertical_text_gdi.h"
 #include "ui/alpha_polygon.h"
+#include "core/clipboard_text.h"
 #include "core/atomic_write.h"
 #include "core/localization.h"
 #include "core/pdf_permissions.h"
@@ -269,6 +273,7 @@ struct ViewerState {
     TempStroke activeTempStroke;
     std::vector<TempStroke> tempStrokes;
     POINT panStart{};
+    std::optional<POINT> rightPanClick;
     double panStartX = 0.0;
     double panStartY = 0.0;
     PanAxisLock panAxisLock = PanAxisLock::None;
@@ -362,9 +367,7 @@ bool ReadFileMetadataShared(const std::wstring& path, FileMetadata& out) {
 
 std::wstring ClropPathForPdf(const std::wstring& pdfPath) {
     if (pdfPath.empty()) return {};
-    std::filesystem::path p(pdfPath);
-    p.replace_extension(L".clrop");
-    return p.wstring();
+    return annotation_sidecar::PreferredPath(pdfPath).wstring();
 }
 
 bool HasExtensionCaseInsensitive(const std::wstring& path, const wchar_t* ext) {
@@ -1662,6 +1665,11 @@ std::wstring ResolvePdfPathForClrop(const std::wstring& clropPath, const clrop::
     }
 
     std::filesystem::path adjacent(clropPath);
+    adjacent.replace_extension();
+    if (annotation_sidecar::LowerExtension(adjacent) == L".pdf" && FileExistsRegular(adjacent.wstring())) {
+        return ToAbsolutePath(adjacent.wstring());
+    }
+    adjacent = clropPath;
     adjacent.replace_extension(L".pdf");
     if (FileExistsRegular(adjacent.wstring())) {
         return ToAbsolutePath(adjacent.wstring());
@@ -2507,8 +2515,8 @@ void DrawRenderedPage(HDC hdc, const RenderedPage& page, const RECT& dst) {
 }
 
 POINT PdfPointToClient(const RECT& pageRect, double pageWidthPt, double pageHeightPt, double xPt, double yPt) {
-    const double w = std::max(1.0, pageWidthPt);
-    const double h = std::max(1.0, pageHeightPt);
+    const double w = pageWidthPt > 0.0 ? pageWidthPt : 1.0;
+    const double h = pageHeightPt > 0.0 ? pageHeightPt : 1.0;
     POINT pt{};
     pt.x = static_cast<LONG>(std::lround(pageRect.left + (xPt / w) * (pageRect.right - pageRect.left)));
     pt.y = static_cast<LONG>(std::lround(pageRect.top + ((h - yPt) / h) * (pageRect.bottom - pageRect.top)));
@@ -2565,27 +2573,7 @@ void ShowReadonlyCopySuccessStatus(HWND hwnd) {
 }
 
 bool CopyUnicodeTextToClipboard(HWND hwnd, const std::wstring& text) {
-    if (text.empty()) return false;
-    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!hmem) return false;
-    void* data = GlobalLock(hmem);
-    if (!data) {
-        GlobalFree(hmem);
-        return false;
-    }
-    memcpy(data, text.c_str(), bytes);
-    GlobalUnlock(hmem);
-    // Prepare the payload before touching the clipboard. A busy clipboard or
-    // allocation failure must retain the user's existing clipboard contents.
-    if (!OpenClipboard(hwnd)) { GlobalFree(hmem); return false; }
-    if (!EmptyClipboard()) { GlobalFree(hmem); CloseClipboard(); return false; }
-    if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
-        GlobalFree(hmem);
-        CloseClipboard();
-        return false;
-    }
-    CloseClipboard();
+    if (text.empty() || !clipboard_text::SetUnicodeText(hwnd, text)) return false;
     ShowReadonlyCopySuccessStatus(hwnd);
     return true;
 }
@@ -2697,8 +2685,7 @@ void PaintEmbeddedLinkPreview(HWND hwnd, HDC hdc) {
     const auto clicks = std::exchange(g_state.uriClicks, {});
     const auto text = embedded_pdf_link::ReadUri(g_state.pdf->document, clicks.page, clicks.points.data(), clicks.count);
     if (text.empty()) return false;
-    // URL copies have the same PDF permission and clipboard failure contract as
-    // ordinary text. URI actions are read as data and are never executed.
+    // URL copies have the same PDF permission and clipboard failure contract as ordinary text.
     const auto restriction = pdf_permissions::BlockMessage(g_state.pdf->document, pdf_permissions::Operation::CopyText);
     if (restriction) g_state.status = localization::Text(L"pdf.link.copy_denied");
     else if (!CopyUnicodeTextToClipboard(hwnd, text)) g_state.status = localization::Text(L"pdf.link.copy_failed");
@@ -2707,6 +2694,25 @@ void PaintEmbeddedLinkPreview(HWND hwnd, HDC hdc) {
     if (GetCapture() == hwnd) ReleaseCapture();
     InvalidateRect(hwnd, nullptr, FALSE);
     return true;
+}
+
+void ShowEmbeddedBrowserMenu(HWND hwnd, WPARAM keys, POINT start, POINT end) {
+    if (!CanUseEmbeddedLink(keys & ~static_cast<WPARAM>(MK_RBUTTON)) ||
+        !embedded_pdf_link::ClickSequence::Nearby(start, end) || !browser_handoff::Enabled()) return;
+    const auto page = EmbeddedLinkPageAt(hwnd, end);
+    const POINT points[] = {start, end};
+    const auto uri = embedded_pdf_link::ReadUri(g_state.pdf->document, page, points, std::size(points));
+    if (!browser_handoff::IsWebUrl(uri)) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, 1, localization::Text(L"pdf.link.open_browser").c_str());
+    ClientToScreen(hwnd, &end);
+    const UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, end.x, end.y, 0, hwnd, nullptr);
+    DestroyMenu(menu);
+    if (command == 1 && browser_handoff::OpenUrl(hwnd, uri) == browser_handoff::Result::Failed) {
+        g_state.status = localization::Text(L"pdf.link.open_failed");
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
 }
 
 struct PdfFileWriter {
@@ -3252,10 +3258,15 @@ void DrawClropItem(HDC hdc,
                    double pageWidthPt,
                    double pageHeightPt,
                    const RenderedPage* rendered,
-                   bool selected) {
+                   bool selected,
+                   bool imageSurface = false) {
     const COLORREF color = HexToColor(item.color);
     const RECT bounds = ItemBoundsClient(item, pageRect, pageWidthPt, pageHeightPt);
     if (bounds.left == bounds.right || bounds.top == bounds.bottom) return;
+    const double strokeScale = imageSurface ? (pageRect.right - pageRect.left) / pageWidthPt : 1.0;
+    const auto strokeWidth = [&] {
+        return static_cast<int>(std::lround(std::clamp(item.width * strokeScale, 1.0, 4096.0)));
+    };
 
     switch (item.kind) {
     case clrop::Item::Kind::TextColor: {
@@ -3313,7 +3324,7 @@ void DrawClropItem(HDC hdc,
         if (!item.p1 || !item.p2) break;
         POINT p1 = PdfPointToClient(pageRect, pageWidthPt, pageHeightPt, (*item.p1)[0], (*item.p1)[1]);
         POINT p2 = PdfPointToClient(pageRect, pageWidthPt, pageHeightPt, (*item.p2)[0], (*item.p2)[1]);
-        int penWidth = std::max(1, static_cast<int>(std::lround(std::max(1.0, item.width))));
+        const int penWidth = strokeWidth();
         HPEN pen = CreatePen(PS_SOLID, penWidth, color);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
         MoveToEx(hdc, p1.x, p1.y, nullptr);
@@ -3332,7 +3343,14 @@ void DrawClropItem(HDC hdc,
         for (size_t i = 0; i + 1 < item.path.size(); i += 2) {
             pts.push_back(PdfPointToClient(pageRect, pageWidthPt, pageHeightPt, item.path[i], item.path[i + 1]));
         }
-        int penWidth = std::max(1, static_cast<int>(std::lround(std::max(1.0, item.width))));
+        const int penWidth = strokeWidth();
+        if (imageSurface && item.kind == clrop::Item::Kind::MarkerFree) {
+            RECT strokeBounds = bounds;
+            InflateRect(&strokeBounds, penWidth / 2 + 1, penWidth / 2 + 1);
+            (void)pdf_marker::PaintPaths(hdc, strokeBounds, {std::move(pts)}, false, penWidth,
+                color, ClropAlphaByte(item, 0.35), item.blendMode == "multiply");
+            break;
+        }
         HPEN pen = CreatePen(PS_SOLID, penWidth, color);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
         Polyline(hdc, pts.data(), static_cast<int>(pts.size()));
@@ -4268,6 +4286,7 @@ LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_POINTERDOWN: case WM_MOUSELEAVE:
     case WM_CANCELMODE: case WM_KILLFOCUS: case WM_KEYDOWN: case WM_COMMAND: case WM_DESTROY:
         g_state.uriClicks = {};
+        g_state.rightPanClick.reset();
         StopEmbeddedLinkHover(hwnd);
         break;
     default: break;
@@ -4635,6 +4654,10 @@ LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     }
     case WM_MOUSEMOVE:
         g_state.lastMouse = POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        if (g_state.rightPanClick &&
+            !embedded_pdf_link::ClickSequence::Nearby(*g_state.rightPanClick, g_state.lastMouse)) {
+            g_state.rightPanClick.reset();
+        }
         g_state.uriClicks.Drag(g_state.lastMouse);
         TrackEmbeddedLinkHover(hwnd, wParam, g_state.lastMouse);
         if (g_state.selectingText) {
@@ -4708,13 +4731,20 @@ LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     case WM_MBUTTONDOWN:
         g_state.lastMouse = POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         BeginPagePan(hwnd, g_state.lastMouse);
+        if (msg == WM_RBUTTONDOWN) g_state.rightPanClick = g_state.lastMouse;
         return 0;
-    case WM_RBUTTONUP:
+    case WM_RBUTTONUP: {
+        const auto click = std::exchange(g_state.rightPanClick, std::nullopt);
+        EndPagePan(hwnd);
+        if (click) ShowEmbeddedBrowserMenu(hwnd, wParam, *click, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+        return 0;
+    }
     case WM_MBUTTONUP:
         EndPagePan(hwnd);
         return 0;
     case WM_CAPTURECHANGED:
         if (reinterpret_cast<HWND>(lParam) != hwnd) {
+            g_state.rightPanClick.reset();
             g_state.textSelection.Finish();
             KillTimer(hwnd, kTextSelectionAutoScrollTimerId);
             g_state.selectingText = false;
@@ -4778,6 +4808,24 @@ bool RegisterViewerClass(HINSTANCE instance) {
 
 
 } // namespace pdf_panel
+
+void DrawImageAnnotations(HDC dc, const RECT& imageRect, double widthPt, double heightPt,
+                          const std::vector<clrop::Item>& items) try {
+    if (!std::isfinite(widthPt) || !std::isfinite(heightPt) || widthPt <= 0 || heightPt <= 0) return;
+    const int saved = SaveDC(dc);
+    if (!saved) return;
+    struct RestoreClip {
+        HDC dc;
+        int saved;
+        ~RestoreClip() { RestoreDC(dc, saved); }
+    } restore{dc, saved};
+    if (IntersectClipRect(dc, imageRect.left, imageRect.top, imageRect.right, imageRect.bottom) <= NULLREGION) return;
+    for (const auto& item : items) {
+        pdf_panel::DrawClropItem(dc, item, imageRect, widthPt, heightPt, nullptr, false, true);
+    }
+} catch (...) {
+    // A rendering failure leaves the image available.
+}
 
 bool RegisterPdfPreviewPanelClass(HINSTANCE hInstance) {
     return pdf_panel::RegisterViewerClass(hInstance);

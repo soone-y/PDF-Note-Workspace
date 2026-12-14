@@ -48,6 +48,17 @@ struct Review {
   bool isNote = false, incomplete = false, recoverable = false;
 };
 enum class ReviewExit { Failed = 1, Deferred = 2, Saved = 3, SwitchTarget };
+struct ReviewTarget {
+  std::filesystem::path document, stage;
+
+  [[nodiscard]] std::filesystem::path SelectionPath(
+      const std::filesystem::path &workspace) const {
+    if (document.empty())
+      return stage.filename();
+    const auto relative = document.lexically_relative(workspace);
+    return !relative.empty() && *relative.begin() != L".." ? relative : document;
+  }
+};
 
 // UI thread only. Queue rather than enter a modal flow inside a save guard.
 void RequestStageRecovery(HWND owner, const std::filesystem::path &stage);
@@ -73,7 +84,7 @@ void EnterStandaloneRecoveryProcess();
 // The target index changes only when switching from a protected candidate.
 [[nodiscard]] ReviewExit RunStageRecoveryWindow(
     Review &review, HWND parent,
-    const std::vector<std::filesystem::path> &targets, size_t &targetIndex);
+    const std::vector<ReviewTarget> &targets, size_t &targetIndex);
 } // namespace recovery
 
 namespace file_output {

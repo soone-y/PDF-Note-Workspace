@@ -29,6 +29,8 @@ struct AppDebugLogConfig {
     bool crash = true;
     bool startupWatchdog = true;
     bool officeConversion = false;
+    // System sounds raised by this process (AGENTS.md requirement 3 diagnosis).
+    bool sound = false;
 };
 
 struct WorkspaceConfig {

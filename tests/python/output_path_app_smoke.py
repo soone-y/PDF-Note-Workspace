@@ -34,6 +34,7 @@ def main():
     parser.add_argument("--native", action="store_true")
     parser.add_argument("--file-operations", action="store_true", help="Check full-name validation and rename byte preservation")
     parser.add_argument("--export-workflow", action="store_true", help="Check reservations, TXT defaults and page order with independent PDF engines")
+    parser.add_argument("--zip-export", action="store_true", help="Check ZIP scopes, annotation integration and failed replacement")
     parser.add_argument("--clro-markup-export", action="store_true", help="Check CLRO normalization defaults, queued ON/OFF and HTML/cancel/source preservation")
     parser.add_argument("--executable", default="pdf_note_workspace", help="Built executable name in out/bin, without extension")
     parser.add_argument("--isolated-desktop", action="store_true", help="Use an additional owned desktop (all runs already use desktop protection); no visible UI validation")
@@ -45,6 +46,8 @@ def main():
         parser.error("--export-workflow is independent of native/file-operation modes")
     if args.clro_markup_export and (args.export_workflow or args.native or args.file_operations):
         parser.error("--clro-markup-export is an independent note-only export check")
+    if args.zip_export and (args.export_workflow or args.clro_markup_export or args.native or args.file_operations):
+        parser.error("--zip-export is an independent export check")
     repo = Path(__file__).resolve().parents[2]
     root = repo / "out/tests" / ("output_picker_" + uuid.uuid4().hex[:10])
     root.mkdir(parents=True)
@@ -95,6 +98,36 @@ def main():
         with fitz.open() as second:
             second.new_page().insert_text((72, 72), "Page from a different original PDF")
             second.save(second_pdf)
+    if args.zip_export:
+        import hashlib
+        import fitz
+
+        with fitz.open() as document:
+            document.new_page(width=600, height=800).insert_text((60, 60), "ZIP annotation fixture")
+            document.set_toc([[1, "Original bookmark", 1]])
+            document.save(pdf)
+        pdf_bytes = pdf.read_bytes()
+        clrop = pdf.with_suffix(".clrop")
+        clrop.write_text(json.dumps({
+            "version": 2,
+            "pdf_id": {"path": pdf.name, "size": len(pdf_bytes), "page_count": 1,
+                       "page_sizes_pt": [[600, 800]], "sha256": hashlib.sha256(pdf_bytes).hexdigest()},
+            "pages": [{"page": 0, "items": [{
+                "type": "shape", "id": "zip-marker", "created": "2026-11-06T00:00:00Z",
+                "updated": "2026-11-06T00:00:00Z", "bbox": [150, 550, 200, 150],
+                "color": "#00FF00", "alpha": 1, "shape_kind": "rectangle", "shape_draw_mode": "fill",
+            }]}],
+        }), encoding="utf-8")
+        clrop_bytes = clrop.read_bytes()
+        (session / "資料.txt").write_bytes(b"Another file in the session")
+        (session.parent / "授業メモ.txt").write_bytes(b"A direct lecture file")
+        internal = session / "__pdf_note_workspace__"
+        internal.mkdir()
+        (internal / "private.txt").write_bytes(b"Internal workspace state")
+        second_session = session.parent / "session2"
+        second_session.mkdir()
+        second_pdf = second_session / "other.pdf"
+        second_pdf.write_bytes(pdf_bytes)
     (workspace / "workspace.json").write_text(json.dumps({
         "classesDir": ".", "startupSelectFirstSession": True,
         "sessionFileLayout": "session_root", "sessionAutoOpenMode": "edit",
@@ -251,6 +284,138 @@ def main():
             send(control, 0x186, 0)
             send(main_window, 0x111, 1 << 16, control)
         print("Owned note selected", flush=True)
+        if args.zip_export:
+            import zipfile
+
+            wait(lambda: send(lists[2], 0x18B) > 0)
+            send(lists[2], 0x186, 0)
+            send(main_window, 0x111, 1 << 16, lists[2])
+
+            def silent_dialog(button, message_part=""):
+                def ready():
+                    dialog = find("SilentDialogClass")
+                    if dialog and u.IsWindowVisible(dialog) and u.GetDlgItem(dialog, button):
+                        message = u.GetDlgItem(dialog, 5101)
+                        if message:
+                            try:
+                                if message_part in text(message):
+                                    return dialog
+                            except RuntimeError:
+                                if u.IsWindow(message):
+                                    raise
+                    return None
+
+                return wait(ready)
+
+            def choose_zip(command, merge, name, direct=False):
+                post(main_window, 0x111, command)
+                button = 5102 if merge else 5103
+                post(silent_dialog(button), 0x111, button)
+                dialog = picker()
+                set_text(u.GetDlgItem(dialog, 103), name)
+                post(dialog, 0x111, 1)
+                wait(lambda: not find("LocalPathBrowserDlg"))
+                directory = session if command == 3337 else (session.parent if command == 3336 and not direct else workspace)
+                return directory / name
+
+            def close_results():
+                dialog = wait(lambda: find("ExportResultsDialog"))
+                post(dialog, 0x10)
+                wait(lambda: not find("ExportResultsDialog"))
+
+            post(main_window, 0x111, 3337)
+            post(silent_dialog(5104), 0x111, 5104)
+            wait(lambda: not find("SilentDialogClass"))
+            if find("LocalPathBrowserDlg") or list(session.glob("*.zip")):
+                raise RuntimeError("Cancel unexpectedly proceeded to ZIP output")
+
+            editors = []
+
+            @callback_type
+            def collect_zip_editor(hwnd, _):
+                name = ctypes.create_unicode_buffer(128)
+                u.GetClassNameW(hwnd, name, len(name))
+                if name.value.lower().startswith("richedit") and "output picker source" in text(hwnd):
+                    editors.append(hwnd)
+                return True
+
+            u.EnumChildWindows(main_window, collect_zip_editor, 0)
+            if len(editors) != 1:
+                raise RuntimeError("Could not find the note editor for the ZIP save check")
+            token = "zip-save-token"
+            send(editors[0], 0xB1, -1, -1)
+            for character in token:
+                send(editors[0], 0x102, ord(character), 1)
+            if token not in text(editors[0]):
+                raise RuntimeError("The note edit was not accepted")
+
+            scopes = ((3337, "", set()), (3336, "session1/", {"session1/資料.txt"}),
+                      (3335, "lecture1/session1/", {"lecture1/session1/資料.txt", "lecture1/session2/other.pdf",
+                                                    "lecture1/授業メモ.txt"}))
+            for command, prefix, extras in scopes:
+                for merge in (False, True):
+                    output = choose_zip(command, merge, f"export-{command}-{merge}.zip")
+                    close_results()
+                    with zipfile.ZipFile(output) as archive:
+                        names = {item.filename for item in archive.infolist() if not item.is_dir()}
+                        expected = {prefix + pdf.name, prefix + original.name} | extras
+                        if not merge:
+                            expected.add(prefix + clrop.name)
+                        # Open Files exports beside the sources. Remove those ZIPs after each
+                        # check so later folder exports only see the fixture inputs.
+                        if names != expected or archive.testzip() is not None:
+                            raise RuntimeError(f"Unexpected ZIP contents for {command}/{merge}: {sorted(names)}")
+                        note = archive.read(prefix + original.name)
+                        if note != original.read_bytes() or token not in note.decode("utf-8-sig"):
+                            raise RuntimeError("ZIP output did not wait for the current note save")
+                        packed_pdf = archive.read(prefix + pdf.name)
+                        if merge:
+                            with fitz.open(stream=packed_pdf, filetype="pdf") as document:
+                                if (document.get_toc() != [[1, "Original bookmark", 1]] or
+                                        document[0].first_annot is None):
+                                    raise RuntimeError("The PDF annotation or original bookmark is missing from the ZIP")
+                        elif packed_pdf != pdf_bytes or archive.read(prefix + clrop.name) != clrop_bytes:
+                            raise RuntimeError("Keeping .clrop changed source bytes inside the ZIP")
+                    if command == 3335 and merge:
+                        previous_archive = output
+                    else:
+                        output.unlink()
+
+            sessions = lists[1]
+            for index in range(send(sessions, 0x18B)):
+                label = ctypes.create_unicode_buffer(send(sessions, 0x18A, index) + 1)
+                send(sessions, 0x189, index, ctypes.addressof(label))
+                if label.value == "直下ファイル":
+                    send(sessions, 0x186, index)
+                    send(main_window, 0x111, 1 << 16, sessions)
+                    break
+            else:
+                raise RuntimeError("The direct-files session is missing")
+            direct = choose_zip(3336, False, "direct.zip", direct=True)
+            close_results()
+            with zipfile.ZipFile(direct) as archive:
+                if set(archive.namelist()) != {"lecture1/", "lecture1/授業メモ.txt"}:
+                    raise RuntimeError(f"Direct-files export included sibling sessions: {archive.namelist()}")
+            direct.unlink()
+
+            sentinel = previous_archive.read_bytes()
+            broken_clrop = second_pdf.with_suffix(".clrop")
+            broken_clrop.write_bytes(b"{ broken")
+            if choose_zip(3335, True, previous_archive.name) != previous_archive:
+                raise RuntimeError("Replacement was directed to a different destination")
+            post(silent_dialog(5103, previous_archive.name), 0x111, 5102)
+            error = silent_dialog(5102, second_pdf.name)
+            post(error, 0x10)
+            wait(lambda: not find("SilentDialogClass"))
+            if (previous_archive.read_bytes() != sentinel or broken_clrop.read_bytes() != b"{ broken" or
+                    list(previous_archive.parent.glob("*.__atomic__.*.tmp"))):
+                raise RuntimeError("The failed source changed the previous ZIP or left an incomplete archive")
+            post(main_window, 0x10)
+            app.wait(timeout=15)
+            if app.returncode != 0 or pdf.read_bytes() != pdf_bytes or clrop.read_bytes() != clrop_bytes:
+                raise RuntimeError("ZIP export modified the original PDF/CLROP or failed to exit")
+            print("ZIP export smoke passed: three scopes, both annotation modes, save ordering, cancel, and failed replacement")
+            return
         if args.clro_markup_export:
             u.IsWindowEnabled.argtypes = [w.HWND]
             u.IsWindowEnabled.restype = w.BOOL
@@ -495,8 +660,23 @@ def main():
                 finally:
                     gdi.DeleteObject(ui_font)
 
-            action_rows = ((1, 4201, 4214), (4215,), (4208, 4212, 4213, 2))
+            def assert_export_sections(option_id):
+                def bounds(control_id):
+                    control = u.GetDlgItem(export, control_id)
+                    rect = w.RECT()
+                    if not control or not u.IsWindowVisible(control) or not u.GetWindowRect(control, ctypes.byref(rect)):
+                        raise RuntimeError(f"Missing export section control {control_id}")
+                    return rect
+
+                sequence = [bounds(i) for i in (4216, 4001, option_id, 4217, 4111, 4113, 1, 4215, 4210)]
+                if any(upper.bottom > lower.top for upper, lower in zip(sequence, sequence[1:])):
+                    raise RuntimeError("Export does not read in order from content through destination, action and queue")
+                if bounds(1).right != bounds(4113).right or bounds(4201).right >= bounds(1).left:
+                    raise RuntimeError("The current export action is not aligned after the destination fields")
+
+            action_rows = ((4214, 4201, 1), (4215,), (4208, 4212, 4213, 2))
             assert_action_layout(export, action_rows)
+            assert_export_sections(4031)
             if any(u.GetDlgItem(export, command) for command in (4202, 4203, 4204, 4205, 4206, 4207, 4209, 4211)):
                 raise RuntimeError("Secondary export actions still have separate buttons")
             open_and_cancel_menu(4214)
@@ -622,6 +802,7 @@ def main():
             click(4002)
             click(4021)
             assert_action_layout(export, action_rows)
+            assert_export_sections(4051)
             if send(u.GetDlgItem(export, 4054), 0xF0) != 0:
                 raise RuntimeError("TXT markup removal default is not OFF")
             long_destination = destination / ("長い保存先_" * 10) / ("long folder " * 6).rstrip()
@@ -1583,7 +1764,7 @@ def main():
         print("Output picker app smoke passed: " + ("native direct/cancel" if args.native else "local cancel/export/browse"))
     finally:
         if app.poll() is None:
-            for cls in ("LocalPathBrowserDlg", "#32770", "UnifiedExportDialog", "ExportResultsDialog"):
+            for cls in ("LocalPathBrowserDlg", "#32770", "UnifiedExportDialog", "ExportResultsDialog", "SilentDialogClass"):
                 try:
                     dialog = find(cls)
                 except OSError as error:

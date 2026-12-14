@@ -9,8 +9,9 @@ $exe = Join-Path $output 'page_rotation_tests.exe'
 . (Join-Path $PSScriptRoot "test_build_cache.ps1")
 Invoke-TestBuild -Name 'page_rotation_tests' -RepoRoot $repoRoot -Compiler (Get-Command g++ -ErrorAction Stop).Source `
     -CxxFlags @('-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-Isrc', '-Ithird_party/pdfium/include') `
-    -Sources @('tests/unit/page_rotation_tests.cpp', 'src/readonly_viewer/annotation_text.cpp') `
-    -LinkArguments @('third_party/pdfium/lib/pdfium.dll.lib', '-lgdi32', '-lmsimg32', '-static-libgcc', '-static-libstdc++') -Output $exe
+    -Sources @('tests/unit/page_rotation_tests.cpp', 'src/readonly_viewer/annotation_text.cpp',
+               'src/core/browser_handoff.cpp', 'src/core/json_fields.cpp', 'src/core/utf8_file_read.cpp') `
+    -LinkArguments @('third_party/pdfium/lib/pdfium.dll.lib', '-lgdi32', '-lmsimg32', '-lshell32', '-static-libgcc', '-static-libstdc++') -Output $exe
 $previousPath = $env:PATH
 try {
     $env:PATH = "$(Join-Path $repoRoot 'third_party/pdfium/bin');$previousPath"

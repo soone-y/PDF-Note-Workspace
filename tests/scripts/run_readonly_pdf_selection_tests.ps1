@@ -19,7 +19,8 @@ try {
             "-DPDF_NOTE_LOCALE_EN=$([int]($Locale -eq 'en'))", '-Isrc', '-Ithird_party/pdfium/include', "-I$generated") `
         -Sources @('tests/unit/readonly_pdf_text_selection_tests.cpp', 'src/readonly_viewer/pdf_text_selection.cpp',
             'src/readonly_viewer/annotation_text.cpp', 'src/core/localization.cpp', 'src/theme/built_in_theme.cpp',
-            'src/theme/readonly_viewer_theme.cpp', 'src/clrop/json.cpp') `
+            'src/theme/readonly_viewer_theme.cpp', 'src/clrop/json.cpp',
+            'src/core/browser_handoff.cpp', 'src/core/json_fields.cpp', 'src/core/utf8_file_read.cpp') `
         -LinkArguments @('-municode', 'third_party/pdfium/lib/pdfium.dll.lib', '-lgdi32', '-luser32', '-lmsimg32', '-lshell32', '-lole32', '-luuid', '-lcomctl32', '-luxtheme') -Output $exe
     $bin = Join-Path $repoRoot $(if ($Locale -eq 'en') { 'out/bin_en' } else { 'out/bin' })
     foreach ($name in @('pdfium.dll','libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')) {

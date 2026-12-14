@@ -44,7 +44,7 @@ void UpdateToolbarUI(HWND hWnd) {
     // Hidden bar buttons must not undo a tool selected directly by a shortcut.
     // Actual document/save restrictions still require a safe fallback.
     if (!ToolModeAvailableForCurrentPdfView(g_toolMode)) {
-        ToolMode fallback = g_toolMode;
+        ToolMode fallback = clrop_bridge::CanEditCurrentAnnotations() ? g_toolMode : ToolMode::Pan;
         for (AnnotToolFamily family : AnnotToolFamilyUiOrder()) {
             ToolMode mode{};
             if (FirstEnabledModeForFamily(family, mode)) {
@@ -93,11 +93,11 @@ void UpdateToolbarUI(HWND hWnd) {
     bool showMagnifierShape = ToolbarHasMagnifierShapeOptions(g_toolMode);
     const bool saveBusy = IsSaveTransactionRunning();
     const bool annotPanelEnabled = !saveBusy &&
-                                   g_pdf.kind == DocKind::Pdf;
+                                   g_pdf.kind != DocKind::None;
     if (g_hAnnotShow) EnableWindow(g_hAnnotShow, annotPanelEnabled);
     if (g_hAnnotSettings) EnableWindow(g_hAnnotSettings, annotPanelEnabled);
-    if (g_hAnnotClear) EnableWindow(g_hAnnotClear, annotPanelEnabled);
-    if (g_hAnnotList) EnableWindow(g_hAnnotList, annotPanelEnabled);
+    if (g_hAnnotClear) EnableWindow(g_hAnnotClear, annotPanelEnabled && clrop_bridge::CanEditCurrentAnnotations());
+    if (g_hAnnotList) EnableWindow(g_hAnnotList, annotPanelEnabled && clrop_bridge::CanEditCurrentAnnotations());
 
     // Top-level tool family buttons (enabled/disabled/hidden).
     for (AnnotToolFamily family : AnnotToolFamilyUiOrder()) {

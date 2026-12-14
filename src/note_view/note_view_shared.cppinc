@@ -822,8 +822,12 @@ static bool HandleLinkIdJump(const std::wstring& linkId,
         }
     }
 
-    // 3. Try note jump
-    if (JumpToNoteLinkId(linkId, L"", false, sourceNotePath, sourcePos)) return true;
+    if (JumpToNoteLinkId(linkId, L"", false, sourceNotePath, sourcePos)) {
+        ShowSoftNotice(hWnd ? hWnd : g_hMainWnd,
+                       localization::Text(L"note.link_target_found_in_note"),
+                       SoftNoticeKind::Info);
+        return true;
+    }
 
     if (hWnd) {
         ShowSoftNotice(hWnd, localization::Text(L"note.link_target_not_found"));
@@ -6001,7 +6005,7 @@ void OnExitNoteNormalMode() {
 
 enum class NoteNormalInsertKind {
     KeepPositionPreferBeforeTags, // "i"
-    KeepPositionPreferAfterTags,  // "a"
+    KeepPositionPreferAfterTags,  // "a" at line end
     AppendLineEnd                 // "A"
 };
 
@@ -6647,7 +6651,12 @@ bool HandleNoteNormalModeChar(HWND owner, wchar_t chRaw) {
         g_noteNormalPendingCount = 0;
         if (chRaw == L'A') {
             PrepareNoteInsertCaretFromNormal(NoteNormalInsertKind::AppendLineEnd);
+        } else if (MoveRenderedNormalCaretHorizontal(+1)) {
+            // Append after the next visible character, as in Vim.  Stay
+            // before hidden closing markup so the text joins that character.
+            PrepareNoteInsertCaretFromNormal(NoteNormalInsertKind::KeepPositionPreferBeforeTags);
         } else {
+            // Line end: nothing to step over; start after hidden markup.
             PrepareNoteInsertCaretFromNormal(NoteNormalInsertKind::KeepPositionPreferAfterTags);
         }
         PostMessageW(owner ? owner : g_hMainWnd, kMsgNoteEnterInsertMode, 0, 0);

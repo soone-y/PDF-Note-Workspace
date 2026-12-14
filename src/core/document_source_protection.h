@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/annotation_sidecar_path.h"
 #include "core/path_safety.h"
 #include "core/source_access_observation.h"
 #include <winternl.h>
@@ -40,12 +41,13 @@ inline std::wstring Key(const std::filesystem::path& path) {
     return key;
 }
 
-// PDFs remain immutable while owned: deny WRITE as well as DELETE. Other
-// documents retain external-write sharing (their reload workflow depends on it).
+// Annotation coordinates refer to the displayed source bytes. Protect PDFs
+// and images from in-place writes for the lifetime of the view.
 [[nodiscard]] inline DWORD SourceSharing(const std::wstring& path) {
-    auto extension = std::filesystem::path(path).extension().wstring();
-    for (auto& ch : extension) ch = static_cast<wchar_t>(std::towlower(ch));
-    return extension == L".pdf" ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE;
+    const std::filesystem::path source(path);
+    const bool annotated = annotation_sidecar::LowerExtension(source) == L".pdf" ||
+                           annotation_sidecar::IsImageSource(source);
+    return annotated ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE;
 }
 
 // Open existing local files only. FILE_COMPLETE_IF_OPLOCKED returns a usable handle
