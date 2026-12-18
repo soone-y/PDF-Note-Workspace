@@ -1,6 +1,7 @@
 #include "workspace/workspace_config_json.h"
 
 #include "core/app_core.h"
+#include "core/text_font_sizes.h"
 #include "core/config_json_values.h"
 #include "core/json_fields.h"
 #include "core/json_string.h"
@@ -140,6 +141,9 @@ void Apply(const std::string& json, WorkspaceConfig& cfg) {
     }
     if (auto b = ParseJsonBoolField(json, "pdfSinglePageMode")) {
         cfg.pdfSinglePageMode = *b;
+    }
+    if (auto b = ParseJsonBoolField(json, "pdfFillPageGaps")) {
+        cfg.pdfFillPageGaps = *b;
     }
     if (auto b = ParseJsonBoolField(json, "showPdfPageOverlay")) {
         cfg.showPdfPageOverlay = *b;
@@ -513,7 +517,7 @@ void Apply(const std::string& json, WorkspaceConfig& cfg) {
         cfg.textFontName = UTF8ToWide(*s);
     }
     if (auto v = ParseJsonDoubleField(json, "textFontPt")) {
-        cfg.textFontPt = std::clamp(*v, 6.0, 96.0);
+        cfg.textFontPt = std::clamp(*v, text_font_sizes::kMinPt, text_font_sizes::kMaxPt);
         cfg.textFontPtSlotA = cfg.textFontPt;
     }
     if (auto b = ParseJsonBoolField(json, "textFontUseA4Scale")) {
@@ -524,10 +528,10 @@ void Apply(const std::string& json, WorkspaceConfig& cfg) {
         cfg.textFontActiveSizeSlot = std::clamp(*v, 0, 1);
     }
     if (auto v = ParseJsonDoubleField(json, "textFontPtSlotA")) {
-        cfg.textFontPtSlotA = std::clamp(*v, 6.0, 96.0);
+        cfg.textFontPtSlotA = std::clamp(*v, text_font_sizes::kMinPt, text_font_sizes::kMaxPt);
     }
     if (auto v = ParseJsonDoubleField(json, "textFontPtSlotB")) {
-        cfg.textFontPtSlotB = std::clamp(*v, 6.0, 96.0);
+        cfg.textFontPtSlotB = std::clamp(*v, text_font_sizes::kMinPt, text_font_sizes::kMaxPt);
     }
     if (auto b = ParseJsonBoolField(json, "textFontUseA4ScaleSlotA")) {
         cfg.textFontUseA4ScaleSlotA = *b;
@@ -546,6 +550,9 @@ void Apply(const std::string& json, WorkspaceConfig& cfg) {
     }
     if (auto b = ParseJsonBoolField(json, "textBoxVertical")) {
         cfg.textBoxVertical = *b;
+    }
+    if (auto b = ParseJsonBoolField(json, "textBoxGrid")) {
+        cfg.textBoxGrid = *b;
     }
     if (cfg.textFontActiveSizeSlot == 1) {
         cfg.textFontPt = cfg.textFontPtSlotB;
@@ -743,6 +750,7 @@ std::optional<std::string> Serialize(const WorkspaceConfig& cfg,
     ofs << "  \"pdfFlowMode\": \"" << json_string::Escape(WideToUTF8(NormalizePdfFlowMode(cfg.pdfFlowMode))) << "\",\n";
     ofs << "  \"pdfBitmapBudgetMiB\": " << std::clamp(cfg.pdfBitmapBudgetMiB, kPdfBitmapBudgetMiBMin, kPdfBitmapBudgetMiBMax) << ",\n";
     ofs << "  \"pdfSinglePageMode\": " << (cfg.pdfSinglePageMode ? "true" : "false") << ",\n";
+    ofs << "  \"pdfFillPageGaps\": " << (cfg.pdfFillPageGaps ? "true" : "false") << ",\n";
     ofs << "  \"showPdfPageOverlay\": " << (cfg.showPdfPageOverlay ? "true" : "false") << ",\n";
     ofs << "  \"showPdfZoomOverlay\": " << (cfg.showPdfZoomOverlay ? "true" : "false") << ",\n";
     ofs << "  \"emptyViewGuideMode\": " << (cfg.emptyViewGuideMode >= 0 && cfg.emptyViewGuideMode <= 2 ? cfg.emptyViewGuideMode : 0) << ",\n";
@@ -915,14 +923,15 @@ std::optional<std::string> Serialize(const WorkspaceConfig& cfg,
     ofs << "  \"textFontPt\": " << cfg.textFontPt << ",\n";
     ofs << "  \"textFontUseA4Scale\": " << (cfg.textFontUseA4Scale ? "true" : "false") << ",\n";
     ofs << "  \"textFontActiveSizeSlot\": " << std::clamp(cfg.textFontActiveSizeSlot, 0, 1) << ",\n";
-    ofs << "  \"textFontPtSlotA\": " << std::clamp(cfg.textFontPtSlotA, 6.0, 96.0) << ",\n";
-    ofs << "  \"textFontPtSlotB\": " << std::clamp(cfg.textFontPtSlotB, 6.0, 96.0) << ",\n";
+    ofs << "  \"textFontPtSlotA\": " << std::clamp(cfg.textFontPtSlotA, text_font_sizes::kMinPt, text_font_sizes::kMaxPt) << ",\n";
+    ofs << "  \"textFontPtSlotB\": " << std::clamp(cfg.textFontPtSlotB, text_font_sizes::kMinPt, text_font_sizes::kMaxPt) << ",\n";
     ofs << "  \"textFontUseA4ScaleSlotA\": " << (cfg.textFontUseA4ScaleSlotA ? "true" : "false") << ",\n";
     ofs << "  \"textFontUseA4ScaleSlotB\": " << (cfg.textFontUseA4ScaleSlotB ? "true" : "false") << ",\n";
     ofs << "  \"textBoxReadableBackground\": " << (cfg.textBoxReadableBackground ? "true" : "false") << ",\n";
     ofs << "  \"textBoxReadableBackgroundInverted\": " << (cfg.textBoxReadableBackgroundInverted ? "true" : "false") << ",\n";
     ofs << "  \"textBoxAutoWrap\": " << (cfg.textBoxAutoWrap ? "true" : "false") << ",\n";
     ofs << "  \"textBoxVertical\": " << (cfg.textBoxVertical ? "true" : "false") << ",\n";
+    ofs << "  \"textBoxGrid\": " << (cfg.textBoxGrid ? "true" : "false") << ",\n";
     ofs << "  \"lineToolsShareStyle\": " << (cfg.lineToolsShareStyle ? "true" : "false") << ",\n";
     ofs << "  \"lineWidthPt\": " << cfg.lineWidthPt << ",\n";
     ofs << "  \"arrowWidthPt\": " << cfg.arrowWidthPt << ",\n";
@@ -978,7 +987,7 @@ namespace {
 static bool IsWorkspaceConfigKnownTopLevelField(const std::string& key) {
     static const std::set<std::string> known{
         "classesDir", "cacheDir", "showAnnots", "pdfFlowMode", "pdfBitmapBudgetMiB",
-        "pdfSinglePageMode", "showPdfPageOverlay", "showPdfZoomOverlay", "emptyViewGuideMode", "panMouseWheelZoom", "mouseWheelInvertVertical",
+        "pdfSinglePageMode", "pdfFillPageGaps", "showPdfPageOverlay", "showPdfZoomOverlay", "emptyViewGuideMode", "panMouseWheelZoom", "mouseWheelInvertVertical",
         "mouseWheelInvertHorizontal", "touchpadInvertVertical", "touchpadInvertHorizontal", "touchpadScrollStabilization",
         "ownerDrawUi", "useNativeFileDialogs", "developerMode", "studentMode",
         "exportStandardTextAnnots", "quickPdfScalePercent", "quickPdfStandardTextAnnots",
@@ -1011,7 +1020,7 @@ static bool IsWorkspaceConfigKnownTopLevelField(const std::string& key) {
         "autoIntegrateCustomMinutes", "clroNamePattern", "additionalNoteExtensions",
         "newNoteExtension", "pdfOpenViewMode", "restoreLastSession", "exportNormalizeClroSyntax", "textFontName", "textFontPt",
         "textFontUseA4Scale", "textFontActiveSizeSlot", "textFontPtSlotA", "textFontPtSlotB",
-        "textFontUseA4ScaleSlotA", "textFontUseA4ScaleSlotB", "textBoxReadableBackground", "textBoxReadableBackgroundInverted", "textBoxAutoWrap", "textBoxVertical",
+        "textFontUseA4ScaleSlotA", "textFontUseA4ScaleSlotB", "textBoxReadableBackground", "textBoxReadableBackgroundInverted", "textBoxAutoWrap", "textBoxVertical", "textBoxGrid",
         "lineToolsShareStyle", "lineWidthPt", "arrowWidthPt", "arrowHead", "waveWidthPt", "lineDashStyle", "freehandWidthPt",
         "markerFreeWidthPt", "markerTextWidthPt", "markerTextUnderline", "eraserWidthPt",
         "newMarkerDisplayMode",
@@ -1052,7 +1061,7 @@ bool LooksLikeWorkspaceJson(const std::string& rawJson) {
     if (json.front() != '{' || json.back() != '}') return false;
     if (!json_fields::IsSyntacticallyValidJsonLite(json)) return false;
     // NOTE: shortcuts are no longer persisted in workspace.json.
-    static const std::regex keyRe("\"(classesDir|cacheDir|showAnnots|pdfFlowMode|pdfOpenViewMode|pdfBitmapBudgetMiB|pdfSinglePageMode|showPdfPageOverlay|showPdfZoomOverlay|emptyViewGuideMode|panMouseWheelZoom|mouseWheelInvertVertical|mouseWheelInvertHorizontal|touchpadInvertVertical|touchpadInvertHorizontal|touchpadScrollStabilization|leftWidth|rightWidth|topHeight|leftPaneCollapsed|language|bottomPanePin|bottomNoteMode|notePlacement|colorTone|toneVariant|quickAnnotPopupPlacement|noteFontPt|noteFontName|noteRenderFontPt|noteRenderFontName|noteRenderJpFontName|noteWrapEnabled|noteVimCaretLineRawTextVisible|noteVimClickEntersInsertMode|noteOverlayRefreshDelayMs|noteFullReparseDelayMs|ownerDrawUi|useNativeFileDialogs|developerMode|studentMode|exportStandardTextAnnots|quickPdfScalePercent|quickPdfStandardTextAnnots|quickPdfMatchPdfPaneTextLayout|quickPdfKeepPageRotation|quickPdfEmbedEditableData|quickPdfTextColorMode|quickPdfTextColorBackground|quickNoteStripMarkup|quickNoteIncludeComments|quickNoteMathPlaceholder|quickNoteMathPlaceholderText|additionalNoteExtensions|newNoteExtension|restoreLastSession|exportNormalizeClroSyntax|sessionSortMode|sessionNumberingMode|sessionFileLayout|sessionAutoOpenMode|sessionAutoOpenPairLinked|startupSelectFirstSession|fullWidthParenCaretInside|fullWidthParenCancelNextLeft)\"\\s*:");
+    static const std::regex keyRe("\"(classesDir|cacheDir|showAnnots|pdfFlowMode|pdfOpenViewMode|pdfBitmapBudgetMiB|pdfSinglePageMode|pdfFillPageGaps|showPdfPageOverlay|showPdfZoomOverlay|emptyViewGuideMode|panMouseWheelZoom|mouseWheelInvertVertical|mouseWheelInvertHorizontal|touchpadInvertVertical|touchpadInvertHorizontal|touchpadScrollStabilization|leftWidth|rightWidth|topHeight|leftPaneCollapsed|language|bottomPanePin|bottomNoteMode|notePlacement|colorTone|toneVariant|quickAnnotPopupPlacement|noteFontPt|noteFontName|noteRenderFontPt|noteRenderFontName|noteRenderJpFontName|noteWrapEnabled|noteVimCaretLineRawTextVisible|noteVimClickEntersInsertMode|noteOverlayRefreshDelayMs|noteFullReparseDelayMs|ownerDrawUi|useNativeFileDialogs|developerMode|studentMode|exportStandardTextAnnots|quickPdfScalePercent|quickPdfStandardTextAnnots|quickPdfMatchPdfPaneTextLayout|quickPdfKeepPageRotation|quickPdfEmbedEditableData|quickPdfTextColorMode|quickPdfTextColorBackground|quickNoteStripMarkup|quickNoteIncludeComments|quickNoteMathPlaceholder|quickNoteMathPlaceholderText|additionalNoteExtensions|newNoteExtension|restoreLastSession|exportNormalizeClroSyntax|sessionSortMode|sessionNumberingMode|sessionFileLayout|sessionAutoOpenMode|sessionAutoOpenPairLinked|startupSelectFirstSession|fullWidthParenCaretInside|fullWidthParenCancelNextLeft)\"\\s*:");
     return std::regex_search(json, keyRe);
 }
 

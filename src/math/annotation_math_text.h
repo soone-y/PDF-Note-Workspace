@@ -53,11 +53,16 @@ inline std::wstring StripMarkupTags(const std::wstring& s) {
 
 } // namespace annotation_math_text
 
-inline std::wstring NormalizeMathAnnotText(const Annotation& ann) {
-    std::wstring body = annotation_math_text::StripMathDelims(ann.text);
-    if (ann.mathKind == MathKind::Markup) {
+// Shared with the read-only viewer, which holds the saved text rather than an Annotation.
+inline std::wstring NormalizeMathAnnotSource(const std::wstring& text, bool markup) {
+    std::wstring body = annotation_math_text::StripMathDelims(text);
+    if (markup) {
         body = annotation_math_text::StripMarkupTags(body);
         body = mathrender::NormalizeMarkupSource(body);
     }
     return body;
+}
+
+inline std::wstring NormalizeMathAnnotText(const Annotation& ann) {
+    return NormalizeMathAnnotSource(ann.text, ann.mathKind == MathKind::Markup);
 }

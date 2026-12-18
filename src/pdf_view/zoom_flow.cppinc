@@ -342,6 +342,24 @@ bool FitCurrentPdfPageToView(HWND pdfWnd) {
     return true;
 }
 
+void SetPdfFillPageGaps(HWND pdfWnd, bool fill) {
+    if (g_config.pdfFillPageGaps == fill) return;
+    if (!pdfWnd) pdfWnd = g_hPdfView;
+    PdfViewRestorePoint anchor;
+    const bool canRelayout = pdfWnd && g_pdf.kind == DocKind::Pdf && !g_pdf.pages.empty();
+    const bool hasAnchor = canRelayout && !PdfSinglePageModeActive() && BuildCurrentPdfViewRecord(anchor);
+    g_config.pdfFillPageGaps = fill;
+    if (!canRelayout) return;
+    MarkPdfVirtualViewportChange();
+    g_scrollVelocity = 0.0;
+    KillTimer(pdfWnd, kScrollTimerId);
+    UpdatePageLayout(pdfWnd);
+    // Keep the same spot of the same page under the viewport origin.
+    if (hasAnchor) ApplyPdfViewAnchor(pdfWnd, anchor.pageIndex, anchor.xPt, anchor.yPt);
+    UpdatePdfVirtualScrollCaches(pdfWnd);
+    InvalidateRect(pdfWnd, nullptr, FALSE);
+}
+
 void ApplyPdfDisplayMode(HWND pdfWnd) {
     if (!pdfWnd || g_pdf.pages.empty()) return;
     const int current = std::clamp(g_pdf.singlePageIndex, 0, std::max(0, g_pdf.pageCount - 1));

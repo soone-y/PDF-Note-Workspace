@@ -31,4 +31,13 @@ const AnnotToolShortcutBinding* Find(const std::vector<AnnotToolShortcutBinding>
     return nullptr;
 }
 
+ShortcutMatch Resolve(const std::vector<AnnotToolShortcutBinding>& bindings,
+                      unsigned int vk, bool ctrl, bool alt, bool shift) {
+    if (const auto* exact = Find(bindings, vk, ctrl, alt, shift)) return {exact, false};
+    if (ctrl && shift && !alt && vk >= '0' && vk <= '9') {
+        if (const auto* base = Find(bindings, vk, true, false, false)) return {base, true};
+    }
+    return {};
+}
+
 } // namespace annot_tool_shortcut_runtime

@@ -9,10 +9,13 @@
 #include "ui/transient_display.h"
 #include "ui/themed_push_buttons.h"
 #include "core/localization.h"
+#include "core/save_operation_state.h"
+#include "pdf_view/pdf_view.h"
 #include "core/browser_handoff.h"
-#include "core/pdf_permissions.h"
 #include "workspace/workspace_config_io.h"
 #include "workspace/workspace_actions.h"
+#include "workspace/directory_labels.h"
+#include "ui/core/main_window_api.h"
 
 static std::wstring ExperimentalExportDialogTitle(const std::wstring& base) {
     if (base.find(L"試験的") != std::wstring::npos ||
@@ -42,27 +45,22 @@ static double s_lastExportCustomPdfHPt = 0.0;
 static int s_lastExportCustomPngWPx = 0;
 static int s_lastExportCustomPngHPx = 0;
 static std::vector<ExportDialogResult> s_pendingExportsAfterSave;
-// Owned by the app's UI thread for the duration of this process.
-static std::vector<ExportDialogResult> s_exportReservations;
+// The UI thread keeps the ordered inputs across visits to the merge page.
+struct PdfMergeEntry {
+    std::shared_ptr<const file_output::ReservedPdfSource> source;
+    int pageCount = 0;
+    std::wstring pageSpec;
+};
+static std::vector<PdfMergeEntry> s_pdfMergeEntries;
+static bool s_pdfMergeIncludeAnnotations = true;
 static bool SameOutputPath(const std::wstring& lhs, const std::wstring& rhs);
-
-bool HasUnifiedExportReservations() {
-    return !s_exportReservations.empty();
-}
-
-static const std::wstring& ReservationSourcePath(const ExportDialogResult& result) {
-    return result.reservedPdf ? result.reservedPdf->path : result.reservedNotePath;
-}
 
 [[nodiscard]] static bool IsOriginalExportPath(const std::wstring& target) {
     return SameOutputPath(target, CurrentLogicalPdfPath()) || SameOutputPath(target, g_currentNotePath) ||
-           std::any_of(s_exportReservations.begin(), s_exportReservations.end(), [&](const auto& queued) {
-               return SameOutputPath(target, ReservationSourcePath(queued));
+           std::any_of(s_pdfMergeEntries.begin(), s_pdfMergeEntries.end(), [&](const auto& entry) {
+               return SameOutputPath(target, entry.source->path);
            });
 }
-// UI thread only. The modal reservation window stays alive and disabled until
-// integration/export completes; failure keeps its unexecuted reservation.
-static HWND s_activeReservationExportDialog{};
 static int s_lastExportCustomAxis = 0; // 0=width, 1=height
 static int s_lastExportPaperPresetId = 0;
 static bool s_lastNoteStripMarkup = false;
@@ -101,12 +99,6 @@ static SIZE ExportButtonSize(HWND button, const std::wstring& alternate = {}) {
     const int height = std::max(std::max(text.cy, other.cy) + ExportUiPixels(button, 10),
                                 static_cast<LONG>(ExportUiPixels(button, 26)));
     return {width, height};
-}
-
-static int ExportButtonRowWidth(std::initializer_list<HWND> buttons, int gap) {
-    int width = 0;
-    for (HWND button : buttons) width += ExportButtonSize(button).cx + gap;
-    return width - gap;
 }
 
 static int PlaceExportButtonRow(std::initializer_list<HWND> buttons, int x, int y, int gap) {
@@ -183,17 +175,11 @@ constexpr ULONGLONG kExportResultsOutsideDismissDelayMs = 1800;
 
 struct ExportResultsDialogState {
     HWND hwnd{};
-    ScopedExportDialogOwner* modalOwner{}; // Borrowed from the enclosing results loop.
     HWND list{};
     const std::vector<std::wstring>* paths{};
     bool done = false;
     ULONGLONG outsideDismissAfterTick = 0;
 };
-
-static void DestroyExportResultsDialog(HWND window, ExportResultsDialogState* ctx) {
-    if (ctx && ctx->modalOwner) ctx->modalOwner->Restore();
-    DestroyWindow(window);
-}
 
 static bool IsMouseDownMessage(UINT message) {
     switch (message) {
@@ -381,7 +367,7 @@ static LRESULT CALLBACK ExportResultsDialogProc(HWND hWnd, UINT msg, WPARAM wPar
         }
         if (id == kExportResultsCloseId || id == IDCANCEL) {
             ctx->done = true;
-            DestroyExportResultsDialog(hWnd, ctx);
+            DestroyWindow(hWnd);
             return 0;
         }
         break;
@@ -389,7 +375,7 @@ static LRESULT CALLBACK ExportResultsDialogProc(HWND hWnd, UINT msg, WPARAM wPar
     case WM_CLOSE:
         if (ctx) {
             ctx->done = true;
-            DestroyExportResultsDialog(hWnd, ctx);
+            DestroyWindow(hWnd);
             return 0;
         }
         break;
@@ -397,11 +383,9 @@ static LRESULT CALLBACK ExportResultsDialogProc(HWND hWnd, UINT msg, WPARAM wPar
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-static void ShowExportResultsDialog(HWND owner, const std::vector<std::wstring>& paths,
-                                    ScopedExportDialogOwner* modalOwner = nullptr) {
+static void ShowExportResultsDialog(HWND owner, const std::vector<std::wstring>& paths) {
     if (paths.empty()) return;
     ExportResultsDialogState ctx{};
-    ctx.modalOwner = modalOwner;
     ctx.paths = &paths;
     WNDCLASSW wc{};
     wc.lpfnWndProc = ExportResultsDialogProc;
@@ -430,7 +414,7 @@ static void ShowExportResultsDialog(HWND owner, const std::vector<std::wstring>&
             // Consume the dismissing click.  It must not both close this
             // result window and invoke an unrelated command behind it.
             ctx.done = true;
-            DestroyExportResultsDialog(dialog, &ctx);
+            DestroyWindow(dialog);
             continue;
         }
         if (!IsDialogMessageW(dialog, &msg)) {
@@ -443,7 +427,8 @@ static void ShowExportResultsDialog(HWND owner, const std::vector<std::wstring>&
     }
 }
 
-static std::optional<std::wstring> ExecuteUnifiedExportAndGetPath(HWND hWnd, const ExportDialogResult& result) {
+static std::optional<std::wstring> ExecuteUnifiedExportAndGetPath(HWND hWnd, const ExportDialogResult& result,
+                                                                 std::uint64_t revision, bool& stable) {
     const bool hasChosenOutputPath = !result.outputPath.empty();
     if (!hasChosenOutputPath && result.kind == ExportDialogKind::PdfAll && !result.pages.empty()) {
         // Full-document snapshots keep the Quick PDF filename convention.
@@ -454,7 +439,7 @@ static std::optional<std::wstring> ExecuteUnifiedExportAndGetPath(HWND hWnd, con
         if (!target) return std::nullopt;
         auto chosen = result;
         chosen.outputPath = *target;
-        return ExecuteUnifiedExportAndGetPath(hWnd, chosen);
+        return ExecuteUnifiedExportAndGetPath(hWnd, chosen, revision, stable);
     }
 
     if (hasChosenOutputPath && IsOriginalExportPath(result.outputPath)) {
@@ -478,6 +463,10 @@ static std::optional<std::wstring> ExecuteUnifiedExportAndGetPath(HWND hWnd, con
         if (ShowSilentDialog(hWnd, overwrite) != SilentDialogResult::Yes) return std::nullopt;
     }
 
+    // Both the picker and overwrite question pump messages. Recheck the
+    // integrated revision before handing any destination to a writer.
+    stable = file_output::IsExportStateStable(revision);
+    if (!stable) return std::nullopt;
     if (result.zip) {
         const auto archive = workspace_zip::Write(*result.zip, result.outputPath, replaceExisting, file_output::StreamPdfWithClrop);
         if (archive.ok()) return result.outputPath;
@@ -496,50 +485,30 @@ static std::optional<std::wstring> ExecuteUnifiedExportAndGetPath(HWND hWnd, con
     std::wstring path;
     bool ok = false;
     if (hasChosenOutputPath && (result.kind == ExportDialogKind::PdfAll || result.kind == ExportDialogKind::PdfPages)) {
-        auto parts = result.pdfParts;
-        if (parts.empty()) {
+        if (!result.pdfParts.empty()) {
+            ok = file_output::ExportPdfParts(hWnd, result.pdfParts, result.outputPath);
+        } else {
             auto pages = result.pages;
             if (pages.empty()) {
                 for (int i = 0; i < static_cast<int>(g_pdf.pages.size()); ++i) pages.push_back({i, true});
             }
-            parts.push_back({pages, result.standardTextAnnots, result.pdfScale,
-                             result.matchPdfPaneTextLayout, result.textColor, result.embedEditableData,
-                             result.reservedPdf});
+            ok = file_output::ExportPdfPages(hWnd, pages, result.outputPath, result.standardTextAnnots,
+                                              result.pdfScale, result.matchPdfPaneTextLayout,
+                                              result.textColor, result.embedEditableData);
         }
-        return file_output::ExportPdfParts(hWnd, parts, result.outputPath)
-                   ? std::optional<std::wstring>(result.outputPath) : std::nullopt;
+        return ok ? std::optional<std::wstring>(result.outputPath) : std::nullopt;
     }
     switch (result.kind) {
     case ExportDialogKind::PdfAll:
-        ok = !result.pdfParts.empty()
-                 ? file_output::ExportPdfParts(hWnd, result.pdfParts, result.outputPath)
-                 : !result.pages.empty()
-                 ? (hasChosenOutputPath
-                    ? file_output::ExportPdfPages(hWnd, result.pages, result.outputPath, result.standardTextAnnots,
-                                                  result.pdfScale, result.matchPdfPaneTextLayout, result.textColor, result.embedEditableData)
-                    : file_output::ExportPdfPages(hWnd, result.pages, result.standardTextAnnots, result.pdfScale,
-                                                  result.matchPdfPaneTextLayout, &path, result.textColor, result.embedEditableData))
-                 : hasChosenOutputPath
-                 ? file_output::ExportPdfWithAnnotations(hWnd, true, result.outputPath,
-                                                         result.standardTextAnnots, result.pdfScale,
-                                                         result.matchPdfPaneTextLayout, result.textColor, result.embedEditableData)
-                 : file_output::ExportPdfWithAnnotations(hWnd, true, result.standardTextAnnots, result.pdfScale,
-                                                         result.matchPdfPaneTextLayout, &path, result.textColor, result.embedEditableData);
-        break;
     case ExportDialogKind::PdfPages:
-        ok = hasChosenOutputPath
-                 ? file_output::ExportPdfPages(hWnd, result.pages, result.outputPath,
-                                               result.standardTextAnnots, result.pdfScale,
-                                               result.matchPdfPaneTextLayout, result.textColor, result.embedEditableData)
+        ok = result.kind == ExportDialogKind::PdfAll && result.pages.empty()
+                 ? file_output::ExportPdfWithAnnotations(hWnd, true, result.standardTextAnnots, result.pdfScale,
+                                                         result.matchPdfPaneTextLayout, &path, result.textColor, result.embedEditableData)
                  : file_output::ExportPdfPages(hWnd, result.pages, result.standardTextAnnots, result.pdfScale,
                                                result.matchPdfPaneTextLayout, &path, result.textColor, result.embedEditableData);
         break;
     case ExportDialogKind::PdfPng:
-        ok = result.reservedPdf
-                 ? file_output::ExportPdfPagePng(hWnd, *result.reservedPdf, result.pageIndex,
-                                                 result.outputPath, result.pngStyle, result.includeAnnots,
-                                                 result.pngWidthPx, result.pngHeightPx)
-             : hasChosenOutputPath
+        ok = hasChosenOutputPath
                  ? file_output::ExportPdfPagePng(hWnd, result.pageIndex, result.outputPath,
                                                  result.pngStyle, result.includeAnnots,
                                                  result.pngWidthPx, result.pngHeightPx)
@@ -548,28 +517,30 @@ static std::optional<std::wstring> ExecuteUnifiedExportAndGetPath(HWND hWnd, con
         break;
     case ExportDialogKind::NoteText:
         ok = hasChosenOutputPath
-                 ? file_output::ExportNotePlainText(result.reservedNotePath.empty() ? g_currentNotePath : result.reservedNotePath,
+                 ? file_output::ExportNotePlainText(g_currentNotePath,
                                                     result.outputPath, result.textOptions)
                  : file_output::ExportNotePlainText(hWnd, result.textOptions, &path);
         break;
     case ExportDialogKind::NoteMarkup:
         ok = hasChosenOutputPath
-                 ? file_output::ExportNoteMarkup(result.reservedNotePath.empty() ? g_currentNotePath : result.reservedNotePath,
+                 ? file_output::ExportNoteMarkup(g_currentNotePath,
                                                  result.outputPath, result.noteMarkupOptions)
                  : file_output::ExportNoteMarkup(hWnd, result.noteMarkupOptions, &path);
         break;
     }
-    if (!ok) {
-        if (!result.reservedNotePath.empty()) {
-            ShowSoftNotice(hWnd, localization::Text(L"export.reserved_note_failed"), SoftNoticeKind::Warning);
-        }
-        return std::nullopt;
-    }
+    if (!ok) return std::nullopt;
     return hasChosenOutputPath ? std::optional<std::wstring>(result.outputPath)
                                : (path.empty() ? std::nullopt : std::optional<std::wstring>(std::move(path)));
 }
 
 } // namespace
+
+struct PdfMergeRow {
+    std::wstring number;
+    std::wstring name;
+    std::wstring folder;
+    std::wstring pages;
+};
 
 struct ExportDialogState {
     HWND hwnd{};
@@ -581,19 +552,37 @@ struct ExportDialogState {
     std::optional<file_output::NoteExportApplicability> noteApplicability;
     bool updatingSize = false;
     bool outputTargetInitialized = false;
-    bool exportingReservation = false;
-    std::wstring exportingMergedPath;
     ExportDialogKind preset = ExportDialogKind::PdfAll;
+    ExportDialogPage startPage = ExportDialogPage::Auto;
     ExportDialogKind outputTargetKind = ExportDialogKind::PdfAll;
+    ExportDialogPage outputTargetPage = ExportDialogPage::Pdf;
     std::wstring suggestedOutputName;
+    std::wstring suggestedOutputFolder;
     HWND outputFolderTooltip{};
     std::wstring outputFolderTooltipText;
     std::wstring outputFileTooltipText;
-    std::vector<ExportDialogResult>& reservedResults = s_exportReservations;
     std::vector<ExportDialogResult> committedResults;
 
     HWND topPdf{};
     HWND topNote{};
+    HWND topZip{};
+    HWND topMerge{};
+    HWND radioZipOpenFiles{};
+    HWND radioZipLecture{};
+    HWND radioZipSession{};
+    HWND checkZipMergeAnnotations{};
+    HWND listPdfMerge{};
+    HWND labelPdfMergePages{};
+    HWND editPdfMergePages{};
+    HWND hintPdfMergePages{};
+    std::vector<PdfMergeRow> mergeRows;
+    int mergeTipIndex = -1;
+    HWND btnPdfMergeAdd{};
+    HWND btnPdfMergeAddCurrent{};
+    HWND btnPdfMergeUp{};
+    HWND btnPdfMergeDown{};
+    HWND btnPdfMergeRemove{};
+    HWND checkPdfMergeAnnotations{};
     HWND pdfAll{};
     HWND pdfPng{};
     HWND noteText{};
@@ -647,21 +636,13 @@ struct ExportDialogState {
     HWND checkShiftHeadings{};
     HWND checkNormalizeClroSyntax{};
     HWND btnSaveClroNormalizationDefault{};
-    HWND btnSet{};
-    HWND btnUpdateReservation{};
     HWND btnQuickActions{};
-    HWND btnQueueActions{};
-    HWND btnExecuteAll{};
-    HWND btnMergeReservations{};
     HWND labelInlineError{};
     HWND headingContent{};
     HWND headingOptions{};
     HWND headingAppearance{};
     HWND headingDestination{};
     HFONT headingFont{};
-    HWND labelReservationTitle{};
-    HWND labelReservationList{};
-    HWND reservationDivider{};
     HWND inlineErrorTarget{};
 
     ~ExportDialogState() {
@@ -672,6 +653,20 @@ struct ExportDialogState {
 constexpr int kExportDlgIdKeepPageRotation = 4099;
 constexpr int kExportDlgIdTopPdf = 4001;
 constexpr int kExportDlgIdTopNote = 4002;
+constexpr int kExportDlgIdTopZip = 4003;
+constexpr int kExportDlgIdTopMerge = 4004;
+constexpr int kExportDlgIdZipOpenFiles = 4301;
+constexpr int kExportDlgIdZipLecture = 4302;
+constexpr int kExportDlgIdZipSession = 4303;
+constexpr int kExportDlgIdZipMergeAnnotations = 4304;
+constexpr int kExportDlgIdPdfMergeList = 4311;
+constexpr int kExportDlgIdPdfMergeAdd = 4312;
+constexpr int kExportDlgIdPdfMergeAddCurrent = 4313;
+constexpr int kExportDlgIdPdfMergeUp = 4314;
+constexpr int kExportDlgIdPdfMergeDown = 4315;
+constexpr int kExportDlgIdPdfMergeRemove = 4316;
+constexpr int kExportDlgIdPdfMergeAnnotations = 4317;
+constexpr int kExportDlgIdPdfMergePages = 4318;
 constexpr int kExportDlgIdPdfAll = 4011;
 constexpr int kExportDlgIdPdfPng = 4013;
 constexpr int kExportDlgIdNoteText = 4021;
@@ -709,21 +704,10 @@ constexpr int kExportDlgIdOutputName = 4113;
 constexpr int kExportDlgIdTextColor = 4120;
 constexpr int kExportDlgIdTextColorBackground = 4121;
 constexpr int kExportDlgIdEmbedEditableData = 4122;
-constexpr int kExportDlgIdSet = 4201;
 constexpr int kExportDlgIdSaveQuickPdf = 4202;
 constexpr int kExportDlgIdSaveQuickNote = 4203;
-constexpr int kExportDlgIdClearReservations = 4204;
-constexpr int kExportDlgIdMoveReservationUp = 4205;
-constexpr int kExportDlgIdMoveReservationDown = 4206;
-constexpr int kExportDlgIdRemoveReservation = 4207;
-constexpr int kExportDlgIdUpdateReservation = 4208;
-constexpr int kExportDlgIdExecuteReservation = 4209;
-constexpr int kExportDlgIdReservationList = 4210;
 constexpr int kExportDlgIdShowQuickSettings = 4211;
-constexpr int kExportDlgIdMergeReservations = 4212;
-constexpr int kExportDlgIdExecuteAll = 4213;
 constexpr int kExportDlgIdQuickActions = 4214;
-constexpr int kExportDlgIdQueueActions = 4215;
 constexpr int kExportDlgIdHeadingContent = 4216;
 constexpr int kExportDlgIdHeadingDestination = 4217;
 
@@ -744,9 +728,7 @@ static std::wstring ReadDialogText(HWND hWnd) {
 
 static ExportDialogKind GetExportDialogKind(const ExportDialogState* ctx);
 static bool BuildExportDialogResult(ExportDialogState* ctx, ExportDialogResult& outResult);
-static void UpdateReservationSummaryUi(ExportDialogState* ctx);
-static void UpdateReservationButtonsUi(ExportDialogState* ctx);
-static void LoadSelectedReservationOutputTarget(ExportDialogState* ctx);
+static void UpdateExportDialogUi(ExportDialogState* ctx);
 static void LayoutExportDialog(const ExportDialogState& ctx, ExportDialogKind kind);
 
 static void UpdateOutputPathTooltips(ExportDialogState* ctx) {
@@ -787,15 +769,19 @@ static COLORREF ExportDialogErrorTextColor() {
     return BlendExportDialogColor(g_theme.panelText, RGB(198, 58, 58), 0.78);
 }
 
+static bool ExportHighContrast() {
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+           (contrast.dwFlags & HCF_HIGHCONTRASTON);
+}
+
 static bool DrawExportDialogButton(const DRAWITEMSTRUCT* item) {
     if (item->CtlID != IDOK || (item->itemState & ODS_DISABLED))
         return DrawThemeButton(item);
     const HDC dc = item->hDC;
     const int saved = SaveDC(dc);
     if (!saved) return DrawThemeButton(item);
-    HIGHCONTRASTW contrast{sizeof(contrast)};
-    const bool highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
-                              (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    const bool highContrast = ExportHighContrast();
     const COLORREF text = highContrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) : g_theme.selectionText;
     const COLORREF background = highContrast ? GetSysColor(COLOR_HIGHLIGHT) : g_theme.selectionBg;
     const bool pressed = (item->itemState & ODS_SELECTED) != 0;
@@ -859,12 +845,6 @@ static bool RejectExportDialogInput(ExportDialogState* ctx,
     return false;
 }
 
-static int ExportDialogEnterCommand(const ExportDialogState* ctx) {
-    // Enter is the same as the explicit final action: start output.  Adding a
-    // reservation is intentionally available only through its labelled button.
-    return IDOK;
-}
-
 static LRESULT CALLBACK ExportDialogEditProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam,
                                              UINT_PTR idSubclass, DWORD_PTR refData) {
     auto* ctx = reinterpret_cast<ExportDialogState*>(refData);
@@ -879,7 +859,7 @@ static LRESULT CALLBACK ExportDialogEditProc(HWND hWnd, UINT msg, WPARAM wParam,
     if (msg == WM_KEYDOWN && wParam == VK_RETURN) {
         HWND parent = GetParent(hWnd);
         if (parent && ctx) {
-            SendMessageW(parent, WM_COMMAND, MAKEWPARAM(ExportDialogEnterCommand(ctx), BN_CLICKED), 0);
+            SendMessageW(parent, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
         }
         return 0;
     }
@@ -1267,83 +1247,318 @@ static bool IsNoteExportKind(ExportDialogKind kind) {
            kind == ExportDialogKind::NoteMarkup;
 }
 
-static std::wstring ReservationLabelForResult(const ExportDialogResult& result) {
-    std::wstring label;
-    switch (result.kind) {
-    case ExportDialogKind::PdfAll:
-        label = localization::Text(L"export.reservation_kind.pdf_all");
-        break;
-    case ExportDialogKind::PdfPages:
-        label = localization::Text(L"export.reservation_kind.pdf_pages");
-        break;
-    case ExportDialogKind::PdfPng:
-        label = localization::Text(L"export.reservation_kind.png");
-        break;
-    case ExportDialogKind::NoteText:
-        label = localization::Text(result.textOptions.markupMode == file_output::MarkupMode::Simplified
-                                       ? L"export.reservation_kind.note_text_simplified"
-                                       : L"export.reservation_kind.note_text");
-        break;
-    case ExportDialogKind::NoteMarkup:
-        label = localization::Text(result.noteMarkupOptions.format == file_output::NoteMarkupExportOptions::Format::Html
-                                       ? L"export.reservation_kind.markup_html"
-                                       : L"export.reservation_kind.markup_md");
-        break;
-    default:
-        label = localization::Text(L"export.reservation_kind.unknown");
-        break;
-    }
-    if ((result.kind == ExportDialogKind::PdfAll || result.kind == ExportDialogKind::PdfPages) && !result.pages.empty()) {
-        const int angle = result.pages.front().rotation;
-        const bool uniform = std::all_of(result.pages.begin(), result.pages.end(),
-                                         [angle](const auto& page) { return page.rotation == angle; });
-        const auto* key = !uniform ? L"export.rotation.current" : angle == 1 ? L"export.rotation.right" :
-                          angle == 2 ? L"export.rotation.half" : angle == 3 ? L"export.rotation.left" : L"export.rotation.original";
-        label += L" [" + localization::Text(L"export.rotation.label") + L" " + localization::Text(key) + L"]";
-    }
-    const auto& source = ReservationSourcePath(result);
-    if (!source.empty()) {
-        label = std::filesystem::path(source).filename().wstring() + L"  |  " + label;
-    }
-    if (!result.outputPath.empty()) {
-        label += L" \u2192 " + std::filesystem::path(result.outputPath).filename().wstring();
-    }
-    return label;
+static ExportDialogPage GetExportDialogPage(const ExportDialogState* ctx) {
+    if (!ctx) return ExportDialogPage::Pdf;
+    if (IsExportDlgChecked(ctx->topZip)) return ExportDialogPage::Zip;
+    if (IsExportDlgChecked(ctx->topMerge)) return ExportDialogPage::PdfMerge;
+    if (IsExportDlgChecked(ctx->topNote)) return ExportDialogPage::Note;
+    return ExportDialogPage::Pdf;
 }
 
-static void UpdateReservationSummaryUi(ExportDialogState* ctx) {
-    if (!ctx || !ctx->labelReservationList) return;
-    const bool previouslyEmpty = !IsWindowEnabled(ctx->labelReservationList);
-    auto refreshLayout = [&] {
-        if (IsWindowVisible(ctx->hwnd) && previouslyEmpty != ctx->reservedResults.empty()) {
-            LayoutExportDialog(*ctx, GetExportDialogKind(ctx));
-            ClampExportPopupToWorkArea(ctx->hwnd, GetWindow(ctx->hwnd, GW_OWNER));
-            RedrawWindow(ctx->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
-        }
+static bool IsPdfOrNotePage(ExportDialogPage page) {
+    return page == ExportDialogPage::Pdf || page == ExportDialogPage::Note;
+}
+
+static void SelectExportDialogPage(ExportDialogState* ctx, ExportDialogPage page) {
+    int id = kExportDlgIdTopPdf;
+    if (page == ExportDialogPage::Note) id = kExportDlgIdTopNote;
+    else if (page == ExportDialogPage::Zip) id = kExportDlgIdTopZip;
+    else if (page == ExportDialogPage::PdfMerge) id = kExportDlgIdTopMerge;
+    CheckRadioButton(ctx->hwnd, kExportDlgIdTopPdf, kExportDlgIdTopMerge, id);
+}
+
+enum class ExportZipScope { OpenFiles, Lecture, Session };
+
+static std::vector<std::filesystem::path> ExportZipOpenFiles() {
+    std::vector<std::filesystem::path> files;
+    if (!CurrentLogicalPdfPath().empty()) files.emplace_back(CurrentLogicalPdfPath());
+    if (!g_currentNotePath.empty()) files.emplace_back(g_currentNotePath);
+    return files;
+}
+
+static bool HasExportZipSource(ExportZipScope scope) {
+    switch (scope) {
+    case ExportZipScope::Lecture: return !g_currentLecturePath.empty();
+    case ExportZipScope::Session: return !g_currentSessionPath.empty();
+    case ExportZipScope::OpenFiles: return !ExportZipOpenFiles().empty();
+    }
+    return false;
+}
+
+static bool HasAnyExportZipSource() {
+    return HasExportZipSource(ExportZipScope::OpenFiles) || HasExportZipSource(ExportZipScope::Lecture) ||
+           HasExportZipSource(ExportZipScope::Session);
+}
+
+static ExportZipScope GetExportZipScope(const ExportDialogState* ctx) {
+    if (ctx && IsExportDlgChecked(ctx->radioZipLecture)) return ExportZipScope::Lecture;
+    if (ctx && IsExportDlgChecked(ctx->radioZipSession)) return ExportZipScope::Session;
+    return ExportZipScope::OpenFiles;
+}
+
+// The same scopes as the ZIP menu commands, read at the moment of output.
+static std::optional<workspace_zip::Selection> BuildExportZipSelection(ExportZipScope scope) {
+    workspace_zip::Selection source;
+    source.workspace = g_workspaceRoot;
+    if (scope == ExportZipScope::Lecture) {
+        source.folder = g_currentLecturePath;
+    } else if (scope == ExportZipScope::Session) {
+        source.folder = g_currentSessionPath;
+        source.directSession = IsDirectFilesSessionPath(g_currentSessionPath, g_currentLecturePath);
+    } else {
+        source.openFiles = ExportZipOpenFiles();
+    }
+    if (source.folder.empty() && source.openFiles.empty()) return std::nullopt;
+    return source;
+}
+
+static std::pair<std::wstring, std::wstring> DefaultExportZipTarget(ExportZipScope scope) {
+    const auto source = BuildExportZipSelection(scope);
+    if (!source) return {g_workspaceRoot, L"export.zip"};
+    const std::filesystem::path& anchor = source->folder.empty() ? source->openFiles.front() : source->folder;
+    std::wstring name = source->folder.empty() ? localization::Text(L"export.zip.open_files_name")
+                                               : source->folder.filename().wstring();
+    if (source->directSession) name += L" - " + DirectFilesSessionLabel();
+    return {anchor.parent_path().wstring(), name + L".zip"};
+}
+
+static std::pair<std::wstring, std::wstring> DefaultPdfMergeTarget() {
+    if (s_pdfMergeEntries.empty()) {
+        const std::filesystem::path current(CurrentLogicalPdfPath());
+        return {current.parent_path().empty() ? g_workspaceRoot : current.parent_path().wstring(), L"merged.pdf"};
+    }
+    const std::filesystem::path first(s_pdfMergeEntries.front().source->path);
+    return {first.parent_path().wstring(), first.stem().wstring() + L"_merged.pdf"};
+}
+
+static bool PdfMergeReady() {
+    return s_pdfMergeEntries.size() >= 2;
+}
+
+static void DrawPdfMergeRow(HWND list, HDC dc, RECT bounds,
+                            const PdfMergeRow& row, bool first, bool last, UINT state) {
+    const int saved = SaveDC(dc);
+    if (!saved) return;
+    const auto px = [list](int dip) { return ExportUiPixels(list, dip); };
+    const bool selected = (state & ODS_SELECTED) != 0;
+    const bool high = ExportHighContrast();
+    const COLORREF bg = high ? GetSysColor(COLOR_WINDOW) : g_theme.panelBg;
+    const COLORREF fg = high ? GetSysColor(COLOR_WINDOWTEXT) : g_theme.panelText;
+    const COLORREF border = high ? fg : g_theme.buttonBorder;
+    const COLORREF link = high ? fg : BlendExportDialogColor(border, fg, 0.4);
+    const COLORREF paper = !selected ? bg : high ? GetSysColor(COLOR_HIGHLIGHT) : g_theme.selectionBg;
+    const COLORREF ink = !selected ? fg : high ? GetSysColor(COLOR_HIGHLIGHTTEXT) : g_theme.selectionText;
+    const COLORREF muted = high || selected ? ink : BlendExportDialogColor(ink, paper, 0.28);
+    const auto fill = [&](RECT rect, COLORREF color) {
+        SetDCBrushColor(dc, color);
+        FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     };
-    SetWindowTextW(ctx->labelReservationTitle, localization::Format(L"export.reservation_list_title",
-        {{L"COUNT", std::to_wstring(ctx->reservedResults.size())}}).c_str());
-    int selected = static_cast<int>(SendMessageW(ctx->labelReservationList, LB_GETCURSEL, 0, 0));
-    SendMessageW(ctx->labelReservationList, LB_RESETCONTENT, 0, 0);
-    if (ctx->reservedResults.empty()) {
-        SendMessageW(ctx->labelReservationList, LB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(localization::Text(L"export.reservation_empty").c_str()));
-        EnableWindow(ctx->labelReservationList, FALSE);
-        UpdateReservationButtonsUi(ctx);
-        refreshLayout();
-        return;
+    const auto draw = [&](const std::wstring& text, RECT rect, COLORREF color, UINT align) {
+        if (rect.right <= rect.left) return;
+        SetTextColor(dc, color);
+        DrawTextW(dc, text.c_str(), -1, &rect, DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | align);
+    };
+    SetBkMode(dc, TRANSPARENT);
+    if (auto font = reinterpret_cast<HFONT>(SendMessageW(list, WM_GETFONT, 0, 0)))
+        SelectObject(dc, font);
+    fill(bounds, bg);
+    RECT frame = bounds;
+    InflateRect(&frame, 0, -px(3));
+    const int numberWidth = px(36);
+    const int stroke = px(1);
+    const int linkX = frame.left + (numberWidth - stroke) / 2;
+    // Each row owns one half of each link, including at a scroll boundary.
+    if (!first) fill({linkX, bounds.top, linkX + stroke, frame.top}, link);
+    if (!last) fill({linkX, frame.bottom, linkX + stroke, bounds.bottom}, link);
+    fill(frame, border);
+    RECT inner = frame;
+    InflateRect(&inner, -stroke, -stroke);
+    fill(inner, paper);
+    RECT number = inner;
+    number.right = frame.left + numberWidth;
+    draw(row.number, number, ink, DT_CENTER);
+    fill({number.right, inner.top, number.right + stroke, inner.bottom}, border);
+
+    RECT body = inner;
+    body.left = number.right + px(7);
+    body.right -= px(7);
+    if (!row.pages.empty()) {
+        SIZE size{};
+        GetTextExtentPoint32W(dc, row.pages.c_str(), static_cast<int>(row.pages.size()), &size);
+        RECT pages = body;
+        pages.left = body.right - std::min(size.cx, (body.right - body.left) * 2 / 5);
+        draw(row.pages, pages, ink, DT_RIGHT);
+        body.right = pages.left - px(18);
     }
-    EnableWindow(ctx->labelReservationList, TRUE);
-    for (size_t i = 0; i < ctx->reservedResults.size(); ++i) {
-        const std::wstring text = std::to_wstring(i + 1) + L". " + ReservationLabelForResult(ctx->reservedResults[i]);
-        SendMessageW(ctx->labelReservationList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+    draw(row.name, body, row.pages.empty() ? muted : ink, DT_LEFT);
+    if (!row.folder.empty()) {
+        SIZE size{};
+        GetTextExtentPoint32W(dc, row.name.c_str(), static_cast<int>(row.name.size()), &size);
+        body.left += size.cx + px(16);
+        if (body.right - body.left >= px(60)) draw(row.folder, body, muted, DT_LEFT);
     }
-    if (selected < 0) selected = 0;
-    selected = std::min(selected, static_cast<int>(ctx->reservedResults.size()) - 1);
-    SendMessageW(ctx->labelReservationList, LB_SETCURSEL, selected, 0);
-    ui::UpdateListBoxHorizontalExtent(ctx->labelReservationList);
-    UpdateReservationButtonsUi(ctx);
-    refreshLayout();
+    if ((state & ODS_FOCUS) && !(state & ODS_NOFOCUSRECT)) DrawFocusRect(dc, &inner);
+    RestoreDC(dc, saved);
+}
+
+static void SetPdfMergeTip(ExportDialogState& ctx, int index) {
+    if (!ctx.outputFolderTooltip || ctx.mergeTipIndex == index) return;
+    ctx.mergeTipIndex = index;
+    SendMessageW(ctx.outputFolderTooltip, TTM_POP, 0, 0);
+    TOOLINFOW tool{};
+    tool.cbSize = TTTOOLINFOW_V2_SIZE;
+    tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    tool.hwnd = ctx.hwnd;
+    tool.uId = reinterpret_cast<UINT_PTR>(ctx.listPdfMerge);
+    tool.lpszText = index < 0 ? const_cast<wchar_t*>(L"")
+                              : const_cast<wchar_t*>(s_pdfMergeEntries[index].source->path.c_str());
+    SendMessageW(ctx.outputFolderTooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&tool));
+}
+
+static LRESULT CALLBACK PdfMergeListProc(HWND list, UINT msg, WPARAM wp, LPARAM lp,
+                                         UINT_PTR subclass, DWORD_PTR data) {
+    auto& ctx = *reinterpret_cast<ExportDialogState*>(data);
+    if (msg == WM_MOUSEMOVE) {
+        const auto hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, lp);
+        const int index = LOWORD(hit);
+        RECT rect{};
+        const int y = static_cast<short>(HIWORD(lp));
+        const bool overRow = !HIWORD(hit) && static_cast<size_t>(index) < s_pdfMergeEntries.size() &&
+            SendMessageW(list, LB_GETITEMRECT, index, reinterpret_cast<LPARAM>(&rect)) != LB_ERR &&
+            y >= rect.top && y < rect.bottom;
+        SetPdfMergeTip(ctx, overRow ? index : -1);
+    } else if (msg == WM_MOUSEWHEEL || msg == WM_VSCROLL || msg == WM_KEYDOWN || msg == WM_SHOWWINDOW) {
+        SetPdfMergeTip(ctx, -1);
+    } else if ((msg == WM_SETFOCUS || msg == WM_KILLFOCUS) && ctx.mergeRows.empty()) {
+        InvalidateRect(list, nullptr, FALSE);
+    } else if (msg == WM_PAINT && ctx.mergeRows.empty()) {
+        // The example uses the real row geometry without creating selectable items.
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(list, &paint);
+        RECT client{};
+        GetClientRect(list, &client);
+        FillRect(dc, &client, ExportHighContrast() || !g_hThemePanelBrush
+            ? GetSysColorBrush(COLOR_WINDOW) : g_hThemePanelBrush);
+        const int height = static_cast<int>(SendMessageW(list, LB_GETITEMHEIGHT, 0, 0));
+        RECT area = client;
+        area.top = (area.bottom - 2 * height) / 2;
+        area.bottom = area.top + height;
+        DrawPdfMergeRow(list, dc, area, {L"1", localization::Text(L"export.pdf_merge.empty_add"), {}, {}},
+                        true, false, 0);
+        OffsetRect(&area, 0, height);
+        DrawPdfMergeRow(list, dc, area, {L"2", localization::Text(L"export.pdf_merge.empty_order"), {}, {}},
+                        false, true, 0);
+        if (GetFocus() == list) DrawFocusRect(dc, &client);
+        EndPaint(list, &paint);
+        return 0;
+    } else if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(list, PdfMergeListProc, subclass);
+    }
+    return DefSubclassProc(list, msg, wp, lp);
+}
+
+static std::wstring PdfMergeRangeLabel(const PdfMergeEntry& entry) {
+    auto spec = TrimWhitespace(entry.pageSpec);
+    if (spec.empty()) return localization::Text(L"export.pdf_merge.unspecified");
+    if (!localization::IsEnglishBuild()) {
+        std::replace(spec.begin(), spec.end(), L'-', L'～');
+        std::replace(spec.begin(), spec.end(), L'~', L'～');
+    }
+    return localization::Format(L"export.pdf_merge.pages", {{L"PAGES", spec}});
+}
+
+static void EditPdfMergePages(ExportDialogState& ctx) {
+    const auto selected = SendMessageW(ctx.listPdfMerge, LB_GETCURSEL, 0, 0);
+    if (selected < 0 || static_cast<size_t>(selected) >= ctx.mergeRows.size() ||
+        static_cast<size_t>(selected) >= s_pdfMergeEntries.size()) return;
+    auto& entry = s_pdfMergeEntries[selected];
+    auto spec = ReadDialogText(ctx.editPdfMergePages);
+    if (entry.pageSpec == spec) return; // Loading a selection also sends EN_CHANGE.
+    entry.pageSpec = std::move(spec);
+    ctx.mergeRows[selected].pages = PdfMergeRangeLabel(entry);
+    ClearExportDialogInlineError(&ctx);
+    InvalidateRect(ctx.listPdfMerge, nullptr, FALSE);
+}
+
+static void RefreshPdfMergeList(ExportDialogState* ctx, int selected) {
+    if (!ctx || !ctx->listPdfMerge) return;
+    ui::ListBoxUpdate update(ctx->listPdfMerge);
+    SetPdfMergeTip(*ctx, -1);
+    SendMessageW(ctx->listPdfMerge, LB_RESETCONTENT, 0, 0);
+    ctx->mergeRows.clear();
+    for (const auto& entry : s_pdfMergeEntries) {
+        const std::filesystem::path path(entry.source->path);
+        const auto pages = std::to_wstring(entry.pageCount);
+        ctx->mergeRows.push_back({std::to_wstring(ctx->mergeRows.size() + 1), path.filename().wstring(),
+                                  path.parent_path().filename().wstring(), PdfMergeRangeLabel(entry)});
+        const auto label = localization::Format(L"export.pdf_merge.entry",
+            {{L"NAME", ctx->mergeRows.back().name}, {L"PAGES", pages},
+             {L"FOLDER", path.parent_path().wstring()}});
+        SendMessageW(ctx->listPdfMerge, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    }
+    const int count = static_cast<int>(s_pdfMergeEntries.size());
+    SendMessageW(ctx->listPdfMerge, LB_SETCURSEL,
+                 selected >= 0 && selected < count ? static_cast<WPARAM>(selected) : static_cast<WPARAM>(-1), 0);
+}
+
+static void AddPdfMergeFiles(ExportDialogState* ctx, const std::vector<std::wstring>& paths) {
+    if (!ctx) return;
+    std::wstring firstFailure;
+    int failures = 0;
+    for (const auto& value : paths) {
+        const std::filesystem::path path(value);
+        std::wstring extension = path.extension().wstring();
+        std::transform(extension.begin(), extension.end(), extension.begin(), ::towlower);
+        std::wstring error;
+        int pageCount = 0;
+        std::shared_ptr<const file_output::ReservedPdfSource> source;
+        if (extension != L".pdf") {
+            error = localization::Text(L"export.pdf_merge.not_pdf");
+        } else {
+            source = file_output::CaptureReservedPdfFile(path, pageCount, error);
+        }
+        if (!source) {
+            if (failures++ == 0) {
+                firstFailure = localization::Format(L"export.pdf_merge.add_failed",
+                    {{L"NAME", path.filename().wstring()}, {L"REASON", error}});
+            }
+            continue;
+        }
+        s_pdfMergeEntries.push_back({std::move(source), pageCount,
+                                     pageCount > 1 ? L"1-" + std::to_wstring(pageCount) : L"1"});
+    }
+    RefreshPdfMergeList(ctx, static_cast<int>(s_pdfMergeEntries.size()) - 1);
+    if (failures > 0) {
+        if (failures > 1) {
+            firstFailure += L"\n" + localization::Format(L"export.pdf_merge.more_failed",
+                                                         {{L"COUNT", std::to_wstring(failures - 1)}});
+        }
+        RejectExportDialogInput(ctx, firstFailure, ctx->listPdfMerge);
+    }
+}
+
+static bool BuildPdfMergeResult(ExportDialogState* ctx, ExportDialogResult& result) {
+    if (!PdfMergeReady()) {
+        return RejectExportDialogInput(ctx, localization::Text(L"export.pdf_merge.need_two"), ctx->btnPdfMergeAdd);
+    }
+    const bool annotations = IsExportDlgChecked(ctx->checkPdfMergeAnnotations);
+    result = {};
+    result.kind = ExportDialogKind::PdfAll;
+    for (size_t i = 0; i < s_pdfMergeEntries.size(); ++i) {
+        const auto& entry = s_pdfMergeEntries[i];
+        file_output::PdfExportPart part{};
+        part.pages = file_output::ParsePdfMergePages(entry.pageSpec, entry.pageCount, annotations);
+        if (part.pages.empty()) {
+            SendMessageW(ctx->listPdfMerge, LB_SETCURSEL, i, 0);
+            UpdateExportDialogUi(ctx);
+            return RejectExportDialogInput(ctx, localization::Format(L"export.pdf_merge.invalid_pages",
+                {{L"ROW", std::to_wstring(i + 1)}, {L"COUNT", std::to_wstring(entry.pageCount)}}),
+                ctx->editPdfMergePages, true);
+        }
+        part.source = entry.source;
+        result.pdfParts.push_back(std::move(part));
+    }
+    return true;
 }
 
 static std::wstring OutputExtensionForKind(const ExportDialogState* ctx, ExportDialogKind kind) {
@@ -1362,6 +1577,7 @@ static std::wstring OutputExtensionForKind(const ExportDialogState* ctx, ExportD
 }
 
 static std::wstring OutputExtensionForResult(const ExportDialogState* ctx, const ExportDialogResult& result) {
+    if (result.zip) return L".zip";
     if (result.kind == ExportDialogKind::NoteMarkup) {
         return result.noteMarkupOptions.format == file_output::NoteMarkupExportOptions::Format::Html
                    ? L".html"
@@ -1403,6 +1619,26 @@ static void ResetSuggestedOutputTarget(ExportDialogState* ctx, ExportDialogKind 
     SetWindowTextW(ctx->editOutputName, name.c_str());
     ctx->outputTargetInitialized = true;
     ctx->outputTargetKind = kind;
+    ctx->outputTargetPage = IsPdfExportKind(kind) ? ExportDialogPage::Pdf : ExportDialogPage::Note;
+    ctx->suggestedOutputName = name;
+    ctx->suggestedOutputFolder = folder;
+}
+
+// ZIP and merge targets follow their scope or first PDF until the user edits a field.
+static void SuggestDirectPageOutputTarget(ExportDialogState* ctx, ExportDialogPage page) {
+    if (!ctx || !ctx->editOutputFolder || !ctx->editOutputName) return;
+    const auto [folder, name] = page == ExportDialogPage::Zip ? DefaultExportZipTarget(GetExportZipScope(ctx))
+                                                              : DefaultPdfMergeTarget();
+    const bool reset = !ctx->outputTargetInitialized || ctx->outputTargetPage != page;
+    if (reset || ReadDialogText(ctx->editOutputFolder) == ctx->suggestedOutputFolder) {
+        SetWindowTextW(ctx->editOutputFolder, folder.c_str());
+    }
+    if (reset || ReadDialogText(ctx->editOutputName) == ctx->suggestedOutputName) {
+        SetWindowTextW(ctx->editOutputName, name.c_str());
+    }
+    ctx->outputTargetInitialized = true;
+    ctx->outputTargetPage = page;
+    ctx->suggestedOutputFolder = folder;
     ctx->suggestedOutputName = name;
 }
 
@@ -1450,105 +1686,77 @@ static bool BuildExportOutputTarget(ExportDialogState* ctx, ExportDialogResult& 
     return !result.outputPath.empty();
 }
 
-static bool CanMergePdfReservations(const ExportDialogState* ctx) {
-    return ctx && ctx->reservedResults.size() >= 2 &&
-        std::all_of(ctx->reservedResults.begin(), ctx->reservedResults.end(), [](const auto& result) {
-            return result.reservedPdf &&
-                   (result.kind == ExportDialogKind::PdfAll || result.kind == ExportDialogKind::PdfPages);
-        });
-}
-
-static void UpdateReservationButtonsUi(ExportDialogState* ctx) {
-    if (!ctx) return;
-    const int selected = ctx->labelReservationList
-                             ? static_cast<int>(SendMessageW(ctx->labelReservationList, LB_GETCURSEL, 0, 0))
-                             : LB_ERR;
-    const int count = static_cast<int>(ctx->reservedResults.size());
-    EnableWindow(ctx->btnUpdateReservation, selected >= 0 && selected < count);
-    EnableWindow(ctx->btnQueueActions, count > 0);
-    EnableWindow(ctx->btnExecuteAll, count > 0);
-    EnableWindow(ctx->btnMergeReservations, CanMergePdfReservations(ctx));
-    EnableWindow(GetDlgItem(ctx->hwnd, IDOK), ctx->hasPdf || ctx->hasNote);
-    EnableWindow(ctx->btnSet, ctx->hasPdf || ctx->hasNote);
-}
-
-static HWND FinishReservationExport(const std::vector<std::wstring>& savedPaths) {
-    const HWND dialog = s_activeReservationExportDialog;
-    s_activeReservationExportDialog = nullptr;
-    if (!dialog || !IsWindow(dialog)) return nullptr;
-    auto* ctx = reinterpret_cast<ExportDialogState*>(GetWindowLongPtrW(dialog, GWLP_USERDATA));
-    if (!ctx || !ctx->exportingReservation) return nullptr;
-    if (ctx->exportingMergedPath.empty()) {
-        auto& queue = ctx->reservedResults;
-        queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const auto& result) {
-            return std::find(savedPaths.begin(), savedPaths.end(), result.outputPath) != savedPaths.end();
-        }), queue.end());
-    } else if (!savedPaths.empty()) {
-        ctx->reservedResults.clear();
-    }
-    ctx->exportingReservation = false;
-    ctx->exportingMergedPath.clear();
-    UpdateReservationSummaryUi(ctx);
-    // Failed or cancelled exports retain any destination edits for retry.
-    if (!savedPaths.empty()) LoadSelectedReservationOutputTarget(ctx);
-    EnableWindow(dialog, TRUE);
-    SetActiveWindow(dialog);
-    return dialog;
-}
-
-static void ReportUnifiedExportResults(HWND owner, const std::vector<std::wstring>& savedPaths) {
-    if (HWND dialog = FinishReservationExport(savedPaths)) {
-        ScopedExportDialogOwner modalOwner(dialog);
-        ShowExportResultsDialog(dialog, savedPaths, &modalOwner);
-    } else {
-        ShowExportResultsDialog(owner, savedPaths);
-    }
-}
-
-static void LoadSelectedReservationOutputTarget(ExportDialogState* ctx) {
-    if (!ctx || !ctx->labelReservationList || !ctx->editOutputFolder || !ctx->editOutputName) return;
-    const int selected = static_cast<int>(SendMessageW(ctx->labelReservationList, LB_GETCURSEL, 0, 0));
-    if (selected < 0 || selected >= static_cast<int>(ctx->reservedResults.size())) return;
-    const std::filesystem::path output(ctx->reservedResults[static_cast<size_t>(selected)].outputPath);
-    const auto& reservation = ctx->reservedResults[static_cast<size_t>(selected)];
-    if (reservation.kind == ExportDialogKind::NoteMarkup) {
-        SendMessageW(ctx->checkNormalizeClroSyntax, BM_SETCHECK,
-                     reservation.noteMarkupOptions.normalizeClroSyntax ? BST_CHECKED : BST_UNCHECKED, 0);
-    }
-    SetWindowTextW(ctx->editOutputFolder, output.parent_path().wstring().c_str());
-    SetWindowTextW(ctx->editOutputName, output.filename().wstring().c_str());
-    ctx->outputTargetInitialized = true;
-    ctx->outputTargetKind = ctx->reservedResults[static_cast<size_t>(selected)].kind;
-    ctx->suggestedOutputName.clear();
-}
-
 static void UpdateExportDialogUi(ExportDialogState* ctx) {
     if (!ctx) return;
 
-    if (!ctx->hasPdf) {
-        EnableWindow(ctx->topPdf, FALSE);
+    const bool hasZip = HasAnyExportZipSource();
+    EnableWindow(ctx->topPdf, ctx->hasPdf);
+    EnableWindow(ctx->topNote, ctx->hasNote);
+    EnableWindow(ctx->topZip, hasZip);
+    auto page = GetExportDialogPage(ctx);
+    if ((page == ExportDialogPage::Pdf && !ctx->hasPdf) || (page == ExportDialogPage::Note && !ctx->hasNote) ||
+        (page == ExportDialogPage::Zip && !hasZip)) {
+        page = ctx->hasPdf ? ExportDialogPage::Pdf : ctx->hasNote ? ExportDialogPage::Note
+                                                   : hasZip ? ExportDialogPage::Zip : ExportDialogPage::PdfMerge;
+        SelectExportDialogPage(ctx, page);
     }
-    if (!ctx->hasNote) {
-        EnableWindow(ctx->topNote, FALSE);
-    }
-    if (!ctx->hasPdf && ctx->hasNote) {
-        CheckRadioButton(ctx->hwnd, kExportDlgIdTopPdf, kExportDlgIdTopNote, kExportDlgIdTopNote);
-    } else if (ctx->hasPdf && !ctx->hasNote) {
-        CheckRadioButton(ctx->hwnd, kExportDlgIdTopPdf, kExportDlgIdTopNote, kExportDlgIdTopPdf);
-    }
+    const bool pdfOrNote = IsPdfOrNotePage(page);
+    const bool zipPage = page == ExportDialogPage::Zip;
+    const bool mergePage = page == ExportDialogPage::PdfMerge;
 
-    bool isPdf = IsExportDlgChecked(ctx->topPdf);
+    bool isPdf = page == ExportDialogPage::Pdf;
     ShowWindow(ctx->pdfAll, isPdf ? SW_SHOW : SW_HIDE);
     ShowWindow(ctx->pdfPng, isPdf ? SW_SHOW : SW_HIDE);
-    ShowWindow(ctx->noteText, isPdf ? SW_HIDE : SW_SHOW);
-    ShowWindow(ctx->noteMarkup, isPdf ? SW_HIDE : SW_SHOW);
+    ShowWindow(ctx->noteText, page == ExportDialogPage::Note ? SW_SHOW : SW_HIDE);
+    ShowWindow(ctx->noteMarkup, page == ExportDialogPage::Note ? SW_SHOW : SW_HIDE);
+
+    // ZIP scopes follow what is selected now; an unavailable scope falls back.
+    const std::pair<HWND, ExportZipScope> zipScopes[] = {
+        {ctx->radioZipOpenFiles, ExportZipScope::OpenFiles},
+        {ctx->radioZipLecture, ExportZipScope::Lecture},
+        {ctx->radioZipSession, ExportZipScope::Session}};
+    for (const auto& [radio, scope] : zipScopes) {
+        EnableWindow(radio, HasExportZipSource(scope));
+        ShowWindow(radio, zipPage ? SW_SHOW : SW_HIDE);
+    }
+    if (!HasExportZipSource(GetExportZipScope(ctx))) {
+        for (const auto& [radio, scope] : zipScopes) {
+            if (!HasExportZipSource(scope)) continue;
+            CheckRadioButton(ctx->hwnd, kExportDlgIdZipOpenFiles, kExportDlgIdZipSession, GetDlgCtrlID(radio));
+            break;
+        }
+    }
+    ShowWindow(ctx->checkZipMergeAnnotations, zipPage ? SW_SHOW : SW_HIDE);
+
+    const int mergeCount = static_cast<int>(s_pdfMergeEntries.size());
+    const int mergeSelected = static_cast<int>(SendMessageW(ctx->listPdfMerge, LB_GETCURSEL, 0, 0));
+    const bool hasMergeSelection = mergeSelected >= 0 && mergeSelected < mergeCount;
+    for (HWND control : {ctx->listPdfMerge, ctx->btnPdfMergeAdd, ctx->btnPdfMergeAddCurrent, ctx->btnPdfMergeUp,
+                         ctx->btnPdfMergeDown, ctx->btnPdfMergeRemove, ctx->checkPdfMergeAnnotations,
+                         ctx->labelPdfMergePages, ctx->editPdfMergePages, ctx->hintPdfMergePages}) {
+        ShowWindow(control, mergePage ? SW_SHOW : SW_HIDE);
+    }
+    if (mergePage) {
+        const auto* entry = hasMergeSelection ? &s_pdfMergeEntries[mergeSelected] : nullptr;
+        const auto label = entry ? localization::Format(L"export.pdf_merge.page_label",
+            {{L"COUNT", std::to_wstring(entry->pageCount)}}) : localization::Text(L"export.page_spec_label");
+        SetWindowTextW(ctx->labelPdfMergePages, label.c_str());
+        EnableWindow(ctx->editPdfMergePages, hasMergeSelection);
+        const auto spec = entry ? entry->pageSpec : std::wstring();
+        if (ReadDialogText(ctx->editPdfMergePages) != spec)
+            SetWindowTextW(ctx->editPdfMergePages, spec.c_str());
+    }
+    EnableWindow(ctx->btnPdfMergeAddCurrent, ctx->hasPdf && !CurrentLogicalPdfPath().empty());
+    EnableWindow(ctx->btnPdfMergeUp, hasMergeSelection && mergeSelected > 0);
+    EnableWindow(ctx->btnPdfMergeDown, hasMergeSelection && mergeSelected + 1 < mergeCount);
+    EnableWindow(ctx->btnPdfMergeRemove, hasMergeSelection);
 
     if (isPdf) {
         if (!IsExportDlgChecked(ctx->pdfAll) &&
             !IsExportDlgChecked(ctx->pdfPng)) {
             CheckRadioButton(ctx->hwnd, kExportDlgIdPdfAll, kExportDlgIdPdfPng, kExportDlgIdPdfAll);
         }
-    } else {
+    } else if (page == ExportDialogPage::Note) {
         if (!IsExportDlgChecked(ctx->noteText) &&
             !IsExportDlgChecked(ctx->noteMarkup)) {
             CheckRadioButton(ctx->hwnd, kExportDlgIdNoteText, kExportDlgIdNoteMarkup, kExportDlgIdNoteText);
@@ -1557,32 +1765,34 @@ static void UpdateExportDialogUi(ExportDialogState* ctx) {
 
     ExportDialogKind kind = GetExportDialogKind(ctx);
     const std::wstring suggestedName = DefaultOutputNameForKind(ctx, kind);
-    if (!ctx->outputTargetInitialized || ctx->outputTargetKind != kind) {
+    if (!pdfOrNote) {
+        SuggestDirectPageOutputTarget(ctx, page);
+    } else if (!ctx->outputTargetInitialized || ctx->outputTargetPage != page || ctx->outputTargetKind != kind) {
         ResetSuggestedOutputTarget(ctx, kind);
     } else if (ReadDialogText(ctx->editOutputName) == ctx->suggestedOutputName &&
                suggestedName != ctx->suggestedOutputName) {
         SetWindowTextW(ctx->editOutputName, suggestedName.c_str());
         ctx->suggestedOutputName = suggestedName;
     }
-    bool showPageSpec = (kind == ExportDialogKind::PdfAll || kind == ExportDialogKind::PdfPages);
-    bool showPageNumber = (kind == ExportDialogKind::PdfPng);
-    bool showAnnots = IsPdfExportKind(kind);
-    bool showMath = (kind == ExportDialogKind::NoteText || kind == ExportDialogKind::NoteMarkup);
+    bool showPageSpec = pdfOrNote && (kind == ExportDialogKind::PdfAll || kind == ExportDialogKind::PdfPages);
+    bool showPageNumber = pdfOrNote && (kind == ExportDialogKind::PdfPng);
+    bool showAnnots = pdfOrNote && IsPdfExportKind(kind);
+    bool showMath = pdfOrNote && (kind == ExportDialogKind::NoteText || kind == ExportDialogKind::NoteMarkup);
     // The modal dialog owns the hints. Resolve the same source as export
     // once, when note options are first shown, including unsaved edits.
     if (showMath && !ctx->noteApplicability) {
         ctx->noteApplicability = file_output::GetNoteExportApplicability(g_currentNotePath);
     }
     bool showPlaceholder = showMath && IsExportDlgChecked(ctx->radioMathReplace);
-    bool showIncludeComments = (kind == ExportDialogKind::NoteText ||
-                                kind == ExportDialogKind::NoteMarkup);
-    bool showStripMarkup = (kind == ExportDialogKind::NoteText);
-    bool showFormat = (kind == ExportDialogKind::NoteMarkup);
-    bool showTitle = (kind == ExportDialogKind::NoteMarkup);
-    bool showShiftHeadings = (kind == ExportDialogKind::NoteMarkup) && IsExportDlgChecked(ctx->checkTitleHeading);
-    bool showStandardText = (kind == ExportDialogKind::PdfAll || kind == ExportDialogKind::PdfPages);
-    bool showOutSize = (kind == ExportDialogKind::PdfAll || kind == ExportDialogKind::PdfPages || kind == ExportDialogKind::PdfPng);
-    bool showPaper = (kind == ExportDialogKind::PdfAll || kind == ExportDialogKind::PdfPages);
+    bool showIncludeComments = pdfOrNote && (kind == ExportDialogKind::NoteText ||
+                                             kind == ExportDialogKind::NoteMarkup);
+    bool showStripMarkup = pdfOrNote && (kind == ExportDialogKind::NoteText);
+    bool showFormat = pdfOrNote && (kind == ExportDialogKind::NoteMarkup);
+    bool showTitle = pdfOrNote && (kind == ExportDialogKind::NoteMarkup);
+    bool showShiftHeadings = showTitle && IsExportDlgChecked(ctx->checkTitleHeading);
+    bool showStandardText = pdfOrNote && (kind == ExportDialogKind::PdfAll || kind == ExportDialogKind::PdfPages);
+    bool showOutSize = pdfOrNote && (kind == ExportDialogKind::PdfAll || kind == ExportDialogKind::PdfPages || kind == ExportDialogKind::PdfPng);
+    bool showPaper = showStandardText;
 
     ShowWindow(ctx->labelPageSpec, showPageSpec ? SW_SHOW : SW_HIDE);
     ShowWindow(ctx->editPageSpec, showPageSpec ? SW_SHOW : SW_HIDE);
@@ -1593,12 +1803,12 @@ static void UpdateExportDialogUi(ExportDialogState* ctx) {
     ShowWindow(ctx->labelAnnot, showAnnots ? SW_SHOW : SW_HIDE);
     ShowWindow(ctx->radioAnnotYes, showAnnots ? SW_SHOW : SW_HIDE);
     ShowWindow(ctx->radioAnnotNo, showAnnots ? SW_SHOW : SW_HIDE);
-    bool showPngStyle = (kind == ExportDialogKind::PdfPng);
+    bool showPngStyle = pdfOrNote && (kind == ExportDialogKind::PdfPng);
     ShowWindow(ctx->labelPngStyle, showPngStyle ? SW_SHOW : SW_HIDE);
     ShowWindow(ctx->radioPngStylePdf, showPngStyle ? SW_SHOW : SW_HIDE);
     ShowWindow(ctx->radioPngStyleViewer, showPngStyle ? SW_SHOW : SW_HIDE);
 
-    const bool showRotation = kind == ExportDialogKind::PdfAll || kind == ExportDialogKind::PdfPages;
+    const bool showRotation = showStandardText;
     ShowWindow(ctx->checkKeepPageRotation, showRotation ? SW_SHOW : SW_HIDE);
     ShowWindow(ctx->labelOutSize, showOutSize ? SW_SHOW : SW_HIDE);
     ShowWindow(ctx->radioOutSizeHalf, showOutSize ? SW_SHOW : SW_HIDE);
@@ -1650,6 +1860,10 @@ static void UpdateExportDialogUi(ExportDialogState* ctx) {
     }
 
     UpdateExportDialogSizeUi(ctx, /*changedId=*/0);
+    ShowWindow(ctx->btnQuickActions, pdfOrNote ? SW_SHOW : SW_HIDE);
+    const bool canRun = pdfOrNote ? (ctx->hasPdf || ctx->hasNote)
+                                  : zipPage ? hasZip : PdfMergeReady();
+    EnableWindow(GetDlgItem(ctx->hwnd, IDOK), canRun);
     LayoutExportDialog(*ctx, kind);
     if (IsWindowVisible(ctx->hwnd)) ClampExportPopupToWorkArea(ctx->hwnd, GetWindow(ctx->hwnd, GW_OWNER));
 
@@ -1886,7 +2100,11 @@ static bool SaveQuickPdfSettings(ExportDialogState* ctx) {
     g_config.quickPdfTextColorMode = static_cast<int>(result.textColor.mode);
     g_config.quickPdfTextColorBackground = result.textColor.background;
     if (!g_workspaceRoot.empty()) SaveWorkspaceConfig(g_workspaceRoot, g_config);
-    ShowSoftNotice(ctx->hwnd, localization::Text(L"export.quick_settings_saved"), SoftNoticeKind::Info);
+    if (IsConfigSavingHeld()) {
+        ShowConfigSavingHeldNotice(ctx->hwnd);
+    } else {
+        ShowSoftNotice(ctx->hwnd, localization::Text(L"export.quick_settings_saved"), SoftNoticeKind::Info);
+    }
     return true;
 }
 
@@ -1906,7 +2124,11 @@ static bool SaveQuickNoteSettings(ExportDialogState* ctx) {
         g_config.quickNoteMathPlaceholderText = std::move(placeholder);
     }
     if (!g_workspaceRoot.empty()) SaveWorkspaceConfig(g_workspaceRoot, g_config);
-    ShowSoftNotice(ctx->hwnd, localization::Text(L"export.quick_settings_saved"), SoftNoticeKind::Info);
+    if (IsConfigSavingHeld()) {
+        ShowConfigSavingHeldNotice(ctx->hwnd);
+    } else {
+        ShowSoftNotice(ctx->hwnd, localization::Text(L"export.quick_settings_saved"), SoftNoticeKind::Info);
+    }
     return true;
 }
 
@@ -1933,57 +2155,9 @@ static bool SameOutputPath(const std::wstring& lhs, const std::wstring& rhs) {
     return CompareStringOrdinal(normalizedLhs.c_str(), -1, normalizedRhs.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
-static bool ReservationTargetConflicts(const ExportDialogState* ctx,
-                                       const ExportDialogResult& result,
-                                       int ignoredIndex = -1) {
-    if (!ctx) return false;
-    for (int i = 0; i < static_cast<int>(ctx->reservedResults.size()); ++i) {
-        if (i == ignoredIndex) continue;
-        if (SameOutputPath(ctx->reservedResults[static_cast<size_t>(i)].outputPath, result.outputPath)) return true;
-    }
-    return false;
-}
-
-static bool StoreReservation(ExportDialogState* ctx, ExportDialogResult result) {
-    if (!ctx) return false;
-    if (IsPdfExportKind(result.kind)) {
-        const auto operation = result.kind == ExportDialogKind::PdfPng
-            ? pdf_permissions::Operation::ExportImage : pdf_permissions::Operation::ExportPdf;
-        const wchar_t* restriction;
-        {
-            std::lock_guard<std::recursive_mutex> pdfiumLock(g_pdfiumMutex);
-            restriction = pdf_permissions::BlockMessage(CurrentLogicalPdfDocument(), operation);
-        }
-        if (restriction) return RejectExportDialogInput(ctx, localization::Text(restriction));
-    }
-    if (ReservationTargetConflicts(ctx, result)) {
-        return RejectExportDialogInput(ctx, localization::Text(L"export.reservation_duplicate_destination"),
-                                       ctx->editOutputName, true);
-    }
-    if (IsPdfExportKind(result.kind)) {
-        result.reservedPdf = file_output::CaptureReservedPdfSource();
-        if (!result.reservedPdf) {
-            return RejectExportDialogInput(ctx, localization::Text(L"export.reserved_pdf_changed"));
-        }
-    } else {
-        result.reservedNotePath = g_currentNotePath;
-    }
-    ctx->reservedResults.push_back(std::move(result));
-    UpdateReservationSummaryUi(ctx);
-    return true;
-}
-
 static void DestroyExportDialog(HWND window, ExportDialogState* ctx) {
     if (ctx && ctx->modalOwner) ctx->modalOwner->Restore();
     DestroyWindow(window);
-}
-
-static void ExecuteReservations(ExportDialogState* ctx, const std::vector<ExportDialogResult>& results) {
-    ctx->exportingReservation = true;
-    s_activeReservationExportDialog = ctx->hwnd;
-    EnableWindow(ctx->hwnd, FALSE);
-    // Background save completion is dispatched by the main owner.
-    ExecuteUnifiedExports(GetWindow(ctx->hwnd, GW_OWNER), results);
 }
 
 static void LayoutExportDialog(const ExportDialogState& ctx, ExportDialogKind kind) {
@@ -1991,7 +2165,6 @@ static void LayoutExportDialog(const ExportDialogState& ctx, ExportDialogKind ki
     const auto px = [window](int dip) { return ExportUiPixels(window, dip); };
     const int margin = px(18), gap = px(8), columnGap = px(28);
     const HWND run = GetDlgItem(window, IDOK), close = GetDlgItem(window, IDCANCEL);
-    const auto queue = {ctx.btnUpdateReservation, ctx.btnMergeReservations, ctx.btnExecuteAll};
     const auto browse = ExportButtonSize(ctx.btnBrowseOutputFolder);
     const auto primary = ExportButtonSize(run);
     const auto closeSize = ExportButtonSize(close);
@@ -2001,8 +2174,7 @@ static void LayoutExportDialog(const ExportDialogState& ctx, ExportDialogKind ki
         preferred = std::min(preferred, static_cast<int>(monitor.rcWork.right - monitor.rcWork.left) -
                                        2 * margin - px(20));
     }
-    const int width = std::max({px(540), preferred,
-                               ExportButtonRowWidth(queue, gap) + static_cast<int>(closeSize.cx) + 2 * gap});
+    const int width = std::max(px(540), preferred);
     const int edge = margin + width, half = (width - columnGap) / 2;
     const int right = edge - half;
     const int line = static_cast<int>(ExportTextSize(run, L"Ag").cy);
@@ -2040,31 +2212,73 @@ static void LayoutExportDialog(const ExportDialogState& ctx, ExportDialogKind ki
     const auto shown = [](HWND control) {
         return (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE) != 0;
     };
-    const bool pdf = IsPdfExportKind(kind);
+    const ExportDialogPage page = GetExportDialogPage(&ctx);
+    const bool pdf = page == ExportDialogPage::Pdf;
     const bool png = kind == ExportDialogKind::PdfPng;
     const bool markup = kind == ExportDialogKind::NoteMarkup;
 
     int y = margin;
     move(ctx.headingContent, margin, y, width, title);
     y += title;
-    const int typeWidth = std::max(px(80), static_cast<int>(ExportButtonSize(ctx.topNote).cx));
-    const int typeHeight = std::max(row, static_cast<int>(ExportButtonSize(ctx.topNote).cy));
-    move(ctx.topPdf, margin, y, typeWidth, typeHeight);
-    move(ctx.topNote, margin + typeWidth + gap / 2, y, typeWidth, typeHeight);
-    const int formatX = margin + 2 * typeWidth + 2 * gap;
-    y = std::max(y + typeHeight, (pdf ? radios({ctx.pdfAll, ctx.pdfPng}, formatX, y, edge - formatX)
-                                     : radios({ctx.noteText, ctx.noteMarkup}, formatX, y, edge - formatX)));
+    const std::initializer_list<HWND> types = {ctx.topPdf, ctx.topNote, ctx.topZip, ctx.topMerge};
+    int typeWidth = px(80), typeHeight = row;
+    for (HWND type : types) {
+        typeWidth = std::max(typeWidth, static_cast<int>(ExportButtonSize(type).cx));
+        typeHeight = std::max(typeHeight, static_cast<int>(ExportButtonSize(type).cy));
+    }
+    int typeX = margin;
+    for (HWND type : types) {
+        move(type, typeX, y, typeWidth, typeHeight);
+        typeX += typeWidth + gap / 2;
+    }
+    y += typeHeight + gap / 2;
+    if (pdf) y = radios({ctx.pdfAll, ctx.pdfPng}, margin, y, width);
+    else if (page == ExportDialogPage::Note) y = radios({ctx.noteText, ctx.noteMarkup}, margin, y, width);
     y += sectionSpace;
 
-    SetWindowTextW(ctx.headingOptions, localization::Text(
-        pdf ? L"export.heading_page_size" : L"export.heading_note_content").c_str());
-    SetWindowTextW(ctx.headingAppearance, localization::Text(
-        pdf ? L"export.heading_annotations" : L"export.heading_note_format").c_str());
-    move(ctx.headingOptions, margin, y, half, title);
-    move(ctx.headingAppearance, right, y, half, title);
+    const wchar_t* optionsHeading = L"export.heading_note_content";
+    const wchar_t* appearanceHeading = L"export.heading_note_format";
+    if (pdf) {
+        optionsHeading = L"export.heading_page_size";
+        appearanceHeading = L"export.heading_annotations";
+    } else if (page == ExportDialogPage::Zip) {
+        optionsHeading = L"export.zip.scope_heading";
+        appearanceHeading = L"export.heading_annotations";
+    } else if (page == ExportDialogPage::PdfMerge) {
+        optionsHeading = L"export.pdf_merge.list_heading";
+        appearanceHeading = nullptr;
+    }
+    SetWindowTextW(ctx.headingOptions, localization::Text(optionsHeading).c_str());
+    SetWindowTextW(ctx.headingAppearance, appearanceHeading ? localization::Text(appearanceHeading).c_str() : L"");
+    move(ctx.headingOptions, margin, y, appearanceHeading ? half : width, title);
+    move(ctx.headingAppearance, right, y, appearanceHeading ? half : 1, title);
     y += title;
     int leftY = y, rightY = y;
-    if (pdf) {
+    if (page == ExportDialogPage::Zip) {
+        for (HWND scope : {ctx.radioZipOpenFiles, ctx.radioZipLecture, ctx.radioZipSession}) {
+            move(scope, margin, leftY, half, row);
+            leftY += row;
+        }
+        rightY = check(ctx.checkZipMergeAnnotations, right, rightY, half);
+    } else if (page == ExportDialogPage::PdfMerge) {
+        const int item = std::max(px(28), line + px(12));
+        if (SendMessageW(ctx.listPdfMerge, LB_GETITEMHEIGHT, 0, 0) != item)
+            SendMessageW(ctx.listPdfMerge, LB_SETITEMHEIGHT, 0, item);
+        const int listHeight = 5 * item;
+        move(ctx.listPdfMerge, margin, leftY, width, listHeight);
+        leftY += listHeight + gap / 2;
+        leftY += PlaceExportButtonRow({ctx.btnPdfMergeAdd, ctx.btnPdfMergeAddCurrent, ctx.btnPdfMergeUp,
+                                       ctx.btnPdfMergeDown, ctx.btnPdfMergeRemove}, margin, leftY, gap);
+        leftY += gap;
+        const int annotationWidth = ExportTextSize(ctx.checkPdfMergeAnnotations,
+                                                   ReadDialogText(ctx.checkPdfMergeAnnotations)).cx + px(28);
+        const int hintWidth = ExportTextSize(ctx.hintPdfMergePages, ReadDialogText(ctx.hintPdfMergePages)).cx;
+        const int hintX = edge - annotationWidth - hintWidth - 2 * gap;
+        labeled(ctx.labelPdfMergePages, ctx.editPdfMergePages, margin, leftY, hintX - margin - gap, row);
+        move(ctx.hintPdfMergePages, hintX, leftY + (row - line) / 2, hintWidth, line + px(2));
+        leftY = check(ctx.checkPdfMergeAnnotations, edge - annotationWidth, leftY, annotationWidth);
+        rightY = leftY;
+    } else if (pdf) {
         labeled(png ? ctx.labelPageNumber : ctx.labelPageSpec,
                 png ? ctx.editPageNumber : ctx.editPageSpec, margin, leftY,
                 png ? std::min(half, px(182)) : half, row);
@@ -2155,57 +2369,29 @@ static void LayoutExportDialog(const ExportDialogState& ctx, ExportDialogKind ki
     y += errorHeight + px(3);
 
     const auto quick = ExportButtonSize(ctx.btnQuickActions);
-    const auto reserve = ExportButtonSize(ctx.btnSet);
-    const int actionHeight = std::max({static_cast<int>(quick.cy), static_cast<int>(reserve.cy), px(32)});
+    const int actionHeight = std::max({static_cast<int>(quick.cy), static_cast<int>(primary.cy),
+                                       static_cast<int>(closeSize.cy), px(32)});
     const int primaryWidth = std::max(px(116), static_cast<int>(primary.cx));
     move(ctx.btnQuickActions, margin, y, quick.cx, actionHeight);
-    move(ctx.btnSet, edge - primaryWidth - gap - reserve.cx, y, reserve.cx, actionHeight);
-    move(run, edge - primaryWidth, y, primaryWidth, actionHeight);
-    y += actionHeight + sectionSpace;
-
-    move(ctx.reservationDivider, margin, y, width, px(2));
-    y += gap + px(2);
-    const auto queueActions = ExportButtonSize(ctx.btnQueueActions);
-    move(ctx.labelReservationTitle, margin, y + (queueActions.cy - line) / 2,
-         width - queueActions.cx - gap, title);
-    move(ctx.btnQueueActions, edge - queueActions.cx, y, queueActions.cx, queueActions.cy);
-    y += queueActions.cy + gap / 2;
-    const int item = std::max(row - px(4), static_cast<int>(SendMessageW(ctx.labelReservationList, LB_GETITEMHEIGHT, 0, 0)));
-    const int queueHeight = ctx.reservedResults.empty() ? item + px(7) : 3 * item + px(5);
-    move(ctx.labelReservationList, margin, y, width, queueHeight);
-    y += queueHeight + gap;
-    const int footer = PlaceExportButtonRow(queue, margin, y, gap);
-    move(close, edge - closeSize.cx, y, closeSize.cx, std::max(footer, static_cast<int>(closeSize.cy)));
-    ResizeExportClient(window, width + 2 * margin, y + std::max(footer, static_cast<int>(closeSize.cy)) + margin);
+    move(run, edge - closeSize.cx - gap - primaryWidth, y, primaryWidth, actionHeight);
+    move(close, edge - closeSize.cx, y, closeSize.cx, actionHeight);
+    ResizeExportClient(window, width + 2 * margin, y + actionHeight + margin);
 }
 
-static void ShowExportActionsMenu(const ExportDialogState& ctx, bool queue) {
-    const HWND button = queue ? ctx.btnQueueActions : ctx.btnQuickActions;
+static void ShowQuickExportMenu(const ExportDialogState& ctx) {
+    const HWND button = ctx.btnQuickActions;
     if (!IsWindowEnabled(button)) return;
     RECT anchor{};
     if (!GetWindowRect(button, &anchor)) return;
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    auto add = [menu](int command, const wchar_t* textId, bool enabled = true) {
-        AppendMenuW(menu, MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED), command,
-                    localization::Text(textId).c_str());
+    auto add = [menu](int command, const wchar_t* textId) {
+        AppendMenuW(menu, MF_STRING, command, localization::Text(textId).c_str());
     };
-    if (queue) {
-        const int selected = static_cast<int>(SendMessageW(ctx.labelReservationList, LB_GETCURSEL, 0, 0));
-        const int count = static_cast<int>(ctx.reservedResults.size());
-        const bool hasSelection = selected >= 0 && selected < count;
-        add(kExportDlgIdExecuteReservation, L"export.execute_selected", hasSelection);
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        add(kExportDlgIdMoveReservationUp, L"export.move_up", hasSelection && selected > 0);
-        add(kExportDlgIdMoveReservationDown, L"export.move_down", hasSelection && selected + 1 < count);
-        add(kExportDlgIdRemoveReservation, L"export.remove_selected", hasSelection);
-        add(kExportDlgIdClearReservations, L"export.clear_list", count > 0);
-    } else {
-        const auto kind = GetExportDialogKind(&ctx);
-        if (kind == ExportDialogKind::PdfAll && ctx.hasPdf) add(kExportDlgIdSaveQuickPdf, L"export.save_quick_pdf");
-        if (kind == ExportDialogKind::NoteText && ctx.hasNote) add(kExportDlgIdSaveQuickNote, L"export.save_quick_note");
-        add(kExportDlgIdShowQuickSettings, L"export.show_quick_settings");
-    }
+    const auto kind = GetExportDialogKind(&ctx);
+    if (kind == ExportDialogKind::PdfAll && ctx.hasPdf) add(kExportDlgIdSaveQuickPdf, L"export.save_quick_pdf");
+    if (kind == ExportDialogKind::NoteText && ctx.hasNote) add(kExportDlgIdSaveQuickNote, L"export.save_quick_note");
+    add(kExportDlgIdShowQuickSettings, L"export.show_quick_settings");
     TPMPARAMS placement{sizeof(TPMPARAMS), anchor};
     const int command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
                                          anchor.left, anchor.bottom, ctx.hwnd, &placement);
@@ -2230,6 +2416,51 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON | BS_PUSHLIKE,
                                        0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdTopNote),
                                        cs->hInstance, nullptr);
+        ctx->topZip = CreateWindowExW(0, L"BUTTON", L"ZIP",
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON | BS_PUSHLIKE,
+                                      0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdTopZip),
+                                      cs->hInstance, nullptr);
+        ctx->topMerge = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.pdf_merge").c_str(),
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON | BS_PUSHLIKE,
+                                        0, 0, 0, 0, hWnd, reinterpret_cast<HMENU>(kExportDlgIdTopMerge),
+                                        cs->hInstance, nullptr);
+        const auto child = [&](const wchar_t* className, const std::wstring& text, DWORD style, int id,
+                               DWORD exStyle = 0) {
+            return CreateWindowExW(exStyle, className, text.c_str(), WS_CHILD | style, 0, 0, 0, 0, hWnd,
+                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), cs->hInstance, nullptr);
+        };
+        ctx->radioZipOpenFiles = child(L"BUTTON", localization::Text(L"export.zip.open_files_name"),
+                                       WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, kExportDlgIdZipOpenFiles);
+        ctx->radioZipLecture = child(L"BUTTON", localization::Text(L"export.zip.scope_lecture"),
+                                     WS_TABSTOP | BS_AUTORADIOBUTTON, kExportDlgIdZipLecture);
+        ctx->radioZipSession = child(L"BUTTON", localization::Text(L"export.zip.scope_session"),
+                                     WS_TABSTOP | BS_AUTORADIOBUTTON, kExportDlgIdZipSession);
+        ctx->checkZipMergeAnnotations = child(L"BUTTON", localization::Text(L"export.zip.merge_check"),
+                                              WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                              kExportDlgIdZipMergeAnnotations);
+        ctx->listPdfMerge = child(L"LISTBOX", L"", WS_TABSTOP | WS_GROUP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT |
+                                  WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS, kExportDlgIdPdfMergeList);
+        ctx->labelPdfMergePages = child(L"STATIC", L"", SS_NOPREFIX, -1);
+        ctx->editPdfMergePages = child(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL,
+                                       kExportDlgIdPdfMergePages, WS_EX_CLIENTEDGE);
+        ctx->hintPdfMergePages = child(L"STATIC", localization::Text(L"export.pdf_merge.page_hint"), SS_NOPREFIX, -1);
+        ctx->btnPdfMergeAdd = child(L"BUTTON", localization::Text(L"export.pdf_merge.add"),
+                                    WS_TABSTOP | WS_GROUP, kExportDlgIdPdfMergeAdd);
+        ctx->btnPdfMergeAddCurrent = child(L"BUTTON", localization::Text(L"export.pdf_merge.add_current"),
+                                           WS_TABSTOP, kExportDlgIdPdfMergeAddCurrent);
+        ctx->btnPdfMergeUp = child(L"BUTTON", localization::Text(L"export.move_up"), WS_TABSTOP,
+                                   kExportDlgIdPdfMergeUp);
+        ctx->btnPdfMergeDown = child(L"BUTTON", localization::Text(L"export.move_down"), WS_TABSTOP,
+                                     kExportDlgIdPdfMergeDown);
+        ctx->btnPdfMergeRemove = child(L"BUTTON", localization::Text(L"export.remove_selected"), WS_TABSTOP,
+                                       kExportDlgIdPdfMergeRemove);
+        ctx->checkPdfMergeAnnotations = child(L"BUTTON", localization::Text(L"export.pdf_merge.include_annotations"),
+                                              WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                              kExportDlgIdPdfMergeAnnotations);
+        SendMessageW(ctx->checkPdfMergeAnnotations, BM_SETCHECK,
+                     s_pdfMergeIncludeAnnotations ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(ctx->checkZipMergeAnnotations, BM_SETCHECK, BST_UNCHECKED, 0);
+        CheckRadioButton(hWnd, kExportDlgIdZipOpenFiles, kExportDlgIdZipSession, kExportDlgIdZipOpenFiles);
 
         ctx->pdfAll = CreateWindowExW(0, L"BUTTON", localization::Text(L"export.annotated_pdf").c_str(),
                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
@@ -2492,18 +2723,19 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
             hWnd, nullptr, cs->hInstance, nullptr);
         if (ctx->outputFolderTooltip) {
-            for (HWND edit : {ctx->editOutputFolder, ctx->editOutputName}) {
+            for (HWND control : {ctx->editOutputFolder, ctx->editOutputName, ctx->listPdfMerge}) {
                 TOOLINFOW tool{};
                 tool.cbSize = TTTOOLINFOW_V2_SIZE;
                 tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
                 tool.hwnd = hWnd;
-                tool.uId = reinterpret_cast<UINT_PTR>(edit);
+                tool.uId = reinterpret_cast<UINT_PTR>(control);
                 tool.lpszText = ctx->outputFolderTooltipText.data();
                 SendMessageW(ctx->outputFolderTooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
             }
             SendMessageW(ctx->outputFolderTooltip, TTM_SETMAXTIPWIDTH, 0, 640);
             UpdateOutputPathTooltips(ctx);
         }
+        SetWindowSubclass(ctx->listPdfMerge, PdfMergeListProc, 1, reinterpret_cast<DWORD_PTR>(ctx));
 
         auto heading = [&](const wchar_t* key, int id = 0) {
             return CreateWindowExW(0, L"STATIC", key ? localization::Text(key).c_str() : L"",
@@ -2522,26 +2754,10 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                                    cs->hInstance, nullptr);
         };
         ctx->btnQuickActions = action(kExportDlgIdQuickActions, L"export.quick_actions");
-        ctx->btnSet = action(kExportDlgIdSet, L"export.add_to_list");
         HWND okBtn = action(IDOK, L"export.execute");
         ctx->labelInlineError = CreateWindowExW(0, L"STATIC", L"",
                                                 WS_CHILD, 0, 0, 0, 0, hWnd, nullptr,
                                                 cs->hInstance, nullptr);
-        ctx->reservationDivider = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ETCHEDHORZ,
-                                                   0, 0, 0, 0, hWnd, nullptr, cs->hInstance, nullptr);
-        ctx->labelReservationTitle = CreateWindowExW(0, L"STATIC", L"",
-                                                     WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hWnd, nullptr,
-                                                     cs->hInstance, nullptr);
-        ctx->btnQueueActions = action(kExportDlgIdQueueActions, L"export.queue_actions");
-        ctx->labelReservationList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
-                                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | LBS_NOTIFY |
-                                                        LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_HSCROLL,
-                                                    0, 0, 0, 0, hWnd,
-                                                    reinterpret_cast<HMENU>(kExportDlgIdReservationList),
-                                                    cs->hInstance, nullptr);
-        ctx->btnUpdateReservation = action(kExportDlgIdUpdateReservation, L"export.update_reservation");
-        ctx->btnMergeReservations = action(kExportDlgIdMergeReservations, L"export.merge_pdf_queue");
-        ctx->btnExecuteAll = action(kExportDlgIdExecuteAll, L"export.execute_all");
         HWND cancelBtn = action(IDCANCEL, L"common.close");
 
         auto applyFont = [&](HWND h) {
@@ -2549,6 +2765,13 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         };
         applyFont(ctx->topPdf);
         applyFont(ctx->topNote);
+        for (HWND control : {ctx->topZip, ctx->topMerge, ctx->radioZipOpenFiles, ctx->radioZipLecture,
+                             ctx->radioZipSession, ctx->checkZipMergeAnnotations, ctx->listPdfMerge,
+                             ctx->btnPdfMergeAdd, ctx->btnPdfMergeAddCurrent, ctx->btnPdfMergeUp,
+                             ctx->btnPdfMergeDown, ctx->btnPdfMergeRemove, ctx->checkPdfMergeAnnotations,
+                             ctx->labelPdfMergePages, ctx->editPdfMergePages, ctx->hintPdfMergePages}) {
+            applyFont(control);
+        }
         applyFont(ctx->pdfAll);
         applyFont(ctx->pdfPng);
         applyFont(ctx->noteText);
@@ -2602,24 +2825,17 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         applyFont(ctx->checkShiftHeadings);
         applyFont(ctx->checkNormalizeClroSyntax);
         applyFont(ctx->btnSaveClroNormalizationDefault);
-        applyFont(ctx->btnSet);
-        applyFont(ctx->btnUpdateReservation);
         applyFont(ctx->btnQuickActions);
-        applyFont(ctx->btnQueueActions);
-        applyFont(ctx->btnExecuteAll);
-        applyFont(ctx->btnMergeReservations);
         applyFont(ctx->labelInlineError);
         applyFont(okBtn);
         applyFont(cancelBtn);
-        applyFont(ctx->labelReservationTitle);
-        applyFont(ctx->labelReservationList);
         LOGFONTW headings{};
         if (g_hUIFont && GetObjectW(g_hUIFont, sizeof(headings), &headings)) {
             headings.lfWeight = FW_BOLD;
             ctx->headingFont = CreateFontIndirectW(&headings);
         }
         for (HWND control : {ctx->headingContent, ctx->headingOptions, ctx->headingAppearance,
-                             ctx->headingDestination, ctx->labelReservationTitle, okBtn}) {
+                             ctx->headingDestination, okBtn}) {
             if (ctx->headingFont)
                 SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->headingFont), FALSE);
             else
@@ -2630,6 +2846,7 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             if (h) SetWindowSubclass(h, ExportDialogEditProc, 1, reinterpret_cast<DWORD_PTR>(ctx));
         };
         attachSilentEdit(ctx->editPageSpec);
+        attachSilentEdit(ctx->editPdfMergePages);
         attachSilentEdit(ctx->editPageNumber);
         attachSilentEdit(ctx->editOutputFolder);
         attachSilentEdit(ctx->editOutputName);
@@ -2648,8 +2865,13 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         if (!ctx->hasPdf && ctx->hasNote) preferPdf = false;
         if (ctx->hasPdf && !ctx->hasNote) preferPdf = true;
 
-        CheckRadioButton(hWnd, kExportDlgIdTopPdf, kExportDlgIdTopNote,
-                         preferPdf ? kExportDlgIdTopPdf : kExportDlgIdTopNote);
+        ExportDialogPage startPage = ctx->startPage;
+        if (startPage == ExportDialogPage::Auto) {
+            startPage = (ctx->hasPdf || ctx->hasNote) ? (preferPdf ? ExportDialogPage::Pdf : ExportDialogPage::Note)
+                        : HasAnyExportZipSource() ? ExportDialogPage::Zip : ExportDialogPage::PdfMerge;
+        }
+        SelectExportDialogPage(ctx, startPage);
+        RefreshPdfMergeList(ctx, 0);
         if (preferPdf) {
             int detail = kExportDlgIdPdfAll;
             if (ctx->preset == ExportDialogKind::PdfPng) detail = kExportDlgIdPdfPng;
@@ -2704,9 +2926,6 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             SendMessageW(ctx->checkMatchPdfPaneTextLayout, BM_SETCHECK, BST_CHECKED, 0);
         }
 
-        UpdateReservationSummaryUi(ctx);
-        SendMessageW(ctx->labelReservationList, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
-        UpdateReservationButtonsUi(ctx);
         UpdateExportDialogUi(ctx);
         ApplyExportDialogTheme(hWnd);
         return 0;
@@ -2743,7 +2962,7 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             return reinterpret_cast<LRESULT>(g_hThemePanelBrush ? g_hThemePanelBrush : GetSysColorBrush(COLOR_WINDOW));
         }
         const LRESULT brush = ThemeCtlColorPanel(ctl, hdc);
-        if (ctx && ctl == ctx->labelPageExample)
+        if (ctx && (ctl == ctx->labelPageExample || ctl == ctx->hintPdfMergePages))
             SetTextColor(hdc, BlendExportDialogColor(g_theme.panelText, g_theme.panelBg, 0.25));
         if (ctx && ctx->noteApplicability) {
             const auto& applicability = *ctx->noteApplicability;
@@ -2759,14 +2978,32 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         }
         return brush;
     }
+    case WM_MEASUREITEM: {
+        auto* measure = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
+        if (measure->CtlType == ODT_LISTBOX && measure->CtlID == kExportDlgIdPdfMergeList) {
+            measure->itemHeight = ExportUiPixels(hWnd, 28);
+            return TRUE;
+        }
+        break;
+    }
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
+        if (ctx && dis->CtlType == ODT_LISTBOX && dis->CtlID == kExportDlgIdPdfMergeList) {
+            if (dis->itemID < ctx->mergeRows.size()) {
+                DrawPdfMergeRow(dis->hwndItem, dis->hDC, dis->rcItem, ctx->mergeRows[dis->itemID],
+                                dis->itemID == 0, dis->itemID + 1 == ctx->mergeRows.size(), dis->itemState);
+            }
+            return TRUE;
+        }
         if (DrawThemeButton(dis)) return TRUE;
         break;
     }
     case WM_COMMAND: {
         int id = LOWORD(wParam);
-        if (ctx && ctx->exportingReservation) return 0;
+        if (ctx && id == kExportDlgIdPdfMergePages && HIWORD(wParam) == EN_CHANGE) {
+            EditPdfMergePages(*ctx);
+            return 0;
+        }
         if (ctx && id == kExportDlgIdSaveClroNormalizationDefault) {
             if (!IsWindowVisible(ctx->btnSaveClroNormalizationDefault) ||
                 !IsWindowEnabled(ctx->btnSaveClroNormalizationDefault)) return 0;
@@ -2777,7 +3014,11 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 ShowSoftNotice(hWnd, localization::Text(L"export.preference_save_failed"), SoftNoticeKind::Warning);
             } else {
                 s_lastNormalizeClroSyntax = g_config.exportNormalizeClroSyntax;
-                ShowSoftNotice(hWnd, localization::Text(L"export.preference_saved"));
+                if (IsConfigSavingHeld()) {
+                    ShowConfigSavingHeldNotice(hWnd);
+                } else {
+                    ShowSoftNotice(hWnd, localization::Text(L"export.preference_saved"));
+                }
             }
             return 0;
         }
@@ -2785,13 +3026,26 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             UpdateOutputPathTooltips(ctx);
         }
         if (id == IDOK) {
-            if (!ctx || (!ctx->hasPdf && !ctx->hasNote)) return 0;
+            if (!ctx) return 0;
+            const auto page = GetExportDialogPage(ctx);
             ExportDialogResult current{};
-            if (!BuildExportDialogResult(ctx, current) || !BuildExportOutputTarget(ctx, current)) return 0;
-            if (ReservationTargetConflicts(ctx, current)) {
-                RejectExportDialogInput(ctx, localization::Text(L"export.reservation_duplicate_destination"),
-                                        ctx->editOutputName, true);
-                return 0;
+            if (page == ExportDialogPage::Zip) {
+                ClearExportDialogInlineError(ctx);
+                auto selection = BuildExportZipSelection(GetExportZipScope(ctx));
+                if (!selection) {
+                    RejectExportDialogInput(ctx, localization::Text(L"export.zip.no_files"));
+                    return 0;
+                }
+                selection->mergeAnnotations = IsExportDlgChecked(ctx->checkZipMergeAnnotations);
+                current.zip = std::move(selection);
+                if (!BuildExportOutputTarget(ctx, current)) return 0;
+            } else if (page == ExportDialogPage::PdfMerge) {
+                ClearExportDialogInlineError(ctx);
+                if (!BuildPdfMergeResult(ctx, current) || !BuildExportOutputTarget(ctx, current)) return 0;
+                s_pdfMergeIncludeAnnotations = IsExportDlgChecked(ctx->checkPdfMergeAnnotations);
+            } else {
+                if (!ctx->hasPdf && !ctx->hasNote) return 0;
+                if (!BuildExportDialogResult(ctx, current) || !BuildExportOutputTarget(ctx, current)) return 0;
             }
             ctx->committedResults.push_back(std::move(current));
             ctx->ok = true;
@@ -2799,103 +3053,74 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             DestroyExportDialog(hWnd, ctx);
             return 0;
         }
-        if (id == kExportDlgIdSet) {
-            ExportDialogResult current{};
-            if (!BuildExportDialogResult(ctx, current)) return 0;
-            if (!BuildExportOutputTarget(ctx, current)) return 0;
-            if (!StoreReservation(ctx, std::move(current))) return 0;
-            // Keep the current form and require an explicit selection to edit a reservation.
-            const HWND list = ctx->labelReservationList;
-            SendMessageW(list, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
-            RECT bounds{};
-            if (GetClientRect(list, &bounds)) {
-                const int itemHeight = std::max(1, static_cast<int>(SendMessageW(list, LB_GETITEMHEIGHT, 0, 0)));
-                const int top = static_cast<int>(ctx->reservedResults.size()) - bounds.bottom / itemHeight;
-                SendMessageW(list, LB_SETTOPINDEX, std::max(0, top), 0);
-            }
-            UpdateReservationButtonsUi(ctx);
+        if (id == kExportDlgIdQuickActions) {
+            if (ctx && IsPdfOrNotePage(GetExportDialogPage(ctx))) ShowQuickExportMenu(*ctx);
             return 0;
         }
-        if (id == kExportDlgIdQuickActions || id == kExportDlgIdQueueActions) {
-            if (ctx) ShowExportActionsMenu(*ctx, id == kExportDlgIdQueueActions);
+        if (id == kExportDlgIdPdfMergeAdd || id == kExportDlgIdPdfMergeAddCurrent) {
+            if (!ctx) return 0;
+            ClearExportDialogInlineError(ctx);
+            std::vector<std::wstring> paths;
+            if (id == kExportDlgIdPdfMergeAddCurrent) {
+                if (!CurrentLogicalPdfPath().empty()) paths.push_back(CurrentLogicalPdfPath());
+            } else {
+                std::filesystem::path initial = s_pdfMergeEntries.empty()
+                    ? std::filesystem::path(CurrentLogicalPdfPath()).parent_path()
+                    : std::filesystem::path(s_pdfMergeEntries.back().source->path).parent_path();
+                if (initial.empty()) initial = std::filesystem::path(g_workspaceRoot);
+                paths = PickFilesUnder(hWnd, initial, localization::Text(L"export.pdf_merge.add_title"),
+                                       localization::Text(L"export.pdf_merge.add_confirm"));
+            }
+            if (!paths.empty()) AddPdfMergeFiles(ctx, paths);
+            UpdateExportDialogUi(ctx);
             return 0;
         }
-        if (id == kExportDlgIdExecuteAll) {
-            if (ctx && !ctx->reservedResults.empty()) {
-                const auto results = ctx->reservedResults;
-                ExecuteReservations(ctx, results);
+        if (id == kExportDlgIdPdfMergeUp || id == kExportDlgIdPdfMergeDown || id == kExportDlgIdPdfMergeRemove) {
+            if (!ctx) return 0;
+            ClearExportDialogInlineError(ctx);
+            const int selected = static_cast<int>(SendMessageW(ctx->listPdfMerge, LB_GETCURSEL, 0, 0));
+            const int count = static_cast<int>(s_pdfMergeEntries.size());
+            if (selected < 0 || selected >= count) return 0;
+            int next = selected;
+            if (id == kExportDlgIdPdfMergeUp && selected > 0) {
+                std::swap(s_pdfMergeEntries[static_cast<size_t>(selected)],
+                          s_pdfMergeEntries[static_cast<size_t>(selected - 1)]);
+                next = selected - 1;
+            } else if (id == kExportDlgIdPdfMergeDown && selected + 1 < count) {
+                std::swap(s_pdfMergeEntries[static_cast<size_t>(selected)],
+                          s_pdfMergeEntries[static_cast<size_t>(selected + 1)]);
+                next = selected + 1;
+            } else if (id == kExportDlgIdPdfMergeRemove) {
+                s_pdfMergeEntries.erase(s_pdfMergeEntries.begin() + selected);
+                next = std::min(selected, count - 2);
             }
+            RefreshPdfMergeList(ctx, next);
+            UpdateExportDialogUi(ctx);
             return 0;
         }
-        if (id == kExportDlgIdExecuteReservation) {
-            if (!ctx || !ctx->labelReservationList) return 0;
-            const int selected = static_cast<int>(SendMessageW(ctx->labelReservationList, LB_GETCURSEL, 0, 0));
-            if (selected < 0 || selected >= static_cast<int>(ctx->reservedResults.size())) return 0;
-            const std::vector<ExportDialogResult> selectedResults{
-                ctx->reservedResults[static_cast<size_t>(selected)]};
-            ExecuteReservations(ctx, selectedResults);
-            return 0;
-        }
-        if (id == kExportDlgIdMergeReservations) {
-            if (!CanMergePdfReservations(ctx)) return 0;
-            // UI owns the ordered queue and one chosen destination. file_output
-            // owns PDF construction and atomic save; failure retains the queue.
-            const std::filesystem::path source(ReservationSourcePath(ctx->reservedResults.front()));
-            auto target = file_output::PickExportDestination(hWnd,
-                localization::Text(L"export.merge_pdf_queue"),
-                std::filesystem::path(ReadDialogText(ctx->editOutputFolder)),
-                source.stem().wstring() + L"_merged.pdf", L"pdf");
-            if (!target) return 0;
-            if (IsOriginalExportPath(*target)) {
-                RejectExportDialogInput(ctx, localization::Text(L"export.output_original_forbidden"),
-                                        ctx->editOutputName, false);
-                return 0;
-            }
-            ExportDialogResult merged{};
-            merged.outputPath = *target;
-            for (const auto& reservation : ctx->reservedResults) {
-                file_output::PdfExportPart part{};
-                part.pages = reservation.pages;
-                part.standardTextAnnots = reservation.standardTextAnnots;
-                part.exportScale = reservation.pdfScale;
-                part.matchPdfPaneTextLayout = reservation.matchPdfPaneTextLayout;
-                part.textColor = reservation.textColor;
-                part.embedEditableData = reservation.embedEditableData;
-                part.source = reservation.reservedPdf;
-                merged.pdfParts.push_back(std::move(part));
-            }
-            ctx->exportingMergedPath = merged.outputPath;
-            ExecuteReservations(ctx, {merged});
-            return 0;
-        }
-        if (id == kExportDlgIdUpdateReservation) {
-            if (!ctx || !ctx->labelReservationList) return 0;
-            const int selected = static_cast<int>(SendMessageW(ctx->labelReservationList, LB_GETCURSEL, 0, 0));
-            if (selected < 0 || selected >= static_cast<int>(ctx->reservedResults.size())) return 0;
-            ExportDialogResult updated = ctx->reservedResults[static_cast<size_t>(selected)];
-            if (!BuildExportOutputTarget(ctx, updated)) return 0;
-            if (ReservationTargetConflicts(ctx, updated, selected)) {
-                RejectExportDialogInput(ctx, localization::Text(L"export.reservation_duplicate_destination"),
-                                        ctx->editOutputName, true);
-                return 0;
-            }
-            ctx->reservedResults[static_cast<size_t>(selected)].outputPath = std::move(updated.outputPath);
-            UpdateReservationSummaryUi(ctx);
-            SendMessageW(ctx->labelReservationList, LB_SETCURSEL, selected, 0);
-            UpdateReservationButtonsUi(ctx);
+        if (id == kExportDlgIdPdfMergeList && HIWORD(wParam) == LBN_SELCHANGE) {
+            ClearExportDialogInlineError(ctx);
+            UpdateExportDialogUi(ctx);
             return 0;
         }
         if (id == kExportDlgIdBrowseOutputFolder) {
             if (!ctx) return 0;
+            const auto page = GetExportDialogPage(ctx);
             const auto kind = GetExportDialogKind(ctx);
-            const int selected = static_cast<int>(SendMessageW(ctx->labelReservationList, LB_GETCURSEL, 0, 0));
             std::filesystem::path initial(TrimWhitespace(ReadDialogText(ctx->editOutputFolder)));
-            if (initial.empty()) initial = std::filesystem::path(DefaultOutputFolderForKind(kind));
             std::wstring name = TrimWhitespace(ReadDialogText(ctx->editOutputName));
-            if (name.empty()) name = DefaultOutputNameForKind(ctx, kind);
-            const auto extension = selected >= 0 && selected < static_cast<int>(ctx->reservedResults.size())
-                ? OutputExtensionForResult(ctx, ctx->reservedResults[static_cast<size_t>(selected)])
-                : OutputExtensionForKind(ctx, kind);
+            std::wstring extension;
+            if (!IsPdfOrNotePage(page)) {
+                const auto [folder, defaultName] = page == ExportDialogPage::Zip
+                    ? DefaultExportZipTarget(GetExportZipScope(ctx)) : DefaultPdfMergeTarget();
+                if (initial.empty()) initial = std::filesystem::path(folder);
+                if (name.empty()) name = defaultName;
+                extension = page == ExportDialogPage::Zip ? L".zip" : L".pdf";
+            } else {
+                if (initial.empty()) initial = std::filesystem::path(DefaultOutputFolderForKind(kind));
+                if (name.empty()) name = DefaultOutputNameForKind(ctx, kind);
+                extension = OutputExtensionForKind(ctx, kind);
+            }
             auto picked = file_output::PickExportDestination(hWnd, localization::Text(L"export.select_output_path"),
                                                              initial, name, extension.substr(1));
             if (picked) {
@@ -2915,36 +3140,6 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         }
         if (id == kExportDlgIdShowQuickSettings) {
             ShowOutputSettingsDialog(hWnd, GetExportDialogKind(ctx) == ExportDialogKind::NoteText || GetExportDialogKind(ctx) == ExportDialogKind::NoteMarkup);
-            return 0;
-        }
-        if (id == kExportDlgIdClearReservations) {
-            if (!ctx) return 0;
-            ctx->reservedResults.clear();
-            UpdateReservationSummaryUi(ctx);
-            return 0;
-        }
-        if (id == kExportDlgIdMoveReservationUp || id == kExportDlgIdMoveReservationDown ||
-            id == kExportDlgIdRemoveReservation) {
-            if (!ctx) return 0;
-            const int selected = static_cast<int>(SendMessageW(ctx->labelReservationList, LB_GETCURSEL, 0, 0));
-            const int count = static_cast<int>(ctx->reservedResults.size());
-            if (selected < 0 || selected >= count) return 0;
-            if (id == kExportDlgIdMoveReservationUp && selected > 0) {
-                std::swap(ctx->reservedResults[static_cast<size_t>(selected)],
-                          ctx->reservedResults[static_cast<size_t>(selected - 1)]);
-                UpdateReservationSummaryUi(ctx);
-                SendMessageW(ctx->labelReservationList, LB_SETCURSEL, selected - 1, 0);
-            } else if (id == kExportDlgIdMoveReservationDown && selected + 1 < count) {
-                std::swap(ctx->reservedResults[static_cast<size_t>(selected)],
-                          ctx->reservedResults[static_cast<size_t>(selected + 1)]);
-                UpdateReservationSummaryUi(ctx);
-                SendMessageW(ctx->labelReservationList, LB_SETCURSEL, selected + 1, 0);
-            } else if (id == kExportDlgIdRemoveReservation) {
-                ctx->reservedResults.erase(ctx->reservedResults.begin() + selected);
-                UpdateReservationSummaryUi(ctx);
-                LoadSelectedReservationOutputTarget(ctx);
-            }
-            UpdateReservationButtonsUi(ctx);
             return 0;
         }
         if (id == IDCANCEL) {
@@ -2977,24 +3172,8 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             }
         }
-        if (id == kExportDlgIdReservationList && HIWORD(wParam) == LBN_SELCHANGE) {
-            LoadSelectedReservationOutputTarget(ctx);
-            UpdateReservationButtonsUi(ctx);
-            return 0;
-        }
         if (HIWORD(wParam) == BN_CLICKED) {
             ClearExportDialogInlineError(ctx);
-            const bool changesOutputKind = id == kExportDlgIdTopPdf || id == kExportDlgIdTopNote ||
-                                           id == kExportDlgIdPdfAll ||
-                                           id == kExportDlgIdPdfPng || id == kExportDlgIdNoteText ||
-                                           id == kExportDlgIdNoteMarkup;
-            if (changesOutputKind && ctx && ctx->labelReservationList) {
-                // The fields become a new output's defaults after a format
-                // change, so they must not still be presented as an edit of
-                // the previously selected reservation.
-                SendMessageW(ctx->labelReservationList, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
-                UpdateReservationButtonsUi(ctx);
-            }
             UpdateExportDialogUi(ctx);
             UpdateExportDialogSizeUi(ctx, id);
         } else if (HIWORD(wParam) == EN_CHANGE) {
@@ -3017,13 +3196,12 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         break;
     }
     case WM_CLOSE:
-        if (!ctx || ctx->exportingReservation) return 0;
+        if (!ctx) return 0;
         ctx->ok = false;
         ctx->done = true;
         DestroyExportDialog(hWnd, ctx);
         return 0;
     case WM_DESTROY:
-        if (s_activeReservationExportDialog == hWnd) s_activeReservationExportDialog = nullptr;
         if (ctx && ctx->outputFolderTooltip) {
             DestroyWindow(ctx->outputFolderTooltip);
             ctx->outputFolderTooltip = nullptr;
@@ -3034,13 +3212,15 @@ static LRESULT CALLBACK ExportDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-bool ShowUnifiedExportDialog(HWND owner, ExportDialogKind preset, std::vector<ExportDialogResult>& out) {
+bool ShowUnifiedExportDialog(HWND owner, ExportDialogKind preset, std::vector<ExportDialogResult>& out,
+                             ExportDialogPage page) {
     if (s_lastNormalizeWorkspace != g_workspaceRoot) {
         s_lastNormalizeWorkspace = g_workspaceRoot;
         s_lastNormalizeClroSyntax.reset();
     }
     ExportDialogState ctx;
     ctx.preset = preset;
+    ctx.startPage = page;
     ctx.hasPdf = (g_pdf.doc != nullptr);
     ctx.hasNote = !g_currentNotePath.empty();
 
@@ -3079,20 +3259,44 @@ bool ShowUnifiedExportDialog(HWND owner, ExportDialogKind preset, std::vector<Ex
     return false;
 }
 
+// Only the UI thread dispatches outputs. Both synchronous and asynchronous
+// saves converge here after the final pass.
+static void ExportAfterIntegration(HWND owner, const std::vector<ExportDialogResult>& results) {
+    const auto revision = CurrentEditRevision();
+    bool stable = file_output::IsExportStateStable(revision);
+    std::vector<std::wstring> savedPaths;
+    for (const auto& result : results) {
+        if (!stable) break;
+        if (auto path = ExecuteUnifiedExportAndGetPath(owner, result, revision, stable))
+            savedPaths.push_back(std::move(*path));
+    }
+    if (!stable) ShowSoftNotice(owner, localization::Text(L"export.unstable"), SoftNoticeKind::Warning);
+    ShowExportResultsDialog(owner, savedPaths);
+}
+
 void ExecuteUnifiedExports(HWND hWnd, const std::vector<ExportDialogResult>& results) {
     if (results.empty()) return;
     if (!s_pendingExportsAfterSave.empty()) {
-        (void)FinishReservationExport({});
         ShowSoftNotice(hWnd,
                        localization::Text(L"dialog.export.641e268761e7").c_str(),
                        SoftNoticeKind::Info);
         return;
     }
 
+    // Finish the active annotation just as for manual save, only once the
+    // user has requested output. Never force an unfinished IME composition.
+    if (IsSaveOperationInProgress() || IsSaveTransactionRunning() || g_pdf.imeComposing || IsNoteImeComposing()) {
+        ShowSoftNotice(hWnd, localization::Text(L"export.unstable"), SoftNoticeKind::Warning);
+        return;
+    }
+    CommitActiveTextEditing(true);
+    if (g_pdf.editingText) {
+        ShowSoftNotice(hWnd, localization::Text(L"export.unstable"), SoftNoticeKind::Warning);
+        return;
+    }
     const file_output::SaveTransactionStartResult start =
         file_output::StartBackgroundSaveAndIntegrateTransaction(hWnd);
     if (start == file_output::SaveTransactionStartResult::Failed) {
-        (void)FinishReservationExport({});
         return;
     }
     if (start == file_output::SaveTransactionStartResult::Started) {
@@ -3104,18 +3308,13 @@ void ExecuteUnifiedExports(HWND hWnd, const std::vector<ExportDialogResult>& res
     }
 
     FinalizeManualSaveUi(hWnd, /*updateWindowTitleAfterSave=*/true);
-    std::vector<std::wstring> savedPaths;
-    for (const auto& result : results) {
-        if (auto path = ExecuteUnifiedExportAndGetPath(hWnd, result)) savedPaths.push_back(std::move(*path));
-    }
-    ReportUnifiedExportResults(hWnd, savedPaths);
+    ExportAfterIntegration(hWnd, results);
 }
 
 void CompleteUnifiedExportsAfterSave(HWND hWnd, bool saveSucceeded, bool saveRestarted) {
     if (s_pendingExportsAfterSave.empty()) return;
     if (!saveSucceeded) {
         s_pendingExportsAfterSave.clear();
-        (void)FinishReservationExport({});
         ShowSoftNotice(hWnd,
                        localization::Text(L"dialog.export.e434d92fc856").c_str(),
                        SoftNoticeKind::Warning);
@@ -3127,11 +3326,7 @@ void CompleteUnifiedExportsAfterSave(HWND hWnd, bool saveSucceeded, bool saveRes
 
     std::vector<ExportDialogResult> results = std::move(s_pendingExportsAfterSave);
     s_pendingExportsAfterSave.clear();
-    std::vector<std::wstring> savedPaths;
-    for (const auto& result : results) {
-        if (auto path = ExecuteUnifiedExportAndGetPath(hWnd, result)) savedPaths.push_back(std::move(*path));
-    }
-    ReportUnifiedExportResults(hWnd, savedPaths);
+    ExportAfterIntegration(hWnd, results);
 }
 
 

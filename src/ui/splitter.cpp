@@ -160,9 +160,7 @@ void UpdateDrag(HWND hWnd, POINT pt) {
         int maxRight = cw - g_leftWidth - kMinPane - split * 2;
         next.rightWidth = std::clamp(want, kMinPane, std::max(kMinPane, maxRight));
     } else if (g_draggingHoriz) {
-        int want = g_topStart + dy;
-        int maxTop = ch - split - kMinPane;
-        next.topHeight = std::clamp(want, kMinPane, std::max(kMinPane, maxTop));
+        next.topHeight = ClampTopHeight(g_topStart + dy, ch);
     } else if (g_draggingLeftTop || g_draggingLeftMid) {
         // Internal splits live only in the top-left column.
         constexpr int kNewBtnH = 28;

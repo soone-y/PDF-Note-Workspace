@@ -50,6 +50,44 @@ static void CheckUndoViewIsolation(HWND editor, HWND other, note::ViewIdentity i
     Require(!undo.Restore(editor, identity), "destroyed editor retained parked history");
 }
 
+static void CheckDiscardAcrossSwitch(HWND editor, HWND other,
+                                     note::ViewIdentity first, note::ViewIdentity second) {
+    note_view::NoteUndoState undo;
+    note::NoteTextPieceSequence text;
+    Require(text.Reset(L"draft") == note::NoteTextPieceSequenceMutationResult::Applied,
+            "switch fixture");
+    auto& active = undo.Current();
+    active.snapshot = text.TakeSnapshot();
+    active.snapshotReady = true;
+    active.windowTextLength = 5;
+    active.windowTextLengthReady = true;
+    active.expectedEdit = {editor, {}, true};
+    undo.Park(editor, first);
+
+    // A's synchronous input ends after B became current, without EN_CHANGE.
+    active = {};
+    active.expectedEdit = {other, {}, true};
+    undo.Park(other, second);
+    undo.DiscardExpectedEdit(editor);
+    Require(active.expectedEdit.active && active.expectedEdit.hEdit == other,
+            "ending A's input discarded B's current ticket");
+    Require(undo.Restore(editor, first) && active.snapshotReady &&
+                text.MatchesSnapshot(active.snapshot) &&
+                active.windowTextLengthReady && active.windowTextLength == 5,
+            "discarding A's ticket lost its snapshot or window length");
+    Require(!active.expectedEdit.active && !active.expectedEdit.hEdit,
+            "restoring A revived a discarded input ticket");
+    Require(undo.Restore(other, second) && active.expectedEdit.active &&
+                active.expectedEdit.hEdit == other,
+            "ending A's input discarded B's parked ticket");
+
+    // The same cleanup must work when the target is still current.
+    undo.DiscardExpectedEdit(other);
+    Require(!active.expectedEdit.active && undo.Restore(other, second) &&
+                !active.expectedEdit.active,
+            "ending B's input left a current or restorable ticket");
+}
+
 static void CheckEditBoundary(HWND editor, HWND other, note::ViewIdentity identity) {
     const note_view::NoteEditBoundaryTarget target{editor, identity, L"draft.md"};
     auto rebound = identity;
@@ -131,6 +169,8 @@ int main() {
                 states.Find(editor)->rawFirstVisibleLine == 0,
             "a recycled HWND accepted presentation from the old view");
     CheckUndoViewIsolation(editor, parked, reused.state.identity);
+    CheckDiscardAcrossSwitch(editor, parked, reused.state.identity,
+                             states.Ensure(parked, secondNote).state.identity);
     CheckEditBoundary(editor, parked, reused.state.identity);
-    std::cout << "PASS note view presentation, undo transport and edit boundary: 29 checks\n";
+    std::cout << "PASS note view presentation, undo transport and edit boundary: 35 checks\n";
 }

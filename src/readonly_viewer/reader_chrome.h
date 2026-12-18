@@ -35,14 +35,28 @@ public:
     void Clear();
     [[nodiscard]] bool Active() const { return active_; }
     [[nodiscard]] int TotalLines() const { return totalLines_; }
+    // Painted incrementally. Counts and match offsets stay private until complete.
     [[nodiscard]] const std::vector<int>& Lines() const { return lines_; }
+    void DiscardProgress() { next_ = 0; pendingCount_ = 0; lines_.clear(); pendingStarts_.clear(); }
+    [[nodiscard]] const std::wstring& Query() const { return query_; }
+    // Valid after a completed scan: every match start (UTF-16 offsets, sorted)
+    // unless more than kMaxStarts matched, in which case only the count is kept.
+    static constexpr size_t kMaxStarts = 200000;
+    [[nodiscard]] bool Complete() const { return complete_; }
+    [[nodiscard]] size_t Count() const { return count_; }
+    [[nodiscard]] const std::vector<LONG>& Starts() const { return starts_; }
 private:
     bool active_ = false;
     LONG next_ = 0;
+    LONG textLength_ = 0;
+    static constexpr LONG kScanWindow = 8192;
     int totalLines_ = 1;
     int overviewHeight_ = 1;
     std::wstring query_;
-    std::vector<int> pendingLines_, lines_;
+    std::vector<int> lines_;
+    bool complete_ = false;
+    size_t count_ = 0, pendingCount_ = 0;
+    std::vector<LONG> pendingStarts_, starts_;
 };
 [[nodiscard]] int Px(HWND owner, int value);
 void Initialize(HWND owner);

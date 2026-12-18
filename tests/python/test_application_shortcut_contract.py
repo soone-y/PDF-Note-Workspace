@@ -39,6 +39,9 @@ class ApplicationShortcutContractTests(unittest.TestCase):
         self.assertEqual(len({r[7] for r in rows}), 13)
         fit = next(row for row in rows if row[0] == "FitPage")
         self.assertEqual(fit[1:8], ("'E'", "false", "false", "3", "true", "false", "Ctrl+E"))
+        reset = next(row for row in rows if row[0] == "ResetRotation")
+        self.assertEqual(reset[1:8], ("VK_UP", "false", "true", "3", "true", "false", r"Ctrl+Shift+\u2191"))
+        self.assertFalse(any(row[7] == "Ctrl+Shift+0" for row in rows))
         for locale in ("ja", "en"):
             catalog = json.loads(read(f"locales/{locale}.json"))
             for row in rows:
@@ -75,6 +78,7 @@ class ApplicationShortcutContractTests(unittest.TestCase):
         self.assertNotIn("Action::Memo", route)
         self.assertIn("ReopenLastClosedTab()", route)
         self.assertIn("g_readerShortcutInput.Suppress(GetFocus())", route)
+        self.assertIn("!shift && message.wParam == '0'", route)
         self.assertLess(route.index("MayRun("), route.index("message.lParam & 0x40000000"))
 
     def test_jump_reuses_validated_prompt_and_compact_range_navigation(self):

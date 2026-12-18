@@ -22,7 +22,10 @@ if ($parseErrors.Count -ne 0) {
 }
 . (Join-Path $repoRoot 'scripts/release/release_version.ps1')
 
-foreach ($helperName in @("Get-Sha256", "Get-EffectiveAllowlistEntries", "Get-AllowlistDiffLines", "Assert-PublicRepository")) {
+foreach ($helperName in @("Get-Sha256", "Get-EffectiveAllowlistEntries", "Get-AllowlistDiffLines", "Get-ManualReviewItems", "Get-ManualReviewHeading",
+    "Get-PairEvidenceLines", "Get-PairMaterial", "Get-TextDigest", "Get-PairConfirmationWord", "Get-PairReview",
+    "Invoke-PairReview", "Add-PublishRecord", "Assert-SharedChecklist", "Assert-ReleaseNotesTag",
+    "Assert-PublicRepository")) {
     $helperAst = @($publishAst.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -233,7 +236,7 @@ try {
     function Get-PairChecklistPath { param([object[]]$Items) return $global:publishChecklistOutputPath }
     function Assert-ChildPath { param([string]$Root, [string]$RelativePath, [string]$Label) return $global:publishChecklistAllowlistPath }
     function Get-ReleaseTag { param([object]$Manifest) return "v$($Manifest.app_version)" }
-    function New-ReleaseNotesText { param([object[]]$Items) return "release notes" }
+    function New-ReleaseNotesText { param([object[]]$Items) return "## v1.2.3" }
     function Write-Info { param([string]$Message) }
     function Write-Warn { param([string]$Message) }
     $checklistFunctionPath = Join-Path $fixtureDirectory "new_pair_checklist_function.ps1"
@@ -279,6 +282,80 @@ try {
     if (@([regex]::Matches($checklistText, '(?m)^--- ALLOWLIST DIFF BEGIN ---\r?$')).Count -ne 1) {
         throw "An unconfirmed checklist must retain exactly one allowlist-diff section on repeated Confirm attempts."
     }
+
+    # Only load the local decision functions. No git/gh submission code is executed.
+    foreach ($item in $checklistItems) {
+        Add-Member -InputObject $item -NotePropertyName Checklist -NotePropertyValue ""
+        Add-Member -InputObject $item.Result -NotePropertyName ManifestHash -NotePropertyValue "manifest"
+        Add-Member -InputObject $item.Result -NotePropertyName SnapshotManifestHash -NotePropertyValue "snapshot"
+    }
+    $script:checkRuns = 0
+    $script:failChecks = $true
+    function Invoke-FullRepositoryChecks {
+        $script:checkRuns++
+        if ($script:failChecks) { throw "injected check failure" }
+    }
+    function Assert-ReviewBlocked([string]$Reason, [scriptblock]$Action) {
+        try { & $Action }
+        catch { return }
+        throw "Publish review accepted: $Reason"
+    }
+    $global:publishChecklistOutputPath = Join-Path $fixtureDirectory "flow.txt"
+    $path = $global:publishChecklistOutputPath
+    $pair = @{ Items = $checklistItems; PublicRepository = "owner/repository" }
+    Assert-ReviewBlocked "failed preparation" { Invoke-PairReview @pair -Mode None }
+    if (Test-Path -LiteralPath $path) { throw "Failed checks created a checklist" }
+    Assert-ReviewBlocked "missing checklist" { Invoke-PairReview @pair -Mode Submit }
+    $script:failChecks = $false
+    Invoke-PairReview @pair -Mode None
+    $pending = Get-Content -LiteralPath $path -Raw -Encoding UTF8
+    if ($pending -notmatch '一括検査 SHA-256: [A-F0-9]{64}' -or $pending.Contains("最終確認語:") -or
+        [regex]::Matches($pending, '(?m)^- \[ \] ').Count -ne 4) { throw "Unexpected prepared checklist" }
+    Assert-ReviewBlocked "unchecked items" { Invoke-PairReview @pair -Mode Submit }
+    $checked = $pending.Replace("- [ ] ", "- [x] ").Replace("## v1.2.3", "## v1.2.3`nedited notes")
+    foreach ($invalid in @(
+        ($checked -replace '(?m)^- \[x\] 初回起動.*$', ''),
+        ($checked -replace '一括検査 SHA-256: .*', ''),
+        ($checked -replace '一括検査 SHA-256: ', '一括検査 SHA-256: F'),
+        ($checked -replace 'run_repo_checks.ps1 PASS', 'run_repo_checks.ps1 FAIL'),
+        ($checked -replace '## v1.2.3', '## v1.2.4'),
+        ($checked -replace 'owner/repository', 'owner/different')
+    )) {
+        Set-Content -LiteralPath $path -Value $invalid -Encoding UTF8 -NoNewline
+        Assert-ReviewBlocked "edited or incomplete checklist" { Invoke-PairReview @pair -Mode Submit }
+        if ((Get-Content -LiteralPath $path -Raw -Encoding UTF8) -cne $invalid) { throw "Rejected checklist changed" }
+    }
+    Set-Content -LiteralPath $path -Value $checked -Encoding UTF8 -NoNewline
+    foreach ($field in @("FullZipHash", "SnapshotTreeHash", "ManifestHash", "SnapshotManifestHash")) {
+        $original = $checklistItems[0].Result.$field
+        $checklistItems[0].Result.$field = "changed"
+        Assert-ReviewBlocked "changed $field" { Invoke-PairReview @pair -Mode Submit }
+        $checklistItems[0].Result.$field = $original
+    }
+    Assert-ReviewBlocked "wrong confirmation word" { Invoke-PairReview @pair -Mode Submit -ConfirmationWord wrong }
+    Assert-ReviewBlocked "unconfirmed resubmission" { Invoke-PairReview @pair -Mode Resubmit }
+    $notes = Invoke-PairReview @pair -Mode Submit
+    if ($notes -cne ("## v1.2.3" + [Environment]::NewLine + "edited notes")) { throw "Wrong submitted notes" }
+    $confirmed = Get-Content -LiteralPath $path -Raw -Encoding UTF8
+    if ([regex]::Matches($confirmed, '(?m)^最終確認語: LOCAL-PUBLISH-v1\.2\.3-[A-F0-9]{12}\r?$').Count -ne 1) {
+        throw "Missing final word"
+    }
+    Invoke-PairReview @pair -Mode Submit | Out-Null
+    Invoke-PairReview @pair -Mode Resubmit | Out-Null
+    if ((Get-Content -LiteralPath $path -Raw -Encoding UTF8) -cne $confirmed -or $script:checkRuns -ne 2) {
+        throw "Repeated review changed evidence or repeated repository checks"
+    }
+    $legacy = ($confirmed -replace '(?m)^一括検査 SHA-256: .*$', '') -replace '(?m)^2\. 一括検査.*$', '2. この JA/EN pair の確認文書を使って Confirm を実行する。'
+    Set-Content -LiteralPath $path -Value $legacy -Encoding UTF8 -NoNewline
+    Invoke-PairReview @pair -Mode Submit | Out-Null
+    if ((Get-Content -LiteralPath $path -Raw -Encoding UTF8) -cne $legacy) { throw "Legacy evidence changed" }
+    $global:publishChecklistOutputPath = Join-Path $fixtureDirectory "resume.txt"
+    Invoke-PairReview @pair -Mode Confirm
+    $resumed = Get-Content -LiteralPath $global:publishChecklistOutputPath -Raw -Encoding UTF8
+    Set-Content -LiteralPath $global:publishChecklistOutputPath -Value $resumed.Replace("- [ ] ", "- [x] ") -Encoding UTF8 -NoNewline
+    Invoke-PairReview @pair -Mode Confirm
+    if ($script:checkRuns -ne 3) { throw "Confirm must prepare only once" }
+
 }
 finally {
     Remove-Variable -Name publishChecklistOutputPath -Scope Global -ErrorAction SilentlyContinue

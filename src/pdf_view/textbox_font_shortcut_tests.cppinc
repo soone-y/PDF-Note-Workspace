@@ -1,0 +1,183 @@
+// Opt-in isolated PDF fixture only. Drives Ctrl(+Alt)+Plus/Minus through the
+// real main-loop handler; restores annotations, history, view and focus.
+bool RunPdfTextBoxFontShortcutProbe(HWND owner, std::wstring* trace, std::wstring* error) {
+    if (!owner || !g_hPdfView || !g_hAnnotList || g_pdf.kind != DocKind::Pdf || g_pdf.pages.empty() ||
+        g_pdf.editingText) {
+        if (error) *error = L"Text box font shortcut probe requires an idle PDF fixture.";
+        return false;
+    }
+    std::array<BYTE, 256> savedKeys{};
+    if (!GetKeyboardState(savedKeys.data())) return false;
+    struct Restore {
+        HWND owner;
+        std::array<BYTE, 256> keys;
+        HWND focus = GetFocus();
+        decltype(g_annots) annotations = g_annots;
+        decltype(g_annotUndo) undo = g_annotUndo, redo = g_annotRedo;
+        decltype(g_pendingAnnotStageCommands) pending = g_pendingAnnotStageCommands;
+        std::wstring target = g_pendingAnnotStageTargetPath;
+        bool valid = g_pendingAnnotStageCommandsValid, dirty = g_annotsDirty,
+            integrate = g_annotsNeedsIntegrate, historyDirty = g_annotHistoryDirty;
+        int autosave = g_config.autoSaveSeconds;
+        ToolMode tool = g_toolMode;
+        double scale = g_pdf.scale, x = g_pdf.scrollX, y = g_pdf.scrollY;
+        ~Restore() {
+            if (GetCapture() == g_hPdfView) ReleaseCapture();
+            CommitTextEditing(g_hPdfView, false);
+            SetKeyboardState(keys.data());
+            StopPdfZoomAnimation(g_hPdfView);
+            ApplyPdfScaleDirect(g_hPdfView, scale, POINT{0, 0}, true);
+            g_pdf.scrollX = x; g_pdf.scrollY = y;
+            g_annots = std::move(annotations); g_annotUndo = std::move(undo); g_annotRedo = std::move(redo);
+            g_pendingAnnotStageCommands = std::move(pending); g_pendingAnnotStageTargetPath = target;
+            g_pendingAnnotStageCommandsValid = valid; g_annotsDirty = dirty; g_annotsNeedsIntegrate = integrate;
+            g_annotHistoryDirty = historyDirty; g_config.autoSaveSeconds = autosave;
+            g_toolMode = tool;
+            ClearAnnotationSelection();
+            RefreshAnnotPanel();
+            UpdateToolbarUI(owner);
+            if (focus && IsWindow(focus)) SetFocus(focus);
+            InvalidateRect(g_hPdfView, nullptr, FALSE);
+        }
+    } restore{owner, savedKeys};
+    g_config.autoSaveSeconds = kAutoSaveModeOff;
+
+    auto keys = savedKeys;
+    const auto setModifiers = [&](bool ctrl, bool alt, bool shift) {
+        keys[VK_CONTROL] = keys[VK_LCONTROL] = ctrl ? 0x80 : 0;
+        keys[VK_RCONTROL] = 0;
+        keys[VK_MENU] = keys[VK_LMENU] = alt ? 0x80 : 0;
+        keys[VK_RMENU] = 0;
+        keys[VK_SHIFT] = keys[VK_LSHIFT] = shift ? 0x80 : 0;
+        keys[VK_RSHIFT] = keys[VK_LWIN] = keys[VK_RWIN] = 0;
+        return SetKeyboardState(keys.data()) != FALSE;
+    };
+    // Sends the key the way the main loop sees it, to the focused window.
+    const auto press = [&](HWND focus, UINT vk, bool ctrl, bool alt, bool shift) {
+        if (!setModifiers(ctrl, alt, shift)) return false;
+        if (GetFocus() != focus) SetFocus(focus);
+        MSG msg{};
+        msg.hwnd = focus;
+        msg.message = alt ? WM_SYSKEYDOWN : WM_KEYDOWN;
+        msg.wParam = vk;
+        msg.lParam = 1;
+        const bool handled = HandleMainPdfZoomShortcutInLoop(owner, msg);
+        StopPdfZoomAnimation(g_hPdfView);
+        setModifiers(false, false, false);
+        return handled;
+    };
+    int cases = 0;
+    std::wstring failed;
+    const auto check = [&](bool ok, const wchar_t* name) {
+        ++cases;
+        if (!ok && failed.empty()) failed = name;
+    };
+
+    Annotation box;
+    box.id = L"font-shortcut-box"; box.type = Annotation::Type::TextBox; box.pageIndex = 0;
+    box.x1 = 60; box.y1 = 140; box.x2 = 200; box.y2 = 110;
+    box.text = L"Size"; box.fontName = g_textFontName; box.fontPt = 12; box.color = RGB(0, 0, 0);
+    Annotation shape;
+    shape.id = L"font-shortcut-shape"; shape.type = Annotation::Type::Shape; shape.pageIndex = 0;
+    shape.shapeKind = ShapeKind::Rectangle; shape.shapeDrawMode = ShapeDrawMode::Fill;
+    shape.x1 = 60; shape.y1 = 260; shape.x2 = 160; shape.y2 = 200;
+    shape.color = RGB(20, 160, 40); shape.width = 2; shape.alpha = 1;
+    const auto reset = [&](ToolMode mode, int selected) {
+        CommitTextEditing(g_hPdfView, false);
+        g_annots = {box, shape}; g_annotUndo.clear(); g_annotRedo.clear();
+        g_toolMode = mode;
+        ClearAnnotationSelection();
+        RefreshAnnotPanel();
+        if (selected >= 0) SelectAnnotPanelAnnotationByIndex(selected);
+    };
+    const auto font = [] { return g_annots.empty() ? 0.0 : g_annots.front().fontPt; };
+
+    // Annotation list: the highlighted row is the target in every tool, and
+    // the list keeps focus so repeated presses continue on the same row.
+    for (ToolMode mode : {ToolMode::Select, ToolMode::TextBox, ToolMode::Freehand}) {
+        reset(mode, 0);
+        const bool handled = press(g_hAnnotList, VK_ADD, true, true, false);
+        check(handled && font() > 12.0 && g_annotUndo.size() == 1 && GetFocus() == g_hAnnotList &&
+              SendMessageW(g_hAnnotList, LB_GETCURSEL, 0, 0) == 0, L"list_row_enlarges");
+        press(g_hAnnotList, VK_OEM_MINUS, true, true, false);
+        check(std::abs(font() - 12.0) < 0.05 && g_annotUndo.size() == 2, L"list_row_shrinks");
+    }
+    // PDF pane: the box the toolbar shows as selected, else the highlighted
+    // row of the shown list (for example the box just created). A hidden list
+    // shows no selection, so it supplies no target.
+    reset(ToolMode::Select, 0);
+    check(press(g_hPdfView, VK_OEM_PLUS, true, true, false) && font() > 12.0, L"pdf_selected_box");
+    reset(ToolMode::TextBox, 0);
+    const LONG_PTR listStyle = GetWindowLongPtrW(g_hAnnotList, GWL_STYLE);
+    const bool listShown = (listStyle & WS_VISIBLE) != 0;
+    if (!listShown) ShowWindow(g_hAnnotList, SW_SHOWNA);
+    check(ResolveTextBoxFontShortcutTarget(g_hPdfView) == 0 &&
+          press(g_hPdfView, VK_ADD, true, true, false) && font() > 12.0 && g_annotUndo.size() == 1,
+          L"pdf_creation_tool_list_row");
+    reset(ToolMode::TextBox, 0);
+    ShowWindow(g_hAnnotList, SW_HIDE);
+    check(ResolveTextBoxFontShortcutTarget(g_hPdfView) == -1 &&
+          press(g_hPdfView, VK_ADD, true, true, false) && font() == 12.0 && g_annotUndo.empty(),
+          L"pdf_hidden_list_no_target");
+    if (listShown) ShowWindow(g_hAnnotList, SW_SHOWNA);
+    // No text box: consumed quietly, nothing changes.
+    reset(ToolMode::Select, 1);
+    check(ResizePdfOrSelectedTextBox(g_hPdfView, true) == TextBoxFontStepResult::NoTarget &&
+          press(g_hAnnotList, VK_ADD, true, true, false) && g_annots[1].type == Annotation::Type::Shape &&
+          g_annotUndo.empty(), L"non_text_row");
+    reset(ToolMode::Select, -1);
+    check(ResizePdfOrSelectedTextBox(g_hPdfView, true) == TextBoxFontStepResult::NoTarget && g_annotUndo.empty(),
+          L"no_selection");
+    // Limits are reported instead of silently recording nothing.
+    box.fontPt = 200;
+    reset(ToolMode::Select, 0);
+    check(ResizePdfOrSelectedTextBox(g_hPdfView, true) == TextBoxFontStepResult::AtLimit &&
+          font() == 200.0 && g_annotUndo.empty(), L"at_max");
+    box.fontPt = 4;
+    reset(ToolMode::Select, 0);
+    check(ResizePdfOrSelectedTextBox(g_hPdfView, false) == TextBoxFontStepResult::AtLimit &&
+          font() == 4.0 && g_annotUndo.empty(), L"at_min");
+    box.fontPt = 12;
+    // A drag in progress keeps the box unchanged.
+    reset(ToolMode::Select, 0);
+    SetCapture(g_hPdfView);
+    check(ResizePdfOrSelectedTextBox(g_hPdfView, true) == TextBoxFontStepResult::Busy &&
+          font() == 12.0 && g_annotUndo.empty(), L"busy_capture");
+    ReleaseCapture();
+    // Shift is part of typing + on some layouts: Ctrl and Ctrl+Alt agree.
+    reset(ToolMode::Select, -1);
+    double before = g_pdf.scale;
+    check(press(g_hPdfView, VK_OEM_PLUS, true, false, true) && g_pdf.scale > before, L"ctrl_shift_plus_zooms");
+    before = g_pdf.scale;
+    check(!press(g_hPdfView, VK_OEM_MINUS, true, false, true) && g_pdf.scale == before, L"ctrl_shift_minus_ignored");
+    reset(ToolMode::Select, 0);
+    before = g_pdf.scale;
+    check(press(g_hPdfView, VK_OEM_PLUS, true, true, true) && font() > 12.0 && g_pdf.scale == before,
+          L"ctrl_alt_shift_plus_font");
+    // Without Alt, the selected box is never resized: Ctrl+Plus zooms the PDF.
+    reset(ToolMode::Select, 0);
+    before = g_pdf.scale;
+    check(press(g_hPdfView, VK_ADD, true, false, false) && g_pdf.scale > before && font() == 12.0,
+          L"ctrl_plus_zooms_not_box");
+    // While editing, Ctrl+Alt zooms the PDF and leaves the edited text alone.
+    reset(ToolMode::Select, 0);
+    BeginTextEdit(g_hPdfView, 0, 80, g_pdf.pages[0].heightPt - 80, 80, 30, L"Edit", g_textFontName, 12);
+    SetFocus(g_hPdfView);
+    before = g_pdf.scale;
+    const double editFont = g_pdf.editFontPt;
+    check(g_pdf.editingText && press(g_hPdfView, VK_ADD, true, true, false) && g_pdf.scale > before &&
+          g_pdf.editFontPt == editFont && g_pdf.editingText && GetFocus() == g_hPdfView, L"editing_zooms_pdf");
+    // Ending an edit clears the remembered list selection too.
+    CommitTextEditing(g_hPdfView, false);
+    RefreshAnnotPanel();
+    check(SendMessageW(g_hAnnotList, LB_GETCURSEL, 0, 0) == LB_ERR, L"commit_clears_list_selection");
+
+    if (trace) *trace += L"pdf_textbox_font_shortcut:completed cases=" + std::to_wstring(cases) +
+                         L" valid=" + std::to_wstring(failed.empty()) + L"\n";
+    if (!failed.empty()) {
+        if (trace) *trace += L"pdf_textbox_font_shortcut:failed case=" + failed + L"\n";
+        if (error) *error = L"Ctrl+Alt+Plus/Minus did not target the visible text box or report its state.";
+        return false;
+    }
+    return true;
+}

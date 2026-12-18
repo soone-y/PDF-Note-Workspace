@@ -75,7 +75,27 @@ int main() {
         // A damaged nested value whose closing brace is left behind.
         const auto r = SalvageTopLevelObject("{\n  \"a\": {\"x\": 1,\n  },\n  \"b\": 2\n}\n");
         Check(Fields(r) == "b@4=2;", "fields after a damaged nested value are kept");
-        Check(Issues(r) == "U2:a;B3;", "damaged nested value and its leftover brace are located");
+        Check(Issues(r) == "U2:a;", "damaged nested value is skipped up to its closing brace");
+    }
+    {
+        // Keys inside a damaged multi-line value are not read as settings.
+        const auto object = SalvageTopLevelObject(
+            "{\n  \"a\": {\n    \"workspaceRoot\": \"C:/x\",\n    \"bad\": tru,\n    \"w\": 2\n  },\n  \"b\": 2\n}\n");
+        Check(Fields(object) == "b@7=2;" && Issues(object) == "U2:a;", "inner keys of a damaged object are skipped");
+        const auto array = SalvageTopLevelObject(
+            "{\n  \"list\": [\n    {\"noteFontPt\": 99},\n    oops\n  ],\n  \"b\": 2\n}\n");
+        Check(Fields(array) == "b@6=2;" && Issues(array) == "U2:list;", "inner lines of a damaged array are skipped");
+        // The closing brace is missing: the next key at the same indentation ends the value.
+        const auto open = SalvageTopLevelObject("{\n  \"a\": {\n    \"x\": tru,\n  \"b\": 2\n}\n");
+        Check(Fields(open) == "b@4=2;" && Issues(open) == "U2:a;", "an unclosed object ends at the next sibling key");
+        // On the first line no indentation tells the value apart: the file's
+        // last brace does not close it, so the following lines are still read.
+        const auto first = SalvageTopLevelObject("{\"a\": {\"x\": tru,\n  \"b\": 2,\n  \"c\": 3\n}\n");
+        Check(Fields(first) == "b@2=2;c@3=3;" && Issues(first) == "U1:a;",
+              "an unclosed value on the first line does not swallow later fields");
+        // A string cut by a line break inside the damaged value does not hide the rest.
+        const auto cut = SalvageTopLevelObject("{\n  \"a\": {\n    \"x\": \"cut\n  },\n  \"b\": 2\n}\n");
+        Check(Fields(cut) == "b@5=2;" && Issues(cut) == "U2:a;", "a string cut by a line break ends at the line");
     }
     {
         // A damaged occurrence followed by a readable one of the same key.

@@ -159,6 +159,9 @@ OfficeWorkerStaticContractTests = load_module(
 UnityFragmentDeclarationTests = load_module(
     "unity_fragment_declaration_tests", "tests/python/test_unity_fragment_declarations.py"
 ).UnityFragmentDeclarationTests
+UnsavedNoteReservationTests = load_module(
+    "unsaved_note_reservation_tests", "tests/python/test_unsaved_note_reservation.py"
+).UnsavedNoteReservationTests
 BackgroundAppTests = load_module(
     "background_app_tests", "tests/python/test_background_app.py"
 ).BackgroundAppTests
@@ -1172,12 +1175,15 @@ class AnnotationToolPolicyTests(unittest.TestCase):
             "ID_FILE_REMOVE_TEMP_EXTERNAL_LECTURE": "menu.common.delete",
             "ID_OP_RENAME_PDF": "menu.common.pdf",
             "ID_OP_RENAME_NOTE": "menu.common.note",
+            "ID_OP_RENAME_LECTURE": "menu.common.lecture",
+            "ID_OP_RENAME_SESSION": "menu.common.session",
             "ID_OP_MOVE_PDF": "menu.common.pdf",
             "ID_OP_MOVE_NOTE": "menu.common.note",
             "ID_VIEW_CLOSE_PDF": "menu.common.pdf",
             "ID_VIEW_CLOSE_NOTE": "menu.common.note",
             "ID_FILE_CLOSE": "menu.file.close",
             "ID_VIEW_PDF_SINGLE_PAGE_MODE": "menu.scroll.page_display",
+            "ID_VIEW_PDF_FILL_PAGE_GAPS": "menu.scroll.fill_page_gaps",
             "ID_FILE_SAVE_ALL": "menu.save.work",
             "ID_OP_STAGE_MANAGE": "menu.save.review_diffs",
             "ID_FILE_RESTORE_BACKUP": "menu.common.restore",

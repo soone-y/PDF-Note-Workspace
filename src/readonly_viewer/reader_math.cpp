@@ -10,6 +10,10 @@
 #include "math/math_render.h"
 #include "note/note_model.h"
 #include "note/note_parser.h"
+#include "note/note_markup_color.h"
+#include "note/note_render_source_plan.h"
+#include "note/note_syntax_snapshot.h"
+#include "note/note_text_core.h"
 #include "readonly_viewer/reader_chrome.h"
 
 namespace readonly_viewer {
@@ -105,6 +109,98 @@ private:
     return true;
 }
 
+constexpr COLORREF kReaderLink = RGB(24, 69, 91);
+
+enum class ColorMode { Inherit, Explicit, HighContrast };
+struct ResolvedColor { ColorMode mode = ColorMode::Inherit; COLORREF value = 0; };
+
+[[nodiscard]] ResolvedColor ResolveColor(std::wstring_view value) {
+    const auto parsed = note::ResolveNoteMarkupColor(value);
+    if (parsed.kind == note::NoteMarkupColorKind::HighContrast) return {ColorMode::HighContrast, 0};
+    if (parsed.kind != note::NoteMarkupColorKind::Explicit) return {};
+    return {ColorMode::Explicit, RGB((parsed.rgb >> 16) & 0xff, (parsed.rgb >> 8) & 0xff, parsed.rgb & 0xff)};
+}
+
+[[nodiscard]] COLORREF ContrastFor(COLORREF colour) {
+    const int luma = (GetRValue(colour) * 299 + GetGValue(colour) * 587 + GetBValue(colour) * 114) / 1000;
+    return luma >= 128 ? RGB(0, 0, 0) : RGB(255, 255, 255);
+}
+
+// Same decoration rules as the main note painter (ResolvePaintRunStyle), with
+// the reader's paper and ink in place of the editor theme.
+void ResolveRunStyle(const note::NoteRenderSourceRun& source, ReaderInlineRun* run) {
+    ResolvedColor text, back;
+    bool linkAccent = false;
+    for (const auto& attribute : source.styles) {
+        switch (attribute.kind) {
+        case note::StyleKind::TextColor: text = ResolveColor(attribute.value); break;
+        case note::StyleKind::BackgroundColor: back = ResolveColor(attribute.value); break;
+        case note::StyleKind::Bold: run->style |= TextStyleBold; break;
+        case note::StyleKind::Italic: run->style |= TextStyleItalic; break;
+        case note::StyleKind::Strike: run->style |= TextStyleStrike; break;
+        case note::StyleKind::Underline:
+        case note::StyleKind::LinkUnderline: run->style |= TextStyleUnderline; break;
+        case note::StyleKind::LinkAccent: linkAccent = true; break;
+        default: break;
+        }
+    }
+    if (text.mode == ColorMode::Explicit) run->textColor = text.value;
+    if (back.mode == ColorMode::Explicit) run->backColor = back.value;
+    if (text.mode == ColorMode::HighContrast && back.mode == ColorMode::HighContrast) {
+        run->backColor = GetSysColor(COLOR_HIGHLIGHT);
+        run->textColor = GetSysColor(COLOR_HIGHLIGHTTEXT);
+    } else if (back.mode == ColorMode::HighContrast) {
+        run->backColor = ContrastFor(text.mode == ColorMode::Explicit ? text.value : reader_next::kPaper);
+        if (text.mode != ColorMode::Explicit) run->textColor = ContrastFor(run->backColor);
+    } else if (text.mode == ColorMode::HighContrast) {
+        run->textColor = ContrastFor(back.mode == ColorMode::Explicit ? back.value : reader_next::kPaper);
+    }
+    if (linkAccent) run->textColor = kReaderLink;
+}
+
+[[nodiscard]] std::vector<ReaderInlineRun> CollectInlineRuns(const std::wstring& fileName, const std::wstring& text) {
+    std::vector<ReaderInlineRun> runs;
+    note::NoteTextCore core;
+    note::NoteMetadata meta;
+    meta.file_name = fileName;
+    core.Reset(note::NoteId{1}, meta, text, 1, 1);
+    std::shared_ptr<const note::NoteSyntaxSnapshot> syntax;
+    std::shared_ptr<const note::NoteRenderSourcePlan> plan;
+    if (note::NoteSyntaxSnapshot::BuildFromTextCore(core, note::NoteContentKind::Markdown, &syntax) !=
+            note::NoteSyntaxSnapshotBuildResult::Built || !syntax ||
+        note::NoteRenderSourcePlan::Build(syntax, &plan) != note::NoteRenderSourcePlanBuildResult::Built ||
+        !plan || !plan->valid()) return {};
+    note::NoteRenderSourceLinePlan line;
+    for (size_t index = 0; index < plan->line_count(); ++index) {
+        if (!plan->ResolveLine({index}, &line)) return {};
+        for (const auto& source : line.runs) {
+            const size_t start = source.source_span.start.value;
+            const size_t end = source.source_span.end.value;
+            if (end <= start) continue;
+            // The reader walks runs in source order; anything else is not a plan it can trust.
+            if (end > text.size() || (!runs.empty() && start < runs.back().end)) return {};
+            ReaderInlineRun run;
+            run.start = start;
+            run.end = end;
+            run.displayStart = std::clamp(source.display_source_span.start.value, start, end);
+            run.displayEnd = std::clamp(source.display_source_span.end.value, run.displayStart, end);
+            run.decodeEscapes = source.decodes_markdown_escapes;
+            switch (source.kind) {
+            case note::NoteRenderSourceRunKind::HiddenSyntax: run.kind = ReaderInlineRun::Kind::Hidden; break;
+            case note::NoteRenderSourceRunKind::InlineMath:
+            case note::NoteRenderSourceRunKind::BlockMath: run.kind = ReaderInlineRun::Kind::Math; break;
+            case note::NoteRenderSourceRunKind::InlineCode: run.style |= TextStyleCode; break;
+            case note::NoteRenderSourceRunKind::LinkText:
+            case note::NoteRenderSourceRunKind::ImageAltText: run.style |= TextStyleLink; break;
+            default: break;
+            }
+            ResolveRunStyle(source, &run);
+            runs.push_back(run);
+        }
+    }
+    return runs;
+}
+
 } // namespace
 
 std::shared_ptr<ReaderMathSet> CollectReaderMath(const std::wstring& fileName, const std::wstring& text,
@@ -116,6 +212,13 @@ std::shared_ptr<ReaderMathSet> CollectReaderMath(const std::wstring& fileName, c
         const note::NoteDocument document = source == ReaderMathSource::TeX
             ? note::ParseTeXMathDocument(model) : note::ParseNoteDocument(model);
         if (source == ReaderMathSource::Note && note::NoteDocumentHasFatalParseFailure(document)) return set;
+        if (source == ReaderMathSource::Note) {
+            try {
+                set->inlineRuns = CollectInlineRuns(fileName, text);
+            } catch (...) {
+                set->inlineRuns.clear();
+            }
+        }
         std::vector<const note::MathSpan*> ordered;
         for (const auto& span : document.math_spans) ordered.push_back(&span);
         std::stable_sort(ordered.begin(), ordered.end(), [](const note::MathSpan* a, const note::MathSpan* b) {

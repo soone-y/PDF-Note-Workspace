@@ -453,7 +453,12 @@ static void CreateChildren(HWND hWnd) {
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
         0, 0, 160, 24, g_hPdfToolbar,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_TOOL_TEXT_VERTICAL)), g_hInst, nullptr);
-    SyncToolbarTextWritingMode();
+    g_hChkTextGrid = CreateWindowExW(0, L"BUTTON",
+        localization::Text(L"annotation.inspector.text_grid").c_str(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        0, 0, 160, 24, g_hPdfToolbar,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_TOOL_TEXT_GRID)), g_hInst, nullptr);
+    SyncToolbarTextLayoutOptions();
     g_hChkTextAutoWrap = CreateWindowExW(0, L"BUTTON",
                                          localization::Text(L"ui.layout.d06972780232").c_str(),
                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
@@ -524,6 +529,7 @@ static void CreateChildren(HWND hWnd) {
     SetUIFont(g_hRadioTextReadableBackgroundInverted);
     SetUIFont(g_hChkTextAutoWrap);
     SetUIFont(g_hChkTextVertical);
+    SetUIFont(g_hChkTextGrid);
     SetUIFont(g_hChkPanMouseWheelZoom);
     SetUIFont(g_hComboWidth);
     SetUIFont(g_hComboMarkerAlpha);

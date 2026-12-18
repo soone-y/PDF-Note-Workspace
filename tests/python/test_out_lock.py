@@ -26,7 +26,13 @@ class OutLockTests(unittest.TestCase):
                   f"Set-Content -LiteralPath '{ready}' -Value ok; Start-Sleep -Seconds {seconds}; Exit-OutLock $l")
         process = subprocess.Popen([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.addCleanup(lambda: process.poll() is None and process.kill())
+        def close_holder():
+            # Close both pipes and reap the child even if a check failed early.
+            with process:
+                if process.poll() is None:
+                    process.kill()
+
+        self.addCleanup(close_holder)
         deadline = time.time() + 30
         while not ready.exists():
             if process.poll() is not None:

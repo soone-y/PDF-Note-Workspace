@@ -41,6 +41,7 @@ WorkspaceConfig DefaultWorkspaceConfig() {
     cfg.pdfFlowMode = L"v_ttb";
     cfg.pdfBitmapBudgetMiB = kPdfBitmapBudgetMiBDefault;
     cfg.pdfSinglePageMode = false;
+    cfg.pdfFillPageGaps = false;
     cfg.showPdfPageOverlay = true;
     cfg.showPdfZoomOverlay = true;
     cfg.emptyViewGuideMode = 0;
@@ -148,6 +149,7 @@ WorkspaceConfig DefaultWorkspaceConfig() {
     cfg.textBoxReadableBackgroundInverted = g_textBoxReadableBackgroundInverted;
     cfg.textBoxAutoWrap = g_textBoxAutoWrap;
     cfg.textBoxVertical = g_textBoxVertical;
+    cfg.textBoxGrid = g_textBoxGrid;
     annot_tool_styles::SaveForNewWorkspace(cfg);
     const auto& lineStyles = line_tool_styles::Current();
     cfg.lineToolsShareStyle = true;

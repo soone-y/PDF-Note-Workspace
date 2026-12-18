@@ -24,6 +24,8 @@
 #include "note/note_identity_store.h"
 #include "note/note_persistence.h"
 #include "note/note_workspace_service.h"
+#include "core/app_core.h"
+#include "workspace/file_labels.h"
 #include "workspace/workspace_actions.h"
 #include "workspace/workspace_write_lock.h"
 #include "recovery/stage_recovery.h"
@@ -47,6 +49,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 
@@ -72,6 +75,9 @@ ULONGLONG g_noteStageLastEditTick = 0;
 int g_noteStagePersistedCharCount = 0;
 bool g_noteStagePersistedCharCountKnown = false;
 std::wstring g_lastNoteTextEncodingError;
+// Notes listed before their file exists: created by the first keystroke or
+// found as a checkpoint whose original was never written.
+std::unordered_set<std::wstring> g_unsavedNewNoteKeys;
 
 struct PreparedNoteStageSnapshot {
   std::wstring targetPath;
@@ -508,6 +514,17 @@ std::wstring DefaultDeferredNoteBaseName() {
                                   localization::Text(L"file_output.default_note_suffix"));
 }
 
+void SyncNoteListEntryForPath(HWND owner, const std::wstring &notePath);
+
+void NotifyDeferredNoteCreated(const std::filesystem::path &notePath) {
+  // The first keystroke chose a file name for the user. Say so quietly near
+  // the input; the file itself is written only by Save Work.
+  ShowSoftNotice(g_hMainWnd,
+                 localization::Format(L"file_output.note.auto_created",
+                                      {{L"name", notePath.filename().wstring()}}),
+                 SoftNoticeKind::Info);
+}
+
 std::filesystem::path
 ResolveDeferredCurrentNotePath(std::wstring *outErr = nullptr) {
   if (outErr)
@@ -563,8 +580,12 @@ ResolveDeferredCurrentNotePath(std::wstring *outErr = nullptr) {
       const auto known = note::FindRuntimeNoteIdentityPath(candidate.wstring());
       if (known && note::RuntimeNoteWorkspaceService().FindKernel(*known)) continue;
       if (!BindDeferredNoteEditorToPath(candidate.wstring(), outErr)) return {};
-      SyncLeftPaneSelection();
+      // List the new note at once so it stays reachable after a switch even
+      // though no file exists until Save Work integrates its checkpoint.
+      g_unsavedNewNoteKeys.insert(NormalizePathKey(candidate.wstring()));
+      SyncNoteListEntryForPath(g_hMainWnd, candidate.wstring());
       RefreshDirtyUi(g_hMainWnd);
+      NotifyDeferredNoteCreated(candidate);
       return candidate;
     }
   }
@@ -585,36 +606,40 @@ bool EnsureCurrentNotePathForStageImpl(HWND owner) {
   return false;
 }
 
-void AddIntegratedCurrentNoteToListIfNeeded(HWND owner,
-                                            const std::wstring &notePath) {
-  if (notePath.empty() ||
-      NormalizePathKey(notePath) != NormalizePathKey(g_currentNotePath)) {
+// Keeps the current note listed (a new note has no file until Save Work) and
+// refreshes labels once an unsaved new note has been written.
+void SyncNoteListEntryForPath(HWND owner, const std::wstring &notePath) {
+  if (notePath.empty())
     return;
-  }
   const std::wstring noteKey = NormalizePathKey(notePath);
+  bool listed = false;
   for (const auto &entry : g_noteFiles) {
     if (NormalizePathKey(entry.path) == noteKey) {
-      SyncLeftPaneSelection();
-      return;
+      listed = true;
+      break;
     }
   }
-
-  g_noteFiles.push_back({notePath, false});
-  std::sort(g_noteFiles.begin(), g_noteFiles.end(),
-            [](const FileEntry &lhs, const FileEntry &rhs) {
-              return std::filesystem::path(lhs.path).filename().wstring() <
-                     std::filesystem::path(rhs.path).filename().wstring();
-            });
+  if (!listed) {
+    if (noteKey != NormalizePathKey(g_currentNotePath))
+      return;
+    g_noteFiles.push_back({notePath, false});
+    std::sort(g_noteFiles.begin(), g_noteFiles.end(),
+              [](const FileEntry &lhs, const FileEntry &rhs) {
+                return std::filesystem::path(lhs.path).filename().wstring() <
+                       std::filesystem::path(rhs.path).filename().wstring();
+              });
+  }
 
   if (g_hNoteList) {
+    const LRESULT top = SendMessageW(g_hNoteList, LB_GETTOPINDEX, 0, 0);
     SendMessageW(g_hNoteList, LB_RESETCONTENT, 0, 0);
-    for (const auto &entry : g_noteFiles) {
-      const std::wstring label =
-          std::filesystem::path(entry.path).filename().wstring();
+    for (const auto &label : FileDisplayLabelsForPaths(g_noteFiles)) {
       SendMessageW(g_hNoteList, LB_ADDSTRING, 0,
                    reinterpret_cast<LPARAM>(label.c_str()));
     }
     ui::UpdateListBoxHorizontalExtent(g_hNoteList);
+    if (top > 0)
+      SendMessageW(g_hNoteList, LB_SETTOPINDEX, static_cast<WPARAM>(top), 0);
   }
   SyncLeftPaneSelection();
   RefreshMainWindowUiState(owner ? owner : g_hMainWnd);
@@ -2576,9 +2601,13 @@ bool DiscardDeferredEmptyNotePersistenceIfNeeded(HWND owner,
 
   const std::wstring noteKey =
       NormalizePathKey(std::filesystem::path(notePath));
-  for (const auto &entry : g_noteFiles) {
-    if (NormalizePathKey(std::filesystem::path(entry.path)) == noteKey) {
-      return false;
+  // A listed note keeps an emptied checkpoint unless it is an unsaved new
+  // note: emptying that one simply means nothing needs to be created.
+  if (!g_unsavedNewNoteKeys.count(noteKey)) {
+    for (const auto &entry : g_noteFiles) {
+      if (NormalizePathKey(std::filesystem::path(entry.path)) == noteKey) {
+        return false;
+      }
     }
   }
 
@@ -2641,6 +2670,8 @@ bool AnnotationCompareEqual(const Annotation &a, const Annotation &b) {
   if (a.fontName != b.fontName)
     return false;
   if (a.writingMode != b.writingMode)
+    return false;
+  if (a.textGrid != b.textGrid)
     return false;
   if (a.contentRotation != b.contentRotation)
     return false;
@@ -3639,7 +3670,7 @@ bool IntegrateStageMetaToDestination(HWND owner, const StageMeta &meta,
   } else if (meta.kind == file_output::StagedDiffKind::Note &&
              NormalizePathKey(meta.targetPath) ==
                  NormalizePathKey(g_currentNotePath)) {
-    AddIntegratedCurrentNoteToListIfNeeded(owner, meta.targetPath);
+    SyncNoteListEntryForPath(owner, meta.targetPath);
     RefreshCurrentNoteFileSnapshot();
     ClearCurrentNoteUndoHistory();
   }
@@ -3836,7 +3867,7 @@ void CleanupIntegratedStageOnUiThread(
   if (meta.kind == file_output::StagedDiffKind::Clrop) {
     InvalidateAnnotHistoryForPath(meta.destPath.wstring());
   } else if (meta.kind == file_output::StagedDiffKind::Note) {
-    AddIntegratedCurrentNoteToListIfNeeded(g_hMainWnd, meta.targetPath);
+    SyncNoteListEntryForPath(g_hMainWnd, meta.targetPath);
     RefreshCurrentNotePersistenceIdentity(meta.targetPath);
   }
 }
@@ -4071,6 +4102,46 @@ bool ConsolidatePdfAnnotationSidecars(const std::filesystem::path& pdf) noexcept
 
 bool EnsureCurrentNotePathForStage(HWND owner) {
   return EnsureCurrentNotePathForStageImpl(owner);
+}
+
+bool IsNotePathReservedByUnsavedWork(const std::filesystem::path &candidate) {
+  if (candidate.empty())
+    return false;
+  if (NoteCandidateHasStageConflict(candidate))
+    return true;
+  // Every switch checkpoints a typed note, so only the current editor can
+  // hold unsaved text without a checkpoint.
+  return !g_currentNotePath.empty() &&
+         NormalizePathKey(candidate.wstring()) ==
+             NormalizePathKey(g_currentNotePath);
+}
+
+std::vector<std::wstring>
+ListUnsavedNewNotePathsUnder(const std::filesystem::path &root) {
+  std::vector<std::wstring> out;
+  if (root.empty())
+    return out;
+  std::unordered_set<std::wstring> seen;
+  auto consider = [&](const std::wstring &value) {
+    if (value.empty())
+      return;
+    const std::filesystem::path path(value);
+    if (!IsNoteFile(path) || !IsPathUnderRoot(path, root))
+      return;
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec) || ec)
+      return;
+    const std::wstring key = NormalizePathKey(value);
+    if (!seen.insert(key).second)
+      return;
+    g_unsavedNewNoteKeys.insert(key);
+    out.push_back(value);
+  };
+  for (const auto &meta : LoadAllStageMeta(StagedDiffKind::Note))
+    consider(meta.targetPath);
+  if (g_noteDirty || g_noteNeedsIntegrate)
+    consider(g_currentNotePath);
+  return out;
 }
 
 bool SaveNoteFile(HWND owner) {
@@ -5129,6 +5200,40 @@ CompleteBackgroundSaveAndIntegrateTransaction(HWND owner, void *rawResult) {
     }
   }
   return completion;
+}
+
+bool IsExportStateStable(std::uint64_t expectedRevision) {
+  if (IsSaveTransactionRunning() || IsSaveOperationInProgress() ||
+      g_pdf.editingText || g_pdf.imeComposing || IsNoteImeComposing() ||
+      g_noteDirty || g_annotsDirty || g_noteNeedsIntegrate ||
+      g_annotsNeedsIntegrate || CurrentNoteEditorIsModified())
+    return false;
+
+  // ListStagedDiffEntries intentionally skips unreadable metadata and missing
+  // partners. Check for remaining checkpoints and journal segments without
+  // opening, adopting or deleting any recovery data.
+  for (const auto &dir : {StageDir(StagedDiffKind::Note), StageDir(StagedDiffKind::Clrop),
+                          NoteJournalDir(), AnnotJournalDir(), NoteStateDir()}) {
+    if (dir.empty()) continue;
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec)) {
+      if (ec) return false;
+      continue;
+    }
+    std::filesystem::directory_iterator it(dir, ec), end;
+    while (!ec && it != end) {
+      const auto &path = it->path();
+      const auto name = path.filename().wstring();
+      if (path.extension() == L".stage" || !OwnFileOfMeta(path).empty() ||
+          ParseNoteJournalSegmentPath(path) || ParseNoteEditJournalSegmentPath(path) ||
+          ParseAnnotJournalSegmentPath(path) ||
+          (name.rfind(L"notes_", 0) == 0 && path.extension() == L".state"))
+        return false;
+      it.increment(ec);
+    }
+    if (ec) return false;
+  }
+  return CurrentEditRevision() == expectedRevision;
 }
 
 bool HasAnyStagedDiffs() { return !ListStagedDiffEntries().empty(); }

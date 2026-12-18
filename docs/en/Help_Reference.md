@@ -62,7 +62,7 @@ At 100 MB or more, the application asks before starting. Notices distinguish 100
 
 ### Create a note or remove an empty note
 
-Select a session and use **New Note** or **File > Create > Note**. Enter a name and choose a format; the note opens for typing. The default is `.clro`. Change it to `.clro`, `.md`, `.txt` or `.csv` under **Settings > Note > Files** or the creation button's context menu. This changes future creation only. Typing with a session open and no note selected also creates a note in that default format.
+Select a session and use **New Note** or **File > Create > Note**. Enter a name and choose a format; the note opens for typing. The default is `.clro`. Change it to `.clro`, `.md`, `.txt` or `.csv` under **Settings > Note > Files** or the creation button's context menu. This changes future creation only. Typing with a session open and no note selected also creates a note in that default format and briefly shows its name near the input. That note becomes a file only at Save Work (`Ctrl+S`); until then the note list shows it marked "(unsaved)". Switching to another note or session keeps its text protected, and you can reopen it from the list. **New Note** never reuses the name of such an unsaved note.
 
 Use `.clro` or `.md` for formatted notes, `.txt` or `.csv` for plain text. CSV has no spreadsheet processing. Delete an empty `.clro` from the file-list context menu. After clearing an existing note, save and wait for completion before deleting it. A newly created empty note can be deleted immediately. A BOM-only file counts as empty; spaces and line breaks count as body text and are retained.
 
@@ -73,6 +73,8 @@ Right-click an item in the lecture, session, PDF or note list to show it directl
 Right-click a file in the PDF or note list and choose **Pin** to keep it in the list with a **[Pinned]** label. You can open that file from the list after switching lectures or sessions. Pins belong to each workspace. Choose **Unpin** to release one; pins are cleared when the application closes. Pinning and unpinning leave the source file unchanged. Pins from another session are excluded from that session's automatic file opening. File pins follow renames, moves and undo operations performed in the app.
 
 Sessions also offer **Pin**. Their labels show **[Pinned] Original lecture / Session**. Selecting one from another lecture navigates to its original lecture and session. Open it first before changing or deleting a session shown under another lecture. **Unpin** only releases the list pin and keeps the folder and its contents. Session pins belong to each workspace and are cleared when the application closes. Renaming a lecture or session in the app updates pins beneath it; deleting one releases those pins. Opening a pinned session that was moved or deleted externally is refused: unpin it and select the correct session again.
+
+Right-click a lecture and choose **Open in addition** to pin all of its sessions into the session list while the current lecture stays open. Each shows **[Pinned] Original lecture / Session**, so you can tell where it came from. Right-click a session and choose **Open in addition** to pin its PDFs and notes into the file lists; each name is followed by **(Original session)**, or **(Original lecture / Session)** when it belongs to another lecture. The lecture or session already open does not show this item. Use **Unpin** on each item to remove it. Both only add list entries and never change folders or files.
 
 When items in a list share a name, the app omits the folders they share at the start of their paths and shows the remaining parent path after the name. For example, `Materials\Spring\Math` and `Materials\Fall\Math` appear as `Math [Spring]` and `Math [Fall]`. `[.]` marks an item directly inside the shared folder.
 
@@ -151,7 +153,7 @@ Open a PDF from the current session's PDF list. Select the note separately to re
 
 Use **View > Page** for first, previous, next, last or a page number (`Ctrl+G`). Numbers start at 1. **View > Zoom** lets you enter a percentage, return to 100%, or fit the current page (`Ctrl+E`), which adjusts both zoom and position. Ctrl+wheel changes zoom. These affect viewing rather than PDF contents.
 
-Under **View > Scroll**, choose top-to-bottom, bottom-to-top, right-to-left or left-to-right page progression, and single/continuous page display. A single page helps concentrate on one sheet; continuous display lets you read across page boundaries. **View > Left column** frees space by hiding workspace lists. Readability is a display aid for low-contrast PDF text, not an edit to its original text.
+Under **View > Scroll**, choose top-to-bottom, bottom-to-top, right-to-left or left-to-right page progression, and single/continuous page display. A single page helps concentrate on one sheet; continuous display lets you read across page boundaries. **View > Scroll > Close Gaps Between Pages** removes the spacing between pages in continuous display so that content spanning pages reads as one strip; the current position is kept and the choice is remembered. It does not affect single-page display or the PDF itself. **View > Left column** frees space by hiding workspace lists. Readability is a display aid for low-contrast PDF text, not an edit to its original text.
 
 ### PDF page rotation
 
@@ -163,7 +165,7 @@ New text, math and shapes are upright on the current screen and stay attached to
 
 Rotations use four clockwise quarter-turn states, stored in the workspace's `__pdf_note_workspace__/__recent__/pdf_view_positions.txt`. Older records without rotations use zero additional rotation. Rotation data with a different page count is not applied. Read or write failures preserve the existing record and failed saves are reported.
 
-The PDF export dialog's **Keep page rotation** checkbox starts ON. It captures each page's view angle when the export setting is added; queued and merged exports retain those angles. Turn it OFF to export in the original PDF orientation. Width and height refer to the selected output orientation. Quick PDF also defaults to ON. Change this checkbox and select **Set as Quick PDF** to save its ON/OFF preference. The angles themselves are not saved; Quick PDF uses the view angles at the time of export. PNG retains the original PDF orientation.
+The PDF export dialog's **Keep page rotation** checkbox starts ON. It uses each page's view angle at export time. Turn it OFF to export in the original PDF orientation. Width and height refer to the selected output orientation. Quick PDF also defaults to ON. Change this checkbox and select **Set as Quick PDF** to save its ON/OFF preference. The angles themselves are not saved; Quick PDF uses the view angles at the time of export. PNG retains the original PDF orientation.
 
 ### PDF scrolling
 
@@ -185,13 +187,15 @@ Right-click in the PDF pane to find copy and selection commands and **Annotation
 
 On PNG, JPG, and JPEG images, you can add text boxes, ink, shapes, and free marker strokes, and use the eraser. Use a free marker to highlight words in the image. Saving creates an annotation file next to the original, such as `photo.png.clrop`, `photo.jpg.clrop`, or `photo.jpeg.clrop`. Reopen the image to edit its saved annotations. Keep the two files together when moving or sharing them outside the app.
 
+Ink, free marker, line, arrow, wave, and shape strokes are not created when the button is released within about 0.25 seconds and the pointer stayed close to where it started (under about 8 pixels at 100% display scaling). This keeps touchpad taps and accidental short drags from leaving dot-like annotations. To draw a small mark on purpose, take 0.25 seconds or longer; it is kept however short it is.
+
 Annotations are stored in the PDF's same-named `.clrop`, leaving the PDF original unchanged. Ctrl+S saves work; output creates a separate shareable result. Save failures and recoverable drafts are covered by [Saving and Recovery](Save_and_Recovery.md).
 
 ### Select, pan and magnify
 
 **Select** drags a text selection in PDF text; Ctrl+C copies it. This creates no annotation. A scanned page needs a free marker for its image-only lettering. Use the annotation list when selecting a saved annotation.
 
-In the main app, use **Select** or **Pan** and hover over a link embedded in the PDF to see its URL. Triple-click the linked area to copy the full URL when the PDF allows copying. This works for links attached to text or images.
+In the main app, use **Select** or **Pan** and hover over a link embedded in the PDF to see its URL. If the URL is too long to fit, keep the pointer still and use the mouse wheel to scroll through it. Triple-click the linked area to copy the full URL when the PDF allows copying. This works for links attached to text or images.
 
 Turn on **Settings > Allow Browser Handoff** to right-click an HTTP or HTTPS link and choose **Open in Browser**. The setting is off by default and also applies to the read-only viewer in the same folder.
 
@@ -199,21 +203,23 @@ Turn on **Settings > Allow Browser Handoff** to right-click an HTTP or HTTPS lin
 
 ### Text boxes
 
-Use **Vertical** in the annotation toolbar to write downward, with columns progressing from right to left. It also applies to a selected or edited box, preserving the editing position and supporting Undo/Redo. An explicit toggle saves the default for new boxes. Selecting a box temporarily shows its direction while retaining that creation default. The annotation list's **Edit** dialog also offers writing direction. Reediting and saving retain the direction. With a Japanese font that provides vertical glyphs, punctuation sits at the upper right of its cell, brackets, the prolonged sound mark, wave dash and ellipsis turn to the vertical direction, and small kana shift toward the upper right. Japanese line-breaking rules keep punctuation, closing brackets, small kana and the prolonged sound mark from starting a column and opening brackets from ending one, by moving the preceding character to the next column. Half-width Latin letters and digits remain upright in individual cells. Horizontal groups within vertical text and ruby are not supported. PDF output preserves the appearance as an image annotation, without character-level editing in other PDF applications.
+Use **Vertical** in the annotation toolbar to write downward, with columns progressing from right to left. While a box is being edited or is selected, including a box just placed with no text yet, the toggle applies only to that box and leaves the default for new boxes unchanged. Background assistance works the same way. Editing preserves the insertion position, and Undo/Redo reverts direction or background assistance. A toggle made with no box edited or selected saves the default for new boxes. Selecting a box shows its own settings. The annotation list's **Edit** dialog also offers writing direction. Reediting and saving retain the direction. With a Japanese font that provides vertical glyphs, punctuation sits at the upper right of its cell, brackets, the prolonged sound mark, wave dash and ellipsis turn to the vertical direction, and small kana shift toward the upper right. Line breaking follows Japanese manuscript paper: a column may break between any two characters, and no character is moved ahead to the next column. A wrapping column keeps its last cell free so that punctuation or closing brackets that would start the next column (up to two, as in `。」`) stay there. Small kana and the prolonged sound mark may start a column. A vertical box created before this rule that would not fit is drawn using every cell of each column, and reediting resizes it to the current rule. Half-width Latin letters and digits remain upright in individual cells. Horizontal groups within vertical text and ruby are not supported. PDF output preserves the appearance as an image annotation, without character-level editing in other PDF applications.
+
+Turn on **Manuscript grid** in the annotation toolbar to place characters on an even grid like Japanese manuscript paper. Each full-width character takes a square the size of the font, a half-width space takes half a square, and Latin letters and digits keep the font's widths. Lines (columns in vertical text) are 1.5 font sizes apart whatever the font. It combines with Vertical. Like Vertical, it applies only to the box being edited or selected, if any, and otherwise to the default for new boxes. Boxes with it off keep the font's own widths and line height. Grid boxes are exported to PDF as images, like vertical boxes.
 
 Choose Text and click on the page, then type. Enter adds a line. Ctrl+Enter or clicking outside the box confirms editing. Esc also confirms and ends editing; use Undo to reverse a change. Finish IME composition before commands. Click an existing box with Text to reedit it. Near its top and bottom edges, an excluded strip prevents reediting; an insertion caret indicates an eligible position. The top strip is 10% of box height, capped at 31% of a line in its font. The bottom uses the same limit, with the editable area extended downward by up to one screen pixel within the box.
 
-While editing in the PDF pane, press a `Ctrl+digit` assigned to an annotation tool to commit the text box and select that tool. Selecting Text again also ends editing.
+While editing in the PDF pane, press an assigned `Ctrl+digit` or its reverse shortcut `Ctrl+Shift+digit` to commit the text box and select that tool. Selecting Text again also ends editing.
 
 Alt+click starts a new text box, including over an existing box. While editing, it confirms the current text before starting the new box. Choose font, size, text color, background and wrapping. Ctrl+drag changes position. A/B are saved creation-size presets: clicking either applies it, including clicking an active preset again. Selecting a box or applying a theme alone does not resize it.
 
-In horizontal text, Japanese commas (`、`) and full stops (`。`) at an automatic wrap stay at the end of the current line. If they extend past the right padding, the line is compressed horizontally to fit. Enter inserts a break at the position you choose.
+In horizontal text, Japanese also breaks between any two characters, while Latin words wrap at the preceding space. Punctuation and closing brackets (up to two) at an automatic wrap stay at the end of the current line. If they extend past the right padding, the line is compressed horizontally to fit. Enter inserts a break at the position you choose.
 
-While editing or selecting a text box, use `Ctrl++` / `Ctrl+-` to step through font sizes: 1pt steps from 4 to 24pt, 2pt from 24 to 32pt, 4pt from 32 to 48pt, 8pt from 48 to 96pt, then 16pt up to 192pt, with 200pt as the largest preset. A size between presets moves to the next preset in the requested direction. Use Properties to enter an individual size, including decimals, from 4 to 200pt.
+Step through font sizes with `Ctrl++` / `Ctrl+-` while editing a text box, or select a box that is not being edited and use `Ctrl+Alt++` / `Ctrl+Alt+-`: 1pt steps from 4 to 24pt, 2pt from 24 to 32pt, 4pt from 32 to 48pt, 8pt from 48 to 96pt, then 16pt up to 192pt, with 200pt as the largest preset. A size between presets moves to the next preset in the requested direction. Use Properties to enter an individual size, including decimals, from 4 to 200pt. The toolbar and quick menu offer 6 to 32pt, and new boxes use the chosen size as is. Below 12pt, the inner padding shrinks with the text (to at least 1pt) so the frame fits closely around it, and the read-only viewer and PDF output place the text the same way.
 
-In the PDF pane or annotation list, use `Ctrl+Alt++` / `Ctrl+Alt+-` to zoom the PDF while editing a text box. With the text box editor closed, these keys increase or decrease the font size of the selected text box. The numpad `+` and `-` keys work too.
+In the PDF pane or annotation list, use `Ctrl+Alt++` / `Ctrl+Alt+-` to zoom the PDF while editing a text box. With the text box editor closed, these keys increase or decrease the font size of the selected text box. In the annotation list they change the box in the highlighted row; in the PDF pane they change the box whose size the toolbar shows, or, if there is none, the box in the highlighted row of the shown annotation list (such as a box you just created). If there is no text box to change, the box is already at the largest or smallest size, or dragging or saving is in progress, a short message appears at the lower right. If the toolbar is showing the creation size, so the new size is not visible there, the message shows it. The numpad `+` and `-` keys work too. With `Ctrl`, `+` also works on keyboards where it is typed with `Shift`.
 
-The toolbar temporarily displays the actual font family and size of the box being edited or selected. **Current** identifies this temporary size; it leaves the saved A/B sizes and A4-relative setting unchanged. Changes made with `Ctrl++` / `Ctrl+-` update the size display too. Selecting a box does not apply settings or overwrite the A/B creation sizes. Explicitly choosing a font family or size applies only that attribute to the box. Choosing a color preserves the editing caret and selection.
+The toolbar temporarily displays the actual font family and size of the box being edited or selected. **Current** identifies this temporary size; it leaves the saved A/B sizes and A4-relative setting unchanged. Changes made with `Ctrl++` / `Ctrl+-` while editing, or `Ctrl+Alt++` / `Ctrl+Alt+-` on a selected box, update the size display too. Selecting a box does not apply settings or overwrite the A/B creation sizes. While a box is edited or selected, the size list is for that box: A4-relative choices lead with the size they give on its page, for example "17.0pt (x1.2 A4 ratio)". A choice matching the current size is shown selected; otherwise **Current** appears in size order, rounded to one decimal place. A size chosen there sizes only that box and leaves the A/B creation sizes unchanged. Explicitly choosing a font family applies only that attribute to the box. Choosing a color preserves the editing caret and selection.
 
 ### Markers and text color
 
@@ -232,6 +238,12 @@ In the main application, **Text color** displays the original glyph shapes in th
 Choose **Translucent** or **Multiply** in the annotation panel for shape fills and outlines, text markers, underlines, and free markers. Shapes initially use Translucent; markers use Multiply. Multiply keeps dark text dark. The selected mode applies to subsequent creations. To change an existing annotation, use **Display mode** in its properties. Existing saved annotations retain their previous display. This display choice does not change PDF or PNG output.
 
 Text color preserves filled, stroked, and filled-and-stroked lettering. Partially covered edge pixels may retain some of the original color.
+
+### Drawing across pages
+
+With PDF pages arranged vertically or horizontally, drag onto the next page using the pen, free marker, lines, arrows, waves, their marker variants, or shapes. The gap between pages adds no length to a stroke or size to a shape. For example, a rectangle spanning two pages has no extra border at the page break.
+
+Each part stays attached to its page. It rotates with the page and stays over the same content when you change the scrolling direction. You can move, delete, or undo each part separately. Pen strokes that cross a page boundary keep the original path without handwriting correction.
 
 ### Pen, lines, arrows and waves
 
@@ -372,9 +384,9 @@ Before restoration, review protected work so an old original and a newer draft a
 
 ## Output
 
-Use **Export > Output Dialog...** to choose PDF output, single-page PNG, TXT, Markdown, or HTML. Set the destination folder and file name. **Export now** exports the current document with those settings. **Add to queue** puts the job in the list and keeps the current source, format, and inputs on screen. The queue stays available until the app exits, including when you close the dialog or open a different document.
+Use **Export > Output Dialog...** to choose PDF output, single-page PNG, TXT, Markdown, or HTML. Set the destination folder and file name, then choose **Export now**. Choose a file name different from the original. The app asks before replacing an existing output.
 
-Below the list, **Export all queued** creates a separate file for each reservation. In **Queue actions**, use **Export selected** to run one reservation or **Remove selected** or **Clear reservations** to cancel jobs. Successful jobs leave the queue. Failed or canceled jobs remain available to retry. Select a reservation to load its destination and file name into the fields, then choose **Update destination** after editing them. Choose a different destination for each reservation. The app integrates current edits before exporting and asks before replacing an existing output.
+The app saves and integrates workspace edits before exporting, including Quick and ZIP exports. If text input is unfinished, edits remain unsaved, or the content changes during a destination or overwrite prompt after saving, the app stops before writing the output. Finish entering text and check for unsaved work before trying again.
 
 Hover over the destination folder field to see its complete path in a tooltip. Hover over the output file name field to see the complete path including the folder and file name. Select a field and use Ctrl+A, Ctrl+C to copy its contents. TXT markup removal defaults to OFF, including Quick Note; previously saved settings remain in effect.
 
@@ -384,11 +396,15 @@ Choose **Export > ZIP Export** and select the current lecture, the current sessi
 
 Choose **Merge into PDF** to add each matching `.clrop` file's annotations to the PDF copy in the ZIP. Choose **Keep .clrop Files** to put the PDFs and their `.clrop` files in the ZIP as separate entries. The app saves edits before creating the ZIP and preserves the original PDFs. If saving or merging annotations fails, the ZIP export stops.
 
-### Merge queued PDFs
+### Merge PDFs
 
-Open each source PDF in turn, choose its output options, and add it to the queue. In **Queue actions**, use **Move up** and **Move down** to change the order. **Merge queued PDFs** is available when the queue contains at least two PDF outputs and every reservation is a PDF output. Choose one destination. The app combines the reservations from top to bottom and preserves each one's page order, crop, scale, and annotation options. Annotations and page rotations reflect the state when you added that PDF to the queue.
+Choose **Export > Merge PDFs** and use **Add PDFs** or **Add Open PDF** to list at least two PDFs. Each file starts with all pages selected. Select a row and enter the original page numbers in **Selected pages**. For example, enter `4-7` for Cover.pdf and `1,3-5` for Body.pdf to place pages 4 through 7 of the cover before pages 1, 3, 4, and 5 of the body.
 
-The results dialog lists the merged file, and the completed reservations leave the queue. Cancellations and failures retain the queue. If a source PDF moves or changes, check the source and add a fresh reservation when needed.
+**Move up** and **Move down** keep each range with its file. **Include annotations** applies to the whole list. Choose a destination folder and file name, then select **Export now**. If a range is blank or out of bounds, the dialog selects the row to correct.
+
+With **Include annotations** on, the app reads each PDF's annotations after saving and integrating edits at export time. This includes edits made after adding the PDF to the list. The merge stops if a source PDF has been replaced or its annotation file cannot be read or validated.
+
+### Review the output
 
 After output, **Show in Explorer** in the results dialog reveals the selected output. PDF and Markdown also offer **Open in Read-Only Viewer**. Turn on **Settings > Allow Browser Handoff** to show **Open with Default App**, which uses the Windows file association.
 
@@ -400,7 +416,7 @@ In the dialog's **Quick output** menu, use **Set as Quick PDF** to save the curr
 
 ### Text color output options
 
-For PDF **Text color output**, choose **Replace with highlight** (default), **Overlay on transparent background**, or an overlay with an automatic or specified background. Enter a specified color as `#RRGGBB`, for example `#FFFFFF`. Overlays use the original glyph outlines and positions in a Stamp annotation, preserving the page content and searchable text. Transparent overlays may leave edges of the original lettering visible; filled backgrounds also cover diagrams and rules within the selection. Automatic color estimates the surrounding representative color and does not reconstruct photos or gradients. If glyph outlines cannot be obtained, output stops rather than silently switching to a highlight. Each reservation retains its mode and color, including merges; **Set as Quick PDF** saves them for Quick PDF. PNG text-color rendering is unchanged.
+For PDF **Text color output**, choose **Replace with highlight** (default), **Overlay on transparent background**, or an overlay with an automatic or specified background. Enter a specified color as `#RRGGBB`, for example `#FFFFFF`. Overlays use the original glyph outlines and positions in a Stamp annotation, preserving the page content and searchable text. Transparent overlays may leave edges of the original lettering visible; filled backgrounds also cover diagrams and rules within the selection. Automatic color estimates the surrounding representative color and does not reconstruct photos or gradients. If glyph outlines cannot be obtained, output stops rather than silently switching to a highlight. **Set as Quick PDF** saves them for Quick PDF. PNG text-color rendering is unchanged.
 
 ### PDF page selection and single-page PNG
 
@@ -418,7 +434,7 @@ TXT is useful for literal text; markup removal is initially OFF. Choose whether 
 
 The main application's combined PDF export puts the PDF and its separate-file annotations into one new PDF. Writing is saved as standard PDF annotations, so it remains accessible as annotations after export.
 
-**Embed annotation recovery data** is on by default when exporting an annotated PDF. With it off, newly added annotations are still visible in the PDF. Detachment can convert supported annotations from their standard PDF fields. Annotations and data already present in the source PDF are carried over. Each queued export keeps its own choice, and Quick PDF Export uses its own setting.
+**Embed annotation recovery data** is on by default when exporting an annotated PDF. With it off, newly added annotations are still visible in the PDF. Detachment can convert supported annotations from their standard PDF fields. Annotations and data already present in the source PDF are carried over. Quick PDF Export uses its own setting.
 
 Use **Tools > Detach PDF Annotations to a Copy** and choose the source PDF and a destination folder. The app creates a new folder there with the detached PDF and a matching `.clrop` file. The source PDF stays intact. Embedded editing data restores the original annotation. For annotations without that data, the app converts supported highlights, underlines, strikeouts, squiggles, lines, polylines, ink, rectangles, ellipses and free text. Line styles, fonts and other visual details may differ. Stamps made only of supported straight strokes can be converted into pen strokes. Stamps with fills, text or images, and annotations with comments stay in the PDF copy. Annotations beneath a retained annotation on the same page also stay in the PDF to preserve stacking order. The result reports how many annotations were kept because conversion is unsupported and how many were kept to preserve stacking order. A copy is created only when at least one annotation can be detached.
 
@@ -446,7 +462,7 @@ PNG output also displays native annotations contained in the PDF. **Include anno
 
 The main application and the read-only viewer use the open PDF's effective copy permissions when copying document text. The main application's PNG export also requires copy permission. Print permission alone does not allow PNG export.
 
-Export to a separate PDF and detachment of native PDF annotations stop for encrypted or digitally signed PDFs because these operations cannot preserve the original protection. When you add a PDF or PNG export to the queue, the app checks the source and shows the reason if it cannot add the reservation. It checks the source again at export time and checks every source for a merged export.
+Export to a separate PDF and detachment of native PDF annotations stop for encrypted or digitally signed PDFs because these operations cannot preserve the original protection. The app checks the source PDF when exporting a PDF or PNG. It checks every source when merging PDFs.
 
 Once a PDF is open, you can save your own annotations in a separate `.clrop` file. Follow the rights holder's or distributor's terms of use.
 
@@ -462,7 +478,7 @@ Open **Settings > Settings dialog**, then choose a group and page on the left. M
 | Note | Text/display, Input/keys, Markup, Files: font, background, rendering, Vim, syntax choices, creation format and allowed extensions |
 | Annotation | Tools/display and Controls/key bindings: creation appearance, correction, marker display and direct tool keys |
 | Save | Automatic/integrated save and Backup/recovery: work protection and entry points for recovery |
-| Export | Quick PDF and Quick Note defaults; the output dialog sets this run's destination, page range and queue |
+| Export | Quick PDF and Quick Note defaults; the output dialog sets this run's destination and page range |
 
 With **Resume previous work at startup** on, restart restores the PDFs and notes that were open at exit, together with their lecture and session. A closed side stays closed. Closing both files before exit also leaves the lecture and session closed on restart. This is separate from automatic opening when selecting a session. Restart state is stored in the selected workspace’s management area, separately from per-session file history. Older directory-only restart records do not infer which files were open.
 
@@ -534,7 +550,11 @@ Changes saved or applied in the settings dialog are persistent settings. Items w
 
 Open **Settings → Annotation → Controls and shortcuts → Open shortcut overview and bindings** to review and edit bindings in one panel. Common fixed keys appear beside the editable list. Direct tool bindings are independent of annotation bar visibility, disabled state, and order, including hidden buttons. Images support tools that do not require a PDF text layer. Editing is restricted in read-only previews and during saves.
 
-New defaults use `Ctrl+1–9` and `Ctrl+0` for Select, Pan, Magnifier, Text, Marker, Free marker, Pen, Linear shapes, Rotatable shapes, and Eraser. Numpad `1–9` and `0` follow the same order. `Ctrl+8` recalls the last-used straight line, arrow, or wavy line. `Ctrl+9` recalls the last-used rotatable shape, such as a rectangle or ellipse. The initial selections are a straight line and a rectangle. `Ctrl+Alt+1–8` select the Select, Pan, Magnifier, Text, Marker, Pen, Shape, and Eraser categories, `Ctrl+Alt+9` and `Ctrl+Alt+0` select Marker and Pen, and `Ctrl+Alt+U`, `C`, `A`, and `W` select Underline, Text color, Arrow, and Wave. Existing custom settings are retained. Use **Add unassigned Ctrl+0–9**, review the list, and save to add only unused combinations.
+New defaults use `Ctrl+1–9` and `Ctrl+0` for Select, Pan, Magnifier, Text, Marker, Free marker, Pen, Linear shapes, Rotatable shapes, and Eraser. Numpad `1–9` and `0` follow the same order. `Ctrl+8` recalls the last-used straight line, arrow, or wavy line. `Ctrl+9` recalls the last-used rotatable shape, such as a rectangle or ellipse. The initial selections are a straight line and a rectangle.
+
+Press the selected tool’s shortcut again to cycle through its options in toolbar order. On the top row, use `Ctrl+digit` for the next option and `Ctrl+Shift+digit` for the previous one. For example, with the straight line selected, press `Ctrl+Shift+8` to switch to the wavy line, then `Ctrl+8` to return to the straight line. The same applies to marker types and rotatable shapes. A custom assignment for `Ctrl+Shift+digit` takes priority. Tools with nothing to cycle, such as Select and Pan, stay unchanged. After you choose another tool in between, the next press selects the assigned tool again.
+
+`Ctrl+Alt+1–8` select the Select, Pan, Magnifier, Text, Marker, Pen, Shape, and Eraser categories, `Ctrl+Alt+9` and `Ctrl+Alt+0` select Marker and Pen, and `Ctrl+Alt+U`, `C`, `A`, and `W` select Underline, Text color, Arrow, and Wave. Existing custom settings are retained. Use **Add unassigned Ctrl+0–9**, review the list, and save to add only unused combinations.
 
 Both **Linear shapes (last used)** and **Rotatable shapes (last used)** are available as custom shortcut targets.
 
@@ -542,7 +562,7 @@ Choose a main key and the Ctrl, Shift, and Alt checkboxes, then choose a tool. T
 
 Update the list or select another row to retain the draft, then save. Cancel and failed saves preserve the saved bindings. Saving an empty list disables individual bindings. Earlier category, Ctrl+Alt+digit, and numpad bindings remain editable.
 
-Ctrl+Alt+arrows cycle tool categories and subtypes. Ctrl+Up/Down cycles palette colors. Fixed cycling keys are not replaced by the individual shortcut editor. IME composition takes priority over annotation shortcuts. In a PDF text box, an assigned `Ctrl+digit` confirms the text and selects the tool.
+Ctrl+Alt+arrows cycle tool categories and subtypes. Ctrl+Up/Down cycles palette colors. Fixed cycling keys are not replaced by the individual shortcut editor. IME composition takes priority over annotation shortcuts. In a PDF text box, an assigned `Ctrl+digit` or its reverse shortcut confirms the text and selects the tool.
 
 ### Common action shortcuts
 
@@ -555,7 +575,7 @@ Ctrl+Alt+arrows cycle tool categories and subtypes. Ctrl+Up/Down cycles palette 
 | `Ctrl+Alt+Shift+Q` | Close both PDF and note |
 | `Ctrl+Shift+A` | Show/hide annotations |
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | Temporarily rotate the current page left/right 90 degrees |
-| `Ctrl+Shift+0` | Clear the current page's temporary rotation |
+| `Ctrl+Shift+Up` | Clear the current page's temporary rotation |
 | `Ctrl+Alt+M` | Open memo |
 | `Ctrl+Alt+E` | Open the output dialog |
 | `Ctrl+Alt+P` | Quick PDF output |

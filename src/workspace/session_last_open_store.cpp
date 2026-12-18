@@ -2,6 +2,7 @@
 
 #include "app/startup_last_open.h"
 #include "core/app_core.h"
+#include "file_output/file_output.h"
 #include "core/workspace_layout.h"
 #include "core/workspace_relocation.h"
 #include "diagnostics/normal_operations.h"
@@ -129,10 +130,11 @@ void LoadSessionLastOpenMap() {
 std::wstring PreferredNoteForSession(const std::wstring& sessionPath) {
     auto key = SessionKeyFromPath(sessionPath);
     auto it = g_lastNoteBySession.find(key);
+    if (it == g_lastNoteBySession.end()) return L"";
     std::error_code ec;
-    if (it != g_lastNoteBySession.end() && std::filesystem::exists(it->second, ec) && !ec) {
-        return it->second;
-    }
+    if (std::filesystem::exists(it->second, ec) && !ec) return it->second;
+    // A new note without a file yet reopens from its checkpoint.
+    if (!ec && !file_output::FindLatestStagedNotePathFor(it->second).empty()) return it->second;
     return L"";
 }
 

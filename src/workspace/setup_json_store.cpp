@@ -618,14 +618,12 @@ std::optional<std::wstring> LoadSetupWorkspaceRoot() {
     if (std::filesystem::exists(wsjson)) {
         std::wstring workspaceReadErr;
         std::string wsjson_str;
-        if (!utf8_file::ReadLimited(wsjson, workspace_config_json::kMaxWorkspaceJsonBytes, &wsjson_str, &workspaceReadErr)) {
-            std::wstring message =
-                L"ワークスペース設定JSONファイルの読み込みに失敗しました。\n\npath:\n" +
-                wsjson.wstring();
-            if (!workspaceReadErr.empty()) {
-                message += L"\n\n理由:\n" + workspaceReadErr;
-            }
-            QueuePendingStartupNotice(message, SoftNoticeKind::Warning);
+        // A workspace.json that is not fully readable, or holds fields this
+        // version cannot interpret, is left as it is: loading the workspace
+        // shows it to the user, who decides whether it is rebuilt.
+        if (!utf8_file::ReadLimited(wsjson, workspace_config_json::kMaxWorkspaceJsonBytes, &wsjson_str, &workspaceReadErr) ||
+            !workspace_config_json::LooksLikeWorkspaceJson(wsjson_str) ||
+            workspace_config_json::WorkspaceJsonHasUnknownTopLevelFields(wsjson_str, nullptr)) {
             return root.wstring();
         }
         auto classdir = ParseJsonStringField(wsjson_str, "classesDir");

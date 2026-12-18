@@ -50,6 +50,7 @@
 #include "text_preview_panel.h"
 #include "image_preview.h"
 #include "reader_math.h"
+#include "text_search_marks.h"
 #include "fpdfview.h"
 
 // The production entry owns the implementation; the comparison entry only
@@ -295,6 +296,9 @@ bool g_browseBack = false;
 bool g_syncFileSelection = false;
 HWND g_hwndHighlightBar = NULL;
 reader_next::SearchOverview g_searchOverview;
+// The text match last jumped to (UTF-16 offsets); revalidated before every use.
+CHARRANGE g_searchCurrent{-1, -1};
+int g_highlightBarFirstLine = -1;
 void RefreshSearchOverview();
 
 void PopulateFileTree(std::wstring directoryPath);
@@ -510,6 +514,21 @@ LRESULT CALLBACK HighlightBarProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM
                 const auto& tab = g_tabs[g_currentTab];
                 const auto& lines = g_searchOverview.Active() ? g_searchOverview.Lines() : tab.jpLines;
                 const int totalLines = g_searchOverview.Active() ? g_searchOverview.TotalLines() : tab.totalLines;
+                if (g_searchOverview.Active() && totalLines > 0 && g_hwndEditControl) {
+                    // The displayed part of the document, so marks read as "above/below the view".
+                    RECT view{}; GetClientRect(g_hwndEditControl, &view);
+                    POINTL corner{view.right, view.bottom};
+                    const LONG first = static_cast<LONG>(SendMessageW(g_hwndEditControl, EM_GETFIRSTVISIBLELINE, 0, 0));
+                    const LONG lastChar = static_cast<LONG>(SendMessageW(g_hwndEditControl, EM_CHARFROMPOS, 0, reinterpret_cast<LPARAM>(&corner)));
+                    const LONG last = static_cast<LONG>(SendMessageW(g_hwndEditControl, EM_EXLINEFROMCHAR, 0, std::max<LONG>(0, lastChar)));
+                    const int barHeight = rc.bottom - rc.top;
+                    RECT window{1, static_cast<int>(static_cast<long long>(first) * barHeight / totalLines), rc.right - 1,
+                                static_cast<int>(static_cast<long long>(last + 1) * barHeight / totalLines)};
+                    window.bottom = std::max(window.bottom, window.top + 4);
+                    HBRUSH windowBrush = CreateSolidBrush(RGB(212, 221, 230));
+                    FillRect(hdc, &window, windowBrush);
+                    DeleteObject(windowBrush);
+                }
                 if (totalLines > 0 && !lines.empty()) {
                     HBRUSH hlBrush = CreateSolidBrush(RGB(255, 165, 0)); // Orange highlight
                     int height = rc.bottom - rc.top;
@@ -521,6 +540,19 @@ LRESULT CALLBACK HighlightBarProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM
                         FillRect(hdc, &hRc, hlBrush);
                     }
                     DeleteObject(hlBrush);
+                }
+                if (g_searchOverview.Active() && totalLines > 0 &&
+                    reader_next::IsTextSearchHit(g_hwndEditControl, g_searchOverview.Query(), g_searchCurrent)) {
+                    const int line = static_cast<int>(SendMessageW(g_hwndEditControl, EM_EXLINEFROMCHAR, 0, g_searchCurrent.cpMin));
+                    const int y = static_cast<int>(static_cast<long long>(line) * (rc.bottom - rc.top) / totalLines);
+                    // Dark brackets at both edges; the hit's own orange stripe stays visible between them.
+                    const int edge = std::max(2, static_cast<int>(rc.right - rc.left) / 3);
+                    RECT left{0, std::max(0, y - 3), edge, y + 5};
+                    RECT right{rc.right - edge, std::max(0, y - 3), rc.right, y + 5};
+                    HBRUSH currentBrush = CreateSolidBrush(RGB(196, 64, 0));
+                    FillRect(hdc, &left, currentBrush);
+                    FillRect(hdc, &right, currentBrush);
+                    DeleteObject(currentBrush);
                 }
             }
             
@@ -1565,7 +1597,7 @@ void PrepareReading(OpenTab& tab) {
         if (g_isRichEdit && IsMarkdownPath(tab.path))
             tab.math = readonly_viewer::CollectReaderMath(fileName, tab.rawText, readonly_viewer::ReaderMathSource::Note);
         tab.reading = std::make_shared<RenderedDocument>(RenderMarkdown(tab.rawText, g_isRichEdit ? &tab.diagrams : nullptr,
-            tab.math ? &tab.math->spans : nullptr));
+            tab.math ? &tab.math->spans : nullptr, tab.math ? &tab.math->inlineRuns : nullptr));
     }
     if (!tab.diagrams.empty()) {
         textviewer::mermaid::DiagramModel model;
@@ -1687,7 +1719,40 @@ LRESULT CALLBACK InlineDiagramEditProc(HWND hwnd, UINT message, WPARAM wParam, L
     if (message == WM_CHAR && wParam != 1 && wParam != 3) return 0;
     if (message == WM_PASTE || message == WM_CUT || message == WM_CLEAR ||
         (message == WM_KEYDOWN && (wParam == VK_BACK || wParam == VK_DELETE))) return 0;
+    if (message == WM_PAINT && g_isRichEdit) {
+        // Overlays are painted over exactly the area RichEdit repaints, never twice.
+        HRGN painted = CreateRectRgn(0, 0, 0, 0);
+        const bool hasRegion = painted && GetUpdateRgn(hwnd, painted, FALSE) != ERROR;
+        const LRESULT result = CallWindowProcW(g_originalEditProc, hwnd, message, wParam, lParam);
+        if (hasRegion) {
+            reader_next::PaintTextSelection(hwnd, painted);
+            if (g_searchOverview.Active())
+                reader_next::PaintTextSearchMarks(hwnd, painted, g_searchOverview.Query(), g_searchCurrent);
+        }
+        if (painted) DeleteObject(painted);
+        const int first = static_cast<int>(SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0));
+        if (first != g_highlightBarFirstLine && g_hwndHighlightBar) {
+            g_highlightBarFirstLine = first;
+            InvalidateRect(g_hwndHighlightBar, nullptr, FALSE);
+        }
+        return result;
+    }
     const LRESULT result = CallWindowProcW(g_originalEditProc, hwnd, message, wParam, lParam);
+    const bool mayChangeSelection = (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) ||
+        (message >= WM_KEYFIRST && message <= WM_KEYLAST) || message == WM_SETFOCUS || message == WM_KILLFOCUS ||
+        message == WM_CAPTURECHANGED || message == EM_SETSEL || message == EM_EXSETSEL;
+    if (g_isRichEdit && mayChangeSelection) {
+        // RichEdit redraws a changed selection itself; repaint once more so the
+        // stronger selection tint follows mouse, keyboard and programmatic changes.
+        static CHARRANGE shown{-1, -1};
+        CHARRANGE now{};
+        SendMessageW(hwnd, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&now));
+        if (now.cpMin != shown.cpMin || now.cpMax != shown.cpMax) {
+            const bool visible = now.cpMax > now.cpMin || shown.cpMax > shown.cpMin;
+            shown = now;
+            if (visible) InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
     if (message == WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL))
         RefreshSearchOverview();
     switch (message) {
@@ -3191,6 +3256,7 @@ int g_textZoom = 100;
 }
 
 void CancelReaderSearch() {
+    reader_next::ClearPdfSearchMark(g_hwndPdfPanel);
     ++g_searchGeneration;
     g_pdfFindActive = false;
     g_findRemaining = 0;
@@ -3200,7 +3266,7 @@ void CancelReaderSearch() {
 
 void RefreshSearchOverview() {
     // A query/view change cancels the old scan before any new results appear.
-    // Only completed results are published; failures leave the search band empty.
+    // Each scan has its own marks. Only the completed scan publishes the count.
     KillTimer(g_hwndMain, reader_next::kSearchOverviewTimer);
     wchar_t query[257]{};
     if (g_isRichEdit && g_currentTab >= 0 && g_currentTab < static_cast<int>(g_tabs.size()) &&
@@ -3212,6 +3278,18 @@ void RefreshSearchOverview() {
     if (!ready || (g_searchOverview.Active() && !SetTimer(g_hwndMain, reader_next::kSearchOverviewTimer, 120, nullptr)))
         SetViewerStatus(g_hwndMain, localization::Text(L"reader_next.search_failed"));
     if (g_hwndHighlightBar) InvalidateRect(g_hwndHighlightBar, nullptr, TRUE);
+    if (g_hwndEditControl) InvalidateRect(g_hwndEditControl, nullptr, FALSE);
+}
+
+// "Moved to the match. (3 / 17)" once the background count is known.
+std::wstring TextSearchFoundStatus() {
+    std::wstring status = localization::Text(L"reader_next.find_found");
+    const auto& starts = g_searchOverview.Starts();
+    if (!g_searchOverview.Complete() || starts.empty()) return status;
+    const auto at = std::lower_bound(starts.begin(), starts.end(), g_searchCurrent.cpMin);
+    if (at == starts.end() || *at != g_searchCurrent.cpMin) return status;
+    return status + L" (" + std::to_wstring(at - starts.begin() + 1) + L" / " +
+           std::to_wstring(g_searchOverview.Count()) + L")";
 }
 
 void ContinuePdfSearch() {
@@ -3277,11 +3355,17 @@ void FindReaderText(bool previous) {
         match = SendMessageW(g_hwndEditControl, EM_FINDTEXTEXW, flags, reinterpret_cast<LPARAM>(&find));
     }
     if (match >= 0) {
+        POINT before{};
+        SendMessageW(g_hwndEditControl, EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&before));
         SendMessageW(g_hwndEditControl, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&find.chrgText));
         SendMessageW(g_hwndEditControl, EM_SCROLLCARET, 0, 0);
+        g_searchCurrent = find.chrgText;
+        reader_next::PositionTextSearchHit(g_hwndEditControl, find.chrgText, mode == ViewMode::Decorated, before);
         UpdateInlineDiagramBounds();
+        InvalidateRect(g_hwndEditControl, nullptr, FALSE);
+        if (g_hwndHighlightBar) InvalidateRect(g_hwndHighlightBar, nullptr, FALSE);
     }
-    SetViewerStatus(g_hwndMain, localization::Text(match >= 0 ? L"reader_next.find_found" : L"reader_next.find_none"));
+    SetViewerStatus(g_hwndMain, match >= 0 ? TextSearchFoundStatus() : localization::Text(L"reader_next.find_none"));
 }
 
 void ZoomReader(UINT command) {
@@ -3417,7 +3501,7 @@ bool HandleReaderKey(const MSG& message) {
                 message.wParam == '3' ? kHexButtonId : kDiagramButtonId;
         } else if (message.wParam == VK_OEM_PLUS || message.wParam == VK_ADD) command = reader_next::kZoomInId;
         else if (message.wParam == VK_OEM_MINUS || message.wParam == VK_SUBTRACT) command = reader_next::kZoomOutId;
-        else if (message.wParam == '0') command = reader_next::kZoomResetId;
+        else if (!shift && message.wParam == '0') command = reader_next::kZoomResetId;
         else if (message.wParam == 'R' && HasActivePdfPreview() && GetFocus() != GetDlgItem(g_hwndMain, reader_next::kSearchId)) command = shift
             ? readonly_viewer::kCmdPdfRotateLeft : readonly_viewer::kCmdPdfRotateRight;
     }
@@ -3590,16 +3674,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         case WM_TIMER:
             if (wParam == reader_next::kSearchOverviewTimer) {
+                const auto previousRows = g_searchOverview.Lines().size();
                 const auto result = g_searchOverview.Step(g_hwndEditControl);
-                if (result == reader_next::SearchOverview::Result::Pending) {
-                    if (!SetTimer(hWnd, reader_next::kSearchOverviewTimer, 10, nullptr)) {
-                        KillTimer(hWnd, reader_next::kSearchOverviewTimer);
-                        SetViewerStatus(hWnd, localization::Text(L"reader_next.search_failed"));
-                    }
+                if (result == reader_next::SearchOverview::Result::Pending &&
+                    SetTimer(hWnd, reader_next::kSearchOverviewTimer, 10, nullptr)) {
+                    if (previousRows != g_searchOverview.Lines().size())
+                        InvalidateRect(g_hwndHighlightBar, nullptr, FALSE);
                 } else {
                     KillTimer(hWnd, reader_next::kSearchOverviewTimer);
-                    if (result == reader_next::SearchOverview::Result::Failed)
+                    if (result != reader_next::SearchOverview::Result::Complete) {
+                        g_searchOverview.DiscardProgress();
                         SetViewerStatus(hWnd, localization::Text(L"reader_next.search_failed"));
+                    } else if (reader_next::IsTextSearchHit(g_hwndEditControl, g_searchOverview.Query(), g_searchCurrent))
+                        SetViewerStatus(hWnd, TextSearchFoundStatus());
                     InvalidateRect(g_hwndHighlightBar, nullptr, TRUE);
                 }
                 return 0;
@@ -3675,6 +3762,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 if (!IsWindowEnabled(button)) return 0;
             }
             if (command == reader_next::kSearchId && HIWORD(wParam) == EN_CHANGE) {
+                g_searchCurrent = {-1, -1};
                 CancelReaderSearch();
                 RefreshSearchOverview();
             }
@@ -4054,6 +4142,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             reader_next::Cleanup();
             KillTimer(hWnd, reader_next::kSearchOverviewTimer);
             g_searchOverview.Clear();
+            reader_next::ReleaseTextSearchMarks();
             DragAcceptFiles(hWnd, FALSE);
             g_hwndMain = nullptr;
             PostQuitMessage(0);

@@ -1,6 +1,7 @@
 // file: help.cpp
 #include "help/help.h"
 #include "core/clipboard_text.h"
+#include "core/explorer_path_text.h"
 
 #include "bridge/view_bridge.h"
 #include "core/app_core.h"
@@ -49,13 +50,18 @@ struct HelpDialogCtx {
     bool done = false;
 };
 
+struct PdfInfoPath {
+    std::wstring label;
+    std::wstring path;
+};
+
 struct PdfInfoDialogCtx {
     HWND owner = nullptr;
     HWND edit = nullptr;
     HWND btnCopy = nullptr;
     HWND btnCopyPaths = nullptr;
     HWND btnClose = nullptr;
-    std::wstring pathClipboardText;
+    std::vector<PdfInfoPath> paths;
     bool done = false;
 };
 
@@ -80,6 +86,50 @@ static std::wstring NormalizeNewlines(const std::wstring& s) {
 
 static bool CopyTextToClipboard(HWND owner, const std::wstring& text) {
     return !text.empty() && clipboard_text::SetUnicodeText(owner, text);
+}
+
+// Menu text: long paths keep their start and end; '&' would otherwise become
+// a mnemonic marker.
+static std::wstring PdfInfoPathMenuText(const PdfInfoPath& item) {
+    constexpr size_t kMaxPathChars = 90;
+    std::wstring path = item.path;
+    if (path.size() > kMaxPathChars) {
+        const size_t head = kMaxPathChars / 3;
+        const size_t tail = kMaxPathChars - head - 3;
+        path = path.substr(0, head) + L"..." + path.substr(path.size() - tail);
+    }
+    std::wstring out;
+    for (wchar_t ch : item.label + L"  " + path) {
+        if (ch == L'&') out += L'&';
+        out += ch;
+    }
+    return out;
+}
+
+// Copies one path in the form File Explorer accepts when pasted.  With more
+// than one path the user picks which one from a menu under the button.
+static void CopyPdfInfoPath(HWND hWnd, const PdfInfoDialogCtx* ctx) {
+    if (ctx->paths.empty()) return;
+    size_t chosen = 0;
+    if (ctx->paths.size() > 1) {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        for (size_t i = 0; i < ctx->paths.size(); ++i) {
+            AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(i + 1), PdfInfoPathMenuText(ctx->paths[i]).c_str());
+        }
+        RECT button{};
+        if (ctx->btnCopyPaths) GetWindowRect(ctx->btnCopyPaths, &button);
+        const int picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                          button.left, button.bottom, 0, hWnd, nullptr);
+        DestroyMenu(menu);
+        if (picked <= 0 || static_cast<size_t>(picked) > ctx->paths.size()) return;  // closed without choosing
+        chosen = static_cast<size_t>(picked - 1);
+    }
+    if (CopyTextToClipboard(hWnd, explorer_path_text::ForPaste(ctx->paths[chosen].path))) {
+        ShowSoftNotice(hWnd, localization::Text(L"dialog.path.copied"), SoftNoticeKind::Info);
+    } else {
+        ShowSoftNotice(hWnd, localization::Text(L"dialog.path.copy_failed"), SoftNoticeKind::Warning);
+    }
 }
 
 // The in-app help is intentionally a quick, read-only reference rather than a
@@ -656,8 +706,8 @@ static std::wstring HelpSectionBody(int section, bool english) {
             : L"■ 安全な保存\r\n- 編集中に元の PDF やノートを直接上書きしません。\r\n- 自動作業保護により、編集途中も復旧できるよう保持します。\r\n- Ctrl+S、「保存 > 作業保存」、通常終了、出力の直前には、バックアップを作成してから安全に原本へ保存します。\r\n- ファイル・回次・授業の切替では、保護中の作業を残し、原本は書き換えません。\r\n\r\n■ 復元\r\n- 「復元 > PDF位置」「復元 > 最終オープン時刻」では、対応する保護状態を削除または復元できます。\r\n- 「復元 > ファイル最終オープン履歴」では、回次ごとの最後に開いたPDF／ノートの記録を削除または復元できます。「復元 > バックアップ」では、保存済みバックアップを一覧から復元または個別に削除できます。\r\n- 保護中の作業があるときは、復元前に「保存状態を確認」を開いてください。\r\n\r\n■ 主な保存先\r\n- 内部作業保護: __pdf_note_workspace__/__unsaved__/\r\n- バックアップ: __pdf_note_workspace__/__backup__/\r\n- 編集内容の復旧: __pdf_note_workspace__/__recovery__/\r\n";
     case kHelpSectionOutput:
         return english
-            ? L"■ Quick output\r\n- Quick PDF exports the current PDF with annotations. To save the current PDF options, use Set as Quick PDF under Quick output in the output dialog.\r\n- Quick Note exports the current note as TXT. To save the current TXT options, use Set as Quick Note under Quick output. View quick output settings opens the corresponding settings page.\r\n\r\n■ Output dialog\r\n- Choose PDF output, PNG, TXT, Markdown, or HTML. The PDF page field initially selects all pages; edit it to choose a subset or change the order. Set a destination folder and output file name, then choose Export now or Add to queue. Adding to the queue keeps the current source, format, and inputs on screen. The queue stays available until the app exits, even if you close the dialog or open another file.\r\n- Select a reservation to change its destination or file name, then choose Update destination. Export all queued creates a separate file for each reservation. Use Queue actions to export the selection, change the order, or remove reservations. Successful jobs leave the queue; failed or canceled jobs remain. Add reservations from each PDF you want to combine, then choose Merge queued PDFs when the queue contains at least two PDF outputs and every reservation is a PDF output. The merged file uses each reservation's pages, crop, scale, and annotations. Cancellation or failure retains the queue. Hover over the output folder field to see its complete path. TXT markup removal defaults to OFF. Output safely integrates current edits first; the open original and duplicate queued destinations are rejected.\r\n- The results dialog can reveal output in Explorer and open PDF or Markdown in the read-only viewer. Turn on Settings > Allow Browser Handoff to show Open with Default App.\r\n\r\n■ Safety\r\n- Output creates a separate result. Existing output files require explicit overwrite confirmation; protected PDFs can restrict copy and export.\r\n"
-            : L"■ 簡単出力\r\n- 簡単PDFは、現在のPDFを注釈入りの別ファイルへ出力します。出力ダイアログの「簡単出力」メニューで「簡単PDFに設定」を選ぶと、現在の出力条件を保存できます。\r\n- 簡単ノートは、現在のノートをtxtで出力します。出力ダイアログでtxtを選び、「簡単出力」メニューの「簡単ノートに設定」で出力条件を保存できます。「簡単出力設定を見る」では、対応する設定ページを開きます。\r\n\r\n■ 出力ダイアログ\r\n- PDF出力、PNG、txt、Markdown、HTMLを選べます。PDFのページ欄は全ページが初期値で、一部のページや順序の指定も同じ欄で行えます。保存先フォルダと出力ファイル名を指定し、「今すぐ出力」または「予約に追加」を選びます。予約を追加した後も、選択中のPDF・ノートと出力形式、入力した条件はそのままです。ダイアログを閉じたり別のファイルを開いたりしても、アプリ終了まで予約は残ります。\r\n- 予約を選び、保存先・ファイル名を変更して「保存先を更新」で確定します。「予約を一括出力」は予約ごとに別ファイルを作ります。「予約の操作」メニューから、選択した予約の出力、並べ替え、削除ができます。成功した予約が外れ、失敗・上書き取消では予約が残ります。複数のPDFを結合するには、各PDFを開いて必要なページを予約に追加します。PDFだけの予約が2件以上あると、「PDFを結合出力」で各予約のページ・抜き出し・倍率・注釈を反映して、上から1つのPDFにまとめられます。取消・失敗では予約を保持します。保存先フォルダ欄はホバーで全文を確認できます。txtのマークアップ除去は初期OFFです。出力前には現在の変更を安全に統合し、原本と同じ出力先や予約間の重複を防ぎます。\r\n- 出力後の結果一覧からエクスプローラーで表示でき、PDFとMarkdownは閲覧専用で開けます。「設定 > ブラウザー連携を許可」をオンにすると「既定のアプリで開く」が表示されます。\r\n\r\n■ 安全性\r\n- 出力は別の結果ファイルを作ります。既存の出力先だけは上書きを確認します。保護付きPDFではコピー・出力が制限されます。\r\n";
+            ? L"■ Quick output\r\n- Quick PDF exports the current PDF with annotations. To save the current PDF options, use Set as Quick PDF under Quick output in the output dialog.\r\n- Quick Note exports the current note as TXT. To save the current TXT options, use Set as Quick Note under Quick output. View quick output settings opens the corresponding settings page.\r\n\r\n■ Output dialog\r\n- Choose PDF output, PNG, TXT, Markdown, or HTML. The PDF page field initially selects all pages; edit it to choose a subset or change the order. Set a destination folder and output file name, then choose Export now.\r\n- In Merge PDFs, add at least two PDFs. Select each row to set its pages (for example, 4-7 or 1,3-5). Move up and Move down set the order in the combined PDF. Include annotations applies to all rows.\r\n- Hover over the output folder field to see its complete path. TXT markup removal defaults to OFF. The app saves current edits before export and protects the original files.\r\n- The results dialog can reveal output in Explorer and open PDF or Markdown in the read-only viewer. Turn on Settings > Allow Browser Handoff to show Open with Default App.\r\n\r\n■ Safety\r\n- Output creates a separate result. Existing output files require explicit overwrite confirmation; protected PDFs can restrict copy and export.\r\n"
+            : L"■ 簡単出力\r\n- 簡単PDFは、現在のPDFを注釈入りの別ファイルへ出力します。出力ダイアログの「簡単出力」メニューで「簡単PDFに設定」を選ぶと、現在の出力条件を保存できます。\r\n- 簡単ノートは、現在のノートをtxtで出力します。出力ダイアログでtxtを選び、「簡単出力」メニューの「簡単ノートに設定」で出力条件を保存できます。「簡単出力設定を見る」では、対応する設定ページを開きます。\r\n\r\n■ 出力ダイアログ\r\n- PDF出力、PNG、txt、Markdown、HTMLを選べます。PDFのページ欄は全ページが初期値で、一部のページや順序の指定も同じ欄で行えます。保存先フォルダと出力ファイル名を指定し、「今すぐ出力」を選びます。\r\n- 「PDF連結」ではPDFを2つ以上追加します。行を選んでページを指定し（例 4～7、1,3-5）、「上へ」「下へ」で連結順を変更できます。「注釈を含める」は一覧全体に適用されます。\r\n- 保存先フォルダ欄はホバーで全文を確認できます。txtのマークアップ除去は初期OFFです。出力前には現在の変更を安全に統合し、原本への上書きを防ぎます。\r\n- 出力後の結果一覧からエクスプローラーで表示でき、PDFとMarkdownは閲覧専用で開けます。「設定 > ブラウザー連携を許可」をオンにすると「既定のアプリで開く」が表示されます。\r\n\r\n■ 安全性\r\n- 出力は別の結果ファイルを作ります。既存の出力先だけは上書きを確認します。保護付きPDFではコピー・出力が制限されます。\r\n";
     case kHelpSectionView:
         return english
             ? L"■ View menu\r\n- Reset/set zoom and use first/previous/next/last/jump-to page for PDF navigation.\r\n- Left column changes workspace navigation visibility. Bottom-right pane function switches between note, headings, math, and status assist immediately for the current run. Status assist has a subtle dedicated header and scrolls vertically when needed. Its Change settings group contains only controls available from this pane, including the page-number and zoom displays drawn over the PDF. These displays can be turned on or off independently. Monitor contains information only. Enabling keyboard controls moves focus directly to the note's normal mode. It does not save the pane choice; reloading the workspace or starting again restores the General settings default.\r\n- Readable low-contrast text improves difficult PDF text; single-page mode and scroll direction change reading behavior.\r\n- Note wrap is unavailable while rendered note mode requires its own layout.\r\n"
@@ -1200,8 +1250,8 @@ static std::wstring FormatPermissionsLine(bool isEn, unsigned long userPerms) {
     return ss.str();
 }
 
-static std::wstring BuildPdfInfoText(std::wstring* outPathClipboardText) {
-    if (outPathClipboardText) outPathClipboardText->clear();
+static std::wstring BuildPdfInfoText(std::vector<PdfInfoPath>* outPaths) {
+    if (outPaths) outPaths->clear();
     const bool isEn = IsEnglishUi();
     std::wstring out;
     auto line = [&](const std::wstring& s) {
@@ -1209,11 +1259,8 @@ static std::wstring BuildPdfInfoText(std::wstring* outPathClipboardText) {
         out += L"\r\n";
     };
     auto addPathToClipboard = [&](const std::wstring& label, const std::wstring& path) {
-        if (!outPathClipboardText || path.empty()) return;
-        if (!outPathClipboardText->empty()) *outPathClipboardText += L"\r\n\r\n";
-        *outPathClipboardText += label;
-        *outPathClipboardText += L":\r\n";
-        *outPathClipboardText += path;
+        if (!outPaths || path.empty()) return;
+        outPaths->push_back({label, path});
     };
     auto displayName = [](const std::wstring& path) {
         if (path.empty()) return std::wstring(L"-");
@@ -1395,10 +1442,10 @@ static LRESULT CALLBACK PdfInfoDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LP
         SetUIFont(ctx->btnCopyPaths);
         SetUIFont(ctx->btnClose);
 
-        const auto text = NormalizeNewlines(BuildPdfInfoText(&ctx->pathClipboardText));
+        const auto text = NormalizeNewlines(BuildPdfInfoText(&ctx->paths));
         SetWindowTextW(ctx->edit, text.c_str());
         SendMessageW(ctx->edit, EM_SETSEL, 0, 0);
-        if (ctx->btnCopyPaths && ctx->pathClipboardText.empty()) EnableWindow(ctx->btnCopyPaths, FALSE);
+        if (ctx->btnCopyPaths && ctx->paths.empty()) EnableWindow(ctx->btnCopyPaths, FALSE);
 
         ApplyThemeToDialog(hWnd);
         return 0;
@@ -1448,7 +1495,7 @@ static LRESULT CALLBACK PdfInfoDialogProc(HWND hWnd, UINT msg, WPARAM wParam, LP
             return 0;
         }
         if (id == 1103) {
-            if (ctx) CopyTextToClipboard(hWnd, ctx->pathClipboardText);
+            if (ctx) CopyPdfInfoPath(hWnd, ctx);
             return 0;
         }
         if (id == IDOK || id == IDCANCEL) {

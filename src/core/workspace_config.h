@@ -41,6 +41,8 @@ struct WorkspaceConfig {
     std::wstring pdfOpenViewMode = L"auto"; // auto | previous | width | page
     int pdfBitmapBudgetMiB = kPdfBitmapBudgetMiBDefault;
     bool pdfSinglePageMode = false;
+    // Continuous view only: place pages edge to edge instead of kPageGapPx apart.
+    bool pdfFillPageGaps = false;
     // These independently control the page number and zoom percentage drawn
     // over the upper-left of the PDF view.
     bool showPdfPageOverlay = true;
@@ -198,6 +200,7 @@ struct WorkspaceConfig {
     // retain the legacy behavior that shifts a growing box left.
     bool textBoxAutoWrap = true;
     bool textBoxVertical = false;
+    bool textBoxGrid = false;
     // Line-like tools (Line / Arrow / Wave)
     // Default behavior: share style across these tools.
     bool lineToolsShareStyle = true;

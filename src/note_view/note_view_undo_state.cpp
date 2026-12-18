@@ -29,6 +29,12 @@ void NoteUndoState::DiscardExpectedEdit(HWND window) {
     if (current_.expectedEdit.active && current_.expectedEdit.hEdit == window) {
         current_.expectedEdit = {};
     }
+    // A switch during synchronous input may have parked a copy before
+    // dispatch completed. Restore must not revive the discarded ticket.
+    const auto parked = parked_.find(window);
+    if (parked != parked_.end() && parked->second.state.expectedEdit.active) {
+        parked->second.state.expectedEdit = {};
+    }
 }
 
 } // namespace note_view

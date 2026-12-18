@@ -364,12 +364,13 @@ class SiteValidationRegressionTests(unittest.TestCase):
         self.assertIn("関連するPDFとノートは一緒に管理してください", html)
         self.assertIn("元のPDFを直接書き換える処理ではありません", section.group(1))
 
-    def test_pdf_merge_description_is_scoped_to_reserved_outputs(self) -> None:
+    def test_pdf_merge_description_covers_source_ranges_and_order(self) -> None:
         html = (self.site / "index.html").read_text(encoding="utf-8-sig")
         features = re.findall(r'<details class="feature-entry">(.*?)</details>', html, re.DOTALL)
         merged = [feature for feature in features if "<summary>PDFの出力を結合する</summary>" in feature]
         self.assertEqual(len(merged), 1)
-        for phrase in ("注釈PDF", "ページ指定PDF", "2件以上予約", "指定した順序", "一つのPDF", "倍率・注釈の設定を保って結合"):
+        self.assertNotIn("予約", merged[0])
+        for phrase in ("PDF連結", "2つ以上", "ファイルごとにページ範囲", "順序", "注釈を含めるか", "一つのPDF"):
             self.assertIn(phrase, merged[0])
         parser = introduction.IntroductionHTMLParser()
         parser.feed(html)

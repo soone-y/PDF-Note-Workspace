@@ -598,6 +598,7 @@ bool SerializeClrop(const clrop::Document& doc, std::string& out, std::wstring& 
             if (it.pt != 0.0)        { field("pt");      AppendDouble(oss, it.pt); }
             if (!it.font.empty())    { field("font");    AppendEscaped(oss, WideToUtf8(it.font)); }
             if (!it.writingMode.empty() && it.writingMode != "horizontal") { field("writing_mode"); AppendEscaped(oss, it.writingMode); }
+            if (it.textLayout == "grid") { field("text_layout"); AppendEscaped(oss, it.textLayout); }
             if (it.contentRotation != 0) { field("content_rotation"); oss << it.contentRotation; }
             if (!it.backgroundAssistMode.empty() && it.backgroundAssistMode != "inherit") { field("background_assist_mode"); AppendEscaped(oss, it.backgroundAssistMode); }
             if (it.kind == clrop::Item::Kind::MarkerText && (it.markerDisplayMode == "legacy" ||

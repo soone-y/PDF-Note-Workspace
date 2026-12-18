@@ -16,6 +16,8 @@
 #include "ui/core/main_window_api.h"
 #include "ui/page_number.h"
 
+#include <array>
+
 [[nodiscard]] static bool RunPdfSidecarConsolidationScenario(HWND owner, std::wstring* error) {
     const auto fail = [&](const wchar_t* message) {
         if (error) *error = message;
@@ -326,6 +328,102 @@ bool RunUiAutomationAnnotationShortcutScenario(HWND owner, std::wstring* error) 
     }
 
     const auto defaults = DefaultAnnotToolShortcuts();
+    if (!ReplaceAnnotToolShortcutBindings(defaults)) return fail(L"Cannot set up default annotation shortcuts.");
+    const auto pressDigit = [owner](UINT digit, bool reverse) {
+        std::array<BYTE, 256> saved{}, keys{};
+        if (!GetKeyboardState(saved.data())) return false;
+        keys[VK_CONTROL] = keys[VK_LCONTROL] = 0x80;
+        if (reverse) keys[VK_SHIFT] = keys[VK_LSHIFT] = 0x80;
+        if (!SetKeyboardState(keys.data())) return false;
+        MSG key{};
+        key.hwnd = g_hPdfView;
+        key.message = WM_KEYDOWN;
+        key.wParam = digit;
+        key.lParam = 1;
+        const bool handled = HandleAnnotToolShortcutInLoop(owner, key);
+        return SetKeyboardState(saved.data()) && handled;
+    };
+
+    // Pressing the same shortcut again rotates within its target, as a repeated
+    // toolbar button does; a different tool in between starts over from the target.
+    {
+        AnnotToolUiStates enabled;
+        enabled.fill(AnnotToolUiState::Enabled);
+        PublishAnnotToolUiConfig(PrepareAnnotToolUiConfig({originalOrder, enabled}));
+        auto chord = [](unsigned int vk, AnnotToolShortcutTargetKind kind, ToolMode mode) {
+            AnnotToolShortcutBinding binding;
+            binding.vk = vk;
+            binding.ctrl = true;
+            binding.targetKind = kind;
+            binding.family = AnnotToolFamilyForMode(mode);
+            binding.mode = mode;
+            return binding;
+        };
+        auto groupDetails = [](bool linear) {
+            std::vector<ShapeDetail> out;
+            for (ShapeDetail detail : OrderedShapeDetails()) {
+                if (ShapeDetailIsLinear(detail) == linear) out.push_back(detail);
+            }
+            return out;
+        };
+        const auto lineGroup = chord('8', AnnotToolShortcutTargetKind::ShapeGroup, ToolMode::Line);
+        const auto boxGroup = chord('9', AnnotToolShortcutTargetKind::ShapeGroup, ToolMode::Shape);
+        if (!SelectAnnotToolModeForAutomation(owner, ToolMode::Select, false, false, true)) {
+            return fail(L"Shortcut rotation fixture could not start from the select tool.");
+        }
+        for (const bool linear : {true, false}) {
+            const auto& binding = linear ? lineGroup : boxGroup;
+            const auto details = groupDetails(linear);
+            DispatchAnnotToolShortcutForAutomation(owner, binding);
+            auto it = std::find(details.begin(), details.end(), g_shapeDetail);
+            if (g_toolMode != ToolModeForShapeDetail(g_shapeDetail) || it == details.end()) {
+                return fail(L"First shape group shortcut press did not select its group.");
+            }
+            for (size_t step = 1; step <= details.size(); ++step) {
+                const size_t before = static_cast<size_t>(std::distance(details.begin(), it));
+                DispatchAnnotToolShortcutForAutomation(owner, binding);
+                it = std::find(details.begin(), details.end(), g_shapeDetail);
+                if (it == details.end() ||
+                    static_cast<size_t>(std::distance(details.begin(), it)) != (before + 1) % details.size()) {
+                    return fail(L"Repeated shape group shortcut did not rotate to the next shape.");
+                }
+            }
+            for (size_t step = 0; step < details.size(); ++step) {
+                if (it == details.begin()) it = details.end();
+                --it;
+                if (!pressDigit(binding.vk, true) || g_shapeDetail != *it) {
+                    return fail(L"Ctrl+Shift+digit did not step back within the shape group.");
+                }
+            }
+        }
+        if (!pressDigit('5', true) || g_toolMode != ToolMode::MarkerText ||
+            !pressDigit('5', false) || g_toolMode == ToolMode::MarkerText) {
+            return fail(L"Marker shortcut did not select then advance.");
+        }
+        const auto nextMarker = g_toolMode;
+        if (!pressDigit('5', false) || g_toolMode == nextMarker ||
+            !pressDigit('5', true) || g_toolMode != nextMarker ||
+            !pressDigit('5', true) || g_toolMode != ToolMode::MarkerText) {
+            return fail(L"Changing direction restarted the marker shortcut.");
+        }
+        if (!pressDigit('5', false) || g_toolMode != nextMarker ||
+            !SelectAnnotToolModeForAutomation(owner, ToolMode::Pan, false, false, true) ||
+            !SelectAnnotToolModeForAutomation(owner, nextMarker, false, false, true) ||
+            !pressDigit('5', false) || g_toolMode != ToolMode::MarkerText) {
+            return fail(L"Returning to the rotated marker via the toolbar resumed an old shortcut.");
+        }
+        if (!pressDigit('0', true) || g_toolMode != ToolMode::Eraser) {
+            return fail(L"Ctrl+Shift+0 did not select the eraser.");
+        }
+        const auto selectKey = chord('1', AnnotToolShortcutTargetKind::Detail, ToolMode::Select);
+        DispatchAnnotToolShortcutForAutomation(owner, selectKey);
+        DispatchAnnotToolShortcutForAutomation(owner, selectKey);
+        if (g_toolMode != ToolMode::Select) {
+            return fail(L"Repeating a shortcut with nothing to rotate changed the tool.");
+        }
+        PublishAnnotToolUiConfig({originalOrder, originalStates});
+    }
+
     int digits = 0;
     for (const auto& binding : defaults) {
         if (binding.ctrl && !binding.alt && !binding.shift && binding.vk >= '0' && binding.vk <= '9') {
@@ -337,7 +435,7 @@ bool RunUiAutomationAnnotationShortcutScenario(HWND owner, std::wstring* error) 
             ++digits;
         }
     }
-    if (digits != 10 || !ReplaceAnnotToolShortcutBindings(defaults)) return fail(L"Ctrl+digit defaults are incomplete.");
+    if (digits != 10) return fail(L"Ctrl+digit defaults are incomplete.");
     SyncUserToolShortcutsToRuntime();
     const auto& savedBindings = AnnotToolShortcutBindings();
     if (savedBindings.size() != defaults.size() ||

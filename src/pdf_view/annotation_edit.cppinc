@@ -3,6 +3,7 @@
 // declarations live in `src/pdf_view/pdf_view_internal.h`.
 
 #include "core/localization.h"
+#include "core/annot_pending_link.h"
 
 std::vector<AnnotCommand> g_annotUndo;
 std::vector<AnnotCommand> g_annotRedo;
@@ -111,6 +112,8 @@ static TextEditSnapshot CaptureTextEditSnapshot() {
         std::min(g_pdf.editSelEnd, g_pdf.editText.size()),
         g_pdf.editWritingMode,
         {g_pdf.editX1, g_pdf.editY1, g_pdf.editX2, g_pdf.editY2},
+        g_pdf.editBackgroundAssistMode,
+        g_pdf.editTextGrid,
     };
 }
 
@@ -120,7 +123,8 @@ static bool TextEditDocumentStateMatches(const TextEditSnapshot& left,
     // not make its document command ineligible for Undo/Redo. Only canonical
     // text and formatting are preconditions.
     return left.text == right.text && left.fontName == right.fontName &&
-           left.fontPt == right.fontPt && left.writingMode == right.writingMode;
+           left.fontPt == right.fontPt && left.writingMode == right.writingMode &&
+           left.backgroundAssistMode == right.backgroundAssistMode && left.textGrid == right.textGrid;
 }
 
 static size_t SaturatingTextEditOffsetAdd(size_t left, size_t right) {
@@ -209,11 +213,14 @@ static bool RestoreTextEditSnapshot(const TextEditSnapshot& snap) {
         g_pdf.editText.swap(nextText);
         g_pdf.editFontName.swap(nextFont);
         g_pdf.editFontPt = (snap.fontPt > 0.0) ? snap.fontPt : g_textFontPt;
-        if (g_pdf.editWritingMode != snap.writingMode) {
+        if (g_pdf.editWritingMode != snap.writingMode || g_pdf.editTextGrid != snap.textGrid) {
             g_pdf.editX1 = snap.bounds.left; g_pdf.editY1 = snap.bounds.top;
             g_pdf.editX2 = snap.bounds.right; g_pdf.editY2 = snap.bounds.bottom;
         }
         g_pdf.editWritingMode = snap.writingMode;
+        g_pdf.editBackgroundAssistMode = snap.backgroundAssistMode;
+        g_pdf.editTextGrid = snap.textGrid;
+        g_pdf.editLayoutDirty = true;
         g_pdf.editCaret = nextCaret;
         g_pdf.editSelStart = nextSelStart;
         g_pdf.editSelEnd = nextSelEnd;
@@ -445,44 +452,8 @@ void RecordAnnotUpdate(int beforeIndex, int afterIndex, const Annotation& before
     PushAnnotCommand(std::move(cmd));
 }
 
-static bool AnnotationIsPendingLinkMarker(const Annotation& ann,
-                                          const std::wstring& linkId) {
-    return ann.type == Annotation::Type::LinkMarker && ann.linkId == linkId;
-}
-
-static bool AnnotCommandReferencesPendingLink(const AnnotCommand& cmd,
-                                              const std::wstring& linkId) {
-    switch (cmd.kind) {
-    case AnnotCommandKind::Add:
-        return AnnotationIsPendingLinkMarker(cmd.after, linkId);
-    case AnnotCommandKind::Remove:
-        return AnnotationIsPendingLinkMarker(cmd.before, linkId);
-    case AnnotCommandKind::Update:
-        return AnnotationIsPendingLinkMarker(cmd.before, linkId) ||
-               AnnotationIsPendingLinkMarker(cmd.after, linkId);
-    case AnnotCommandKind::Reorder:
-    case AnnotCommandKind::ClearAll:
-        return false;
-    }
-    return false;
-}
-
-static void DiscardPendingLinkAnnotHistory(const std::wstring& linkId) {
-    if (linkId.empty()) return;
-    const auto erasePendingLink = [&](std::vector<AnnotCommand>& commands) {
-        const auto newEnd = std::remove_if(
-            commands.begin(), commands.end(), [&](const AnnotCommand& cmd) {
-                return AnnotCommandReferencesPendingLink(cmd, linkId);
-            });
-        const bool changed = newEnd != commands.end();
-        commands.erase(newEnd, commands.end());
-        return changed;
-    };
-    const bool undoChanged = erasePendingLink(g_annotUndo);
-    const bool redoChanged = erasePendingLink(g_annotRedo);
-    if (undoChanged || redoChanged) {
-        MarkAnnotHistoryDirty();
-    }
+[[nodiscard]] static bool DiscardPendingLinkAnnotHistory(const std::wstring& linkId) {
+    return annot_pending_link::PruneHistory(g_annots, g_annotUndo, g_annotRedo, linkId);
 }
 
 static void SynchronizePendingPdfLinkEndpointAfterHistoryReplay(
@@ -490,7 +461,7 @@ static void SynchronizePendingPdfLinkEndpointAfterHistoryReplay(
     bool undo) {
     if (!g_linkPending.active || g_linkPending.id.empty() ||
         cmd.kind != AnnotCommandKind::Add ||
-        !AnnotationIsPendingLinkMarker(cmd.after, g_linkPending.id)) {
+        !annot_pending_link::Matches(cmd.after, g_linkPending.id)) {
         return;
     }
 
@@ -741,7 +712,8 @@ bool UpdateAnnotationAtIndex(HWND owner, int index, const Annotation& after) {
     const Annotation before = g_annots[static_cast<size_t>(index)];
     if (AnnotationEquals(before, after)) return true;
     Annotation updated = after;
-    if (updated.type == Annotation::Type::TextBox && updated.writingMode != before.writingMode)
+    if (updated.type == Annotation::Type::TextBox &&
+        (updated.writingMode != before.writingMode || updated.textGrid != before.textGrid))
         FinalizeTextBoxAnnotationLayout(updated);
     g_annots[static_cast<size_t>(index)] = std::move(updated);
     EnsureAnnotationId(g_annots[static_cast<size_t>(index)], g_annots, index);
@@ -749,6 +721,73 @@ bool UpdateAnnotationAtIndex(HWND owner, int index, const Annotation& after) {
     MarkAnnotsDirty(owner);
     if (g_hPdfView) InvalidateRect(g_hPdfView, nullptr, FALSE);
     return true;
+}
+
+// Toolbar TextBox options act on the box the user is working with: the one
+// being edited, else the selected TextBox. Only with neither do they change
+// the creation defaults.
+static int SelectedTextBoxOptionTargetIndex() {
+    int index = GetActiveSelectedAnnotationIndex();
+    if (index < 0 && g_hAnnotList)
+        index = static_cast<int>(SendMessageW(g_hAnnotList, LB_GETCURSEL, 0, 0));
+    if (index < 0 || index >= static_cast<int>(g_annots.size()) ||
+        g_annots[static_cast<size_t>(index)].type != Annotation::Type::TextBox) return -1;
+    return index;
+}
+
+int PdfTextBoxOptionTargetIndex() {
+    return g_pdf.kind == DocKind::None ? -1 : SelectedTextBoxOptionTargetIndex();
+}
+
+int PdfTextBoxOptionTargetPage() {
+    if (g_pdf.kind == DocKind::None) return -1;
+    if (g_pdf.editingText) return g_pdf.editPage;
+    const int index = SelectedTextBoxOptionTargetIndex();
+    return index >= 0 ? g_annots[static_cast<size_t>(index)].pageIndex : -1;
+}
+
+bool HasPdfTextBoxOptionTarget() {
+    if (g_pdf.kind == DocKind::None) return false;
+    return g_pdf.editingText || SelectedTextBoxOptionTargetIndex() >= 0;
+}
+
+static void ResolveBackgroundAssistMode(TextBackgroundAssistMode mode, bool* enabled, bool* inverted) {
+    bool on = g_textBoxReadableBackground, inv = g_textBoxReadableBackgroundInverted;
+    if (mode == TextBackgroundAssistMode::Off) on = false;
+    else if (mode == TextBackgroundAssistMode::Auto) { on = true; inv = false; }
+    else if (mode == TextBackgroundAssistMode::Inverted) { on = true; inv = true; }
+    if (enabled) *enabled = on;
+    if (inverted) *inverted = inv;
+}
+
+void GetToolbarTextBoxBackgroundAssist(bool* enabled, bool* inverted) {
+    TextBackgroundAssistMode mode = TextBackgroundAssistMode::Inherit;
+    if (g_pdf.editingText) {
+        mode = g_pdf.editBackgroundAssistMode;
+    } else if (g_pdf.kind != DocKind::None) {
+        const int index = SelectedTextBoxOptionTargetIndex();
+        if (index >= 0) mode = g_annots[static_cast<size_t>(index)].backgroundAssistMode;
+    }
+    ResolveBackgroundAssistMode(mode, enabled, inverted);
+}
+
+bool ApplyPdfTextBoxBackgroundAssist(HWND hwnd, bool enabled, bool inverted) {
+    if (!hwnd || g_pdf.kind == DocKind::None || IsSaveTransactionRunning()) return false;
+    const TextBackgroundAssistMode mode = !enabled ? TextBackgroundAssistMode::Off
+        : inverted ? TextBackgroundAssistMode::Inverted : TextBackgroundAssistMode::Auto;
+    if (g_pdf.editingText) {
+        if (g_pdf.editBackgroundAssistMode == mode) return true;
+        RecordTextEditChange();
+        g_pdf.editBackgroundAssistMode = mode;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return true;
+    }
+    const int index = SelectedTextBoxOptionTargetIndex();
+    if (index < 0) return false;
+    Annotation after = g_annots[static_cast<size_t>(index)];
+    if (after.backgroundAssistMode == mode) return true;
+    after.backgroundAssistMode = mode;
+    return UpdateAnnotationAtIndex(GetParent(hwnd), index, after);
 }
 
 bool ApplyPdfTextBoxWritingMode(HWND hwnd, TextWritingMode mode) {
@@ -766,13 +805,42 @@ bool ApplyPdfTextBoxWritingMode(HWND hwnd, TextWritingMode mode) {
         InvalidateEditingTextBoxRect(hwnd, hadBefore ? &before : nullptr);
         return true;
     }
-    int index = GetActiveSelectedAnnotationIndex();
-    if (index < 0 && g_hAnnotList)
-        index = static_cast<int>(SendMessageW(g_hAnnotList, LB_GETCURSEL, 0, 0));
-    if (index < 0 || index >= static_cast<int>(g_annots.size()) ||
-        g_annots[static_cast<size_t>(index)].type != Annotation::Type::TextBox) return false;
+    const int index = SelectedTextBoxOptionTargetIndex();
+    if (index < 0) return false;
     Annotation after = g_annots[static_cast<size_t>(index)];
     after.writingMode = mode;
+    return UpdateAnnotationAtIndex(GetParent(hwnd), index, after);
+}
+
+bool GetToolbarTextBoxGrid() {
+    if (g_pdf.editingText) return g_pdf.editTextGrid;
+    if (g_pdf.kind != DocKind::None) {
+        const int index = SelectedTextBoxOptionTargetIndex();
+        if (index >= 0) return g_annots[static_cast<size_t>(index)].textGrid;
+    }
+    return g_textBoxGrid;
+}
+
+bool ApplyPdfTextBoxGrid(HWND hwnd, bool grid) {
+    if (!hwnd || g_pdf.kind == DocKind::None || IsSaveTransactionRunning()) return false;
+    if (g_pdf.editingText) {
+        if (g_pdf.editTextGrid == grid) return true;
+        RECT before{};
+        const bool hadBefore = GetEditingTextBoxClientRect(&before);
+        RecordTextEditChange();
+        g_pdf.editTextGrid = grid;
+        g_pdf.editLayoutDirty = true;
+        RecalcEditingTextboxSize(true);
+        EnsureEditingTextBoxVisible(hwnd, L"text_grid_change", TextBoxRevealIntent::EditCommand);
+        UpdateImeWindowPosition(hwnd, true);
+        InvalidateEditingTextBoxRect(hwnd, hadBefore ? &before : nullptr);
+        return true;
+    }
+    const int index = SelectedTextBoxOptionTargetIndex();
+    if (index < 0) return false;
+    Annotation after = g_annots[static_cast<size_t>(index)];
+    if (after.textGrid == grid) return true;
+    after.textGrid = grid;
     return UpdateAnnotationAtIndex(GetParent(hwnd), index, after);
 }
 
@@ -800,19 +868,16 @@ bool FinalizePendingPdfLinkMarkers(HWND owner, const std::wstring& linkId, const
 
 bool DiscardPendingPdfLinkMarkers(const std::wstring& linkId) {
     if (linkId.empty()) return false;
-    bool removed = false;
-    for (int i = static_cast<int>(g_annots.size()) - 1; i >= 0; --i) {
-        const auto& ann = g_annots[static_cast<size_t>(i)];
-        if (ann.type != Annotation::Type::LinkMarker) continue;
-        if (ann.linkId != linkId) continue;
-        g_annots.erase(g_annots.begin() + i);
-        removed = true;
-    }
+    // Undo or Clear All may have removed the last live marker already.
+    // Prune both stacks while their indices still refer to the original list.
+    const bool historyChanged = DiscardPendingLinkAnnotHistory(linkId);
+    const auto end = std::remove_if(g_annots.begin(), g_annots.end(),
+        [&](const Annotation& ann) { return annot_pending_link::Matches(ann, linkId); });
+    const bool removed = end != g_annots.end();
+    g_annots.erase(end, g_annots.end());
+    if (removed || historyChanged) InvalidatePendingAnnotStageCommands(CurrentLogicalPdfPath());
+    if (historyChanged) MarkAnnotHistoryDirty();
     if (removed) {
-        // The canceled transaction must not leave an Add command that can
-        // resurrect an endpoint, nor append stale commands into its stage.
-        DiscardPendingLinkAnnotHistory(linkId);
-        InvalidatePendingAnnotStageCommands(CurrentLogicalPdfPath());
         MarkAnnotsDirty(g_hPdfView ? GetParent(g_hPdfView) : nullptr);
         RefreshAnnotPanel();
         if (g_hPdfView) InvalidateRect(g_hPdfView, nullptr, FALSE);
@@ -1052,6 +1117,10 @@ void BeginTextEdit(HWND hwnd, int pageIndex, double anchorX, double anchorY,
     g_pdf.editingText = true;
     g_pdf.editContentRotation = page_rotation::Normalize(contentRotation);
     g_pdf.editWritingMode = writingMode;
+    // New boxes start from the creation default; reediting overwrites this
+    // with the box's own mode right after BeginTextEdit returns.
+    g_pdf.editBackgroundAssistMode = CurrentTextBoxBackgroundAssistMode();
+    g_pdf.editTextGrid = g_textBoxGrid;
     g_pdf.editPage = pageIndex;
     g_pdf.editX1 = initial.left;
     g_pdf.editX2 = initial.right;

@@ -57,7 +57,7 @@ Existing style tags accept fullwidth brackets, slashes, equals signs, and quotes
 
 Use halfwidth delimiters, tags, and TeX commands for math. `＄x＄` and `＼（x＼）` are literal text; fullwidth characters inside math are never folded. Saved source retains your spelling. This punctuation support does not apply to `.md`, `.markdown`, or `.txt`.
 
-For Markdown output, **Convert fullwidth syntax to halfwidth (CLRO → md)** defaults to ON. It converts punctuation and names in recognized style tags. Prose characters, code content, math, link destinations, and attribute values stay unchanged. Turn it OFF to retain the original spelling. Each queued export retains its own choice. This option does not apply to HTML or TXT.
+For Markdown output, **Convert fullwidth syntax to halfwidth (CLRO → md)** defaults to ON. It converts punctuation and names in recognized style tags. Prose characters, code content, math, link destinations, and attribute values stay unchanged. Turn it OFF to retain the original spelling. This option does not apply to HTML or TXT.
 
 ## Apply with input assist
 

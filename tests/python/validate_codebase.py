@@ -712,11 +712,14 @@ def find_textbox_font_sync_regressions() -> list[str]:
             "SyncTextBoxToolFontFromAnnotationIndex": "selected TextBox must synchronize the font controls without changing creation defaults",
             "SyncToolbarFontSizeCombo()": "TextBox selection must refresh the temporary font display",
         },
+        "src/app/command_dispatch.cppinc": {
+            "(void)ApplyPdfTextBoxFontSize(g_hPdfView, pt, useA4Scale)": "a size chosen for an edited or selected TextBox must not overwrite the A/B creation sizes",
+        },
         "src/main.cpp": {
             "actualPt = g_pdf.editFontPt": "inline font-size changes must display the actual editing size",
             "actualPt = box.fontPt": "selected TextBox font size must be the source of its temporary size display",
             "if ((itemData & kToolbarTextFontPreviewFlag) != 0) return false;": "reselecting the live-size display must not apply or overwrite a saved preset",
-            "pointText << pt": "live-size labels must preserve fractional sizes rather than rounding to preset precision",
+            "FormatPointOneDecimal(pt)": "the live-size label rounds only its display to one decimal; the box keeps its exact size",
         },
         "src/pdf_view/navigation.cppinc": {
             "SyncToolbarFontSizeCombo(true)": "inline edit invalidation must refresh only the active font-size display after Ctrl+/- and undo/redo",
@@ -731,12 +734,12 @@ def find_textbox_font_sync_regressions() -> list[str]:
             "field == kTextBoxFontSizeOnly ? current.fontName : g_textFontName": "size changes must retain the selected TextBox font family",
             "field == kTextBoxFontFamilyOnly ? current.fontPt": "font-family changes must retain the selected TextBox size",
             "if (requestedName == g_pdf.editFontName && std::abs(nextPt - g_pdf.editFontPt) <= 0.05) return 0;": "same-value font changes must skip edit history and reflow",
-            "ChangeSelectedTextBoxFont": "selected TextBox font size must be adjustable without entering edit mode",
+            "ChangeTextBoxFontAtIndex(hwnd, idx, enlarge)": "selected TextBox font size must be adjustable without entering edit mode",
             "RecordAnnotUpdate(idx, idx, before, after)": "selected TextBox font changes must be undoable as annotation updates",
             "ReflowMovedTextBox(after)": "selected TextBox font changes must remeasure the box geometry",
             "SyncTextBoxToolFontFromAnnotationIndex(hitIdx)": "clicking an existing TextBox must not overwrite toolbar font-size slots",
-            "ChangeSelectedTextBoxFont(hwnd, true)": "Ctrl+Plus must adjust a selected TextBox before falling back to PDF zoom",
-            "ChangeSelectedTextBoxFont(hwnd, false)": "Ctrl+Minus must adjust a selected TextBox before falling back to PDF zoom",
+            "const int idx = ResolveTextBoxFontShortcutTarget(focus);": "Ctrl+Alt+Plus/Minus must adjust the TextBox the user sees as selected",
+            "pdf.textbox_font.no_target": "Ctrl+Alt+Plus/Minus without a TextBox target must show a quiet notice",
         },
         "src/pdf_view/interaction_overlay.cppinc": {
             "const double editFontPt = (ann.fontPt > 0.0) ? ann.fontPt": "editing an existing TextBox must preserve its stored PDF point size without applying page scaling again",
@@ -1082,8 +1085,10 @@ def find_annotation_layer_regressions() -> list[str]:
             "DarkenColor(ann.color, 0.85)": "free markers must keep their existing darkened viewer color policy",
             "DrawDashedArrowLinePx": "arrow annotations must preserve dash-aware antialiased viewer drawing",
             "DrawDashedLinePx": "line annotations must preserve dash-aware antialiased viewer drawing",
-            "if (std::isfinite(partPt) && partPt > 0.0)": "viewer dash normalization must reject nonfinite/nonpositive render segments",
-            "if (pattern.size() == 1) pattern.push_back(pattern.front());": "viewer must normalize a single dash in its temporary rendering pattern",
+        },
+        "src/core/gdi_alpha_draw.h": {
+            "if (std::isfinite(partPt) && partPt > 0.0)": "shared dash normalization must reject nonfinite/nonpositive render segments",
+            "if (pattern.size() == 1) pattern.push_back(pattern.front());": "shared stroke renderer must normalize a single dash in its temporary rendering pattern",
         },
         "src/core/annot_types.h": {
             "inline void ForEachAnnotationTextRect(const Annotation& ann, Visit&& visit) {": "text annotation rectangles must come from one shared quad helper",
@@ -1097,6 +1102,7 @@ def find_annotation_layer_regressions() -> list[str]:
             "TintRectTextPixels(hdc, rc, ann.color": "PNG TextColor export must tint text pixels, not opaque rectangles",
             "case Annotation::Type::MarkerText:": "export raster path must handle MarkerText annotations explicitly",
             "FillRectAlphaMaskedByText(hdc, rc, col": "PNG MarkerText export must preserve text-masked alpha fill",
+            "gdi_alpha::DrawDashedLinePx": "PNG export must share straight and wave dash rendering with the viewer",
             "AppendDashedPdfSegment": "PDF export for line/arrow annotations must preserve dash segments",
             "pdf_annotation_export::AddTextColorOverlay": "PDF export must propagate explicit color-overlay failures",
             "ann.type = Annotation::Type::MarkerText;": "PDF text-color output must default to a highlight annotation",
@@ -1865,12 +1871,16 @@ def find_workspace_config_compatibility_regressions() -> list[str]:
         'return Get-LatestReleaseSetPair',
         'function Invoke-CreateReleaseSetPair',
         'exactly two created ja/en release set paths',
-        'foreach ($item in $items)',
+        'foreach ($item in $Items) { $item.Checklist = $checklistPath }',
     )
     for needle in locale_pair_contract:
         if needle not in publish_text:
             errors.append("publish.ps1: normal publish must require and process the ja/en release-set pair")
             break
+    review = publish_text.find("Invoke-PairReview -Items $items -Mode $Mode")
+    for call in ("Invoke-UnifiedPublicSubmission", "Invoke-UnifiedReleaseResubmission"):
+        if not 0 <= review < publish_text.find(f"{call} -Items $items"):
+            errors.append(f"publish.ps1: require completed local review before {call}")
     unified_release_notes_contract = (
         'function Get-PairChecklistPath',
         '$pairName = Split-Path -Leaf (Split-Path -Parent $item.SetRoot)',
@@ -3805,6 +3815,117 @@ def find_persistence_view_boundary_regressions() -> list[str]:
         errors.append("src/note_view/note_view_shared.cppinc: note persistence boundary implementation is incomplete")
     return errors
 
+# A note typed without an existing file keeps its text only in a checkpoint
+# until Save Work writes the file. Any path that places a new file at a chosen
+# note path must first ask whether such a note already owns that path, or Save
+# Work later refuses the checkpoint (destination changed after stage).
+UNSAVED_NOTE_RESERVATION_CALL = "IsNotePathReservedByUnsavedWork("
+UNSAVED_NOTE_DESTINATION_GATES = (
+    ("src/workspace/workspace_actions.cpp", "void CreateNewNoteInSession("),
+    ("src/workspace/workspace_actions.cpp", "ImportOneResult ImportPreparedFileToDestination("),
+    ("src/workspace/workspace_actions.cpp", "bool ImportDroppedFilesToCurrentSession("),
+    ("src/workspace/file_ops_move_rename.cppinc", "static bool ApplyOperationTransactionMoves("),
+)
+# Primitives that create a note file. Every caller must be a reserved-name gate.
+UNSAVED_NOTE_FILE_CREATORS = ("TryCreateEmptyNoteFile(",)
+_NON_FUNCTION_BLOCK = re.compile(r"(?:^|[\s;}])(?:namespace|struct|class|union|enum|extern)\b[^;{}]*$")
+
+
+def cpp_function_blocks(masked: str) -> list[tuple[int, int, str]]:
+    """Outermost function bodies as (open brace, close brace, header) in comment-masked text.
+
+    Braces inside parentheses (default arguments such as `= {}`) are not blocks.
+    """
+    blocks: list[tuple[int, int, str]] = []
+    stack: list[tuple[int, bool, str]] = []  # (open brace, is a function body, header)
+    inside_function = 0
+    paren_depth = 0
+    last_boundary = 0
+    for index, ch in enumerate(masked):
+        if inside_function == 0 and ch == "(":
+            paren_depth += 1
+        elif inside_function == 0 and ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif paren_depth and inside_function == 0:
+            continue
+        elif ch == "{":
+            header = masked[last_boundary:index]
+            is_function = inside_function == 0 and not _NON_FUNCTION_BLOCK.search(header) and ")" in header
+            stack.append((index, is_function, header))
+            if is_function:
+                inside_function += 1
+            if inside_function == 0:
+                last_boundary = index + 1
+        elif ch == "}" and stack:
+            start, is_function, header = stack.pop()
+            if is_function:
+                inside_function -= 1
+                blocks.append((start, index, header))
+            if inside_function == 0:
+                last_boundary = index + 1
+        elif ch == ";" and inside_function == 0:
+            last_boundary = index + 1
+    return blocks
+
+
+def find_unsaved_note_reservation_regressions(repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    masked_by_file: dict[str, str] = {}
+
+    def masked(relative: str) -> str:
+        if relative not in masked_by_file:
+            path = repo_root / relative
+            text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
+            masked_by_file[relative] = mask_cpp_comments_and_literals(text)
+        return masked_by_file[relative]
+
+    def body_of(relative: str, signature: str) -> str | None:
+        text = masked(relative)
+        for start, end, header in cpp_function_blocks(text):
+            if signature in " ".join(header.split()):
+                return text[start:end + 1]
+        return None
+
+    for relative, signature in UNSAVED_NOTE_DESTINATION_GATES:
+        body = body_of(relative, signature)
+        if body is None:
+            errors.append(f"{relative}: note destination gate `{signature}...` was not found; update this check")
+        elif UNSAVED_NOTE_RESERVATION_CALL not in body:
+            errors.append(
+                f"{relative}: `{signature}...` places a note file without {UNSAVED_NOTE_RESERVATION_CALL}...)"
+            )
+
+    deferred = body_of("src/file_output/file_output_stage.cpp", "ResolveDeferredCurrentNotePath(")
+    if deferred is None or "NoteCandidateHasStageConflict(" not in deferred:
+        errors.append(
+            "src/file_output/file_output_stage.cpp: automatic note naming must skip names owned by a checkpoint"
+        )
+
+    source_root = repo_root / "src"
+    for path in sorted(source_root.rglob("*")):
+        if path.suffix not in (".cpp", ".cppinc", ".h") or not path.is_file():
+            continue
+        relative = path.relative_to(repo_root).as_posix()
+        text = masked(relative)
+        if not any(creator in text for creator in UNSAVED_NOTE_FILE_CREATORS):
+            continue
+        blocks = cpp_function_blocks(text)
+        for creator in UNSAVED_NOTE_FILE_CREATORS:
+            for match in re.finditer(re.escape(creator), text):
+                enclosing = [b for b in blocks if b[0] < match.start() < b[1]]
+                if not enclosing:
+                    continue  # declaration
+                start, end, header = enclosing[0]
+                if creator in " ".join(header.split()):
+                    continue  # the primitive's own definition
+                if UNSAVED_NOTE_RESERVATION_CALL not in text[start:end + 1]:
+                    line = text.count("\n", 0, match.start()) + 1
+                    errors.append(
+                        f"{relative}:{line}: {creator[:-1]} is called without {UNSAVED_NOTE_RESERVATION_CALL}...)"
+                    )
+    return errors
+
+
 def main() -> int:
     problems: list[str] = []
 
@@ -3992,6 +4113,11 @@ def main() -> int:
     if persistence_view_boundary_problems:
         problems.append("persistence/view boundary regression(s) detected:")
         problems.extend(persistence_view_boundary_problems)
+
+    unsaved_note_problems = find_unsaved_note_reservation_regressions()
+    if unsaved_note_problems:
+        problems.append("unsaved new note name reservation regression(s) detected:")
+        problems.extend(unsaved_note_problems)
 
     if problems:
         for item in problems:

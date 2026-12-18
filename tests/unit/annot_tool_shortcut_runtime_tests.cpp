@@ -32,6 +32,17 @@ AnnotToolShortcutBinding Binding(const wchar_t* key, unsigned int vk, bool ctrl,
 int main() {
     namespace rt = annot_tool_shortcut_runtime;
 
+    rt::RepeatState repeat{true, '5', ToolMode::MarkerTextUnderline, ShapeDetail::Line};
+    repeat.Observe(ToolMode::MarkerTextUnderline, ShapeDetail::Line);
+    Check(repeat.valid, "refreshing the same tool keeps the sequence");
+    repeat.Observe(ToolMode::Pan, ShapeDetail::Line);
+    repeat.Observe(ToolMode::MarkerTextUnderline, ShapeDetail::Line);
+    Check(!repeat.valid, "returning to the last marker does not resume the sequence");
+    repeat = {true, '9', ToolMode::Shape, ShapeDetail::Ellipse};
+    repeat.Observe(ToolMode::Shape, ShapeDetail::Rectangle);
+    repeat.Observe(ToolMode::Shape, ShapeDetail::Ellipse);
+    Check(!repeat.valid, "a different shape detail also interrupts the sequence");
+
     const std::vector<AnnotToolShortcutBinding>* address = &rt::Current();
     Check(rt::Current().empty(), "nothing is published before the first sync");
 
@@ -47,6 +58,27 @@ int main() {
     Check(rt::Find(list, '1', false, false, false) == nullptr, "a missing Ctrl does not match");
     Check(rt::Find(list, VK_NUMPAD1, false, false, false)->mode == ToolMode::Magnifier, "modifier-free numpad key");
     Check(rt::Find({}, '1', true, false, false) == nullptr, "an empty list matches nothing");
+
+    for (unsigned int vk = '0'; vk <= '9'; ++vk) {
+        const std::vector<AnnotToolShortcutBinding> digit = {
+            Binding((L"Ctrl+" + std::to_wstring(vk - '0')).c_str(), vk, true, false, false, ToolMode::MarkerText)
+        };
+        const auto forward = rt::Resolve(digit, vk, true, false, false);
+        const auto reverse = rt::Resolve(digit, vk, true, false, true);
+        Check(forward.binding == &digit.front() && !forward.reverse &&
+              reverse.binding == forward.binding && reverse.reverse,
+              "Ctrl+Shift+digit reverses the same binding, including zero");
+    }
+    auto custom = list;
+    custom.push_back(Binding(L"Ctrl+Shift+1", '1', true, false, true, ToolMode::Freehand));
+    const auto exact = rt::Resolve(custom, '1', true, false, true);
+    Check(exact.binding == &custom.back() && !exact.reverse, "explicit Shift assignment wins");
+    custom.push_back(Binding(L"Ctrl+U", 'U', true, false, false, ToolMode::MarkerTextUnderline));
+    Check(!rt::Resolve(custom, 'U', true, false, true).binding, "letters do not gain Shift aliases");
+    Check(!rt::Resolve(list, '1', true, true, true).binding, "Ctrl+Alt+digit does not gain a Shift alias");
+    Check(!rt::Resolve(list, '1', false, false, true).binding, "Shift alone cannot reverse a binding");
+    Check(!rt::Resolve(list, '2', true, false, true).binding, "an unassigned digit stays unassigned");
+    Check(!rt::Resolve({}, '1', true, false, true).binding, "disabling shortcuts disables reverse too");
 
     rt::Publish(list);
     Check(&rt::Current() == address, "publishing keeps the same list object");

@@ -111,6 +111,13 @@ HMENU BuildMenuBarForState(const MainMenuStateSnapshot& menuState) {
     HMENU rename = CreatePopupMenu();
     AppendMenuW(rename, renamePdfFlags, ID_OP_RENAME_PDF, text(L"menu.common.pdf").c_str());
     AppendMenuW(rename, renameNoteFlags, ID_OP_RENAME_NOTE, text(L"menu.common.note").c_str());
+    // The open lecture and session; whether one can be renamed is checked when
+    // chosen, with a notice, as the list's context menu would hide it.
+    AppendMenuW(rename, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(rename, MenuStringState(menuState.hasCurrentLecture), ID_OP_RENAME_LECTURE,
+                text(g_config.studentMode ? L"menu.common.lecture" : L"menu.common.parent_item").c_str());
+    AppendMenuW(rename, MenuStringState(menuState.hasCurrentSession), ID_OP_RENAME_SESSION,
+                text(g_config.studentMode ? L"menu.common.session" : L"menu.common.child_item").c_str());
     AppendMenuW(edit, MF_POPUP, reinterpret_cast<UINT_PTR>(rename), text(L"menu.edit.rename").c_str());
     HMENU move = CreatePopupMenu();
     AppendMenuW(move, renamePdfFlags, ID_OP_MOVE_PDF, text(L"menu.common.pdf").c_str());
@@ -176,6 +183,8 @@ HMENU BuildMenuBarForState(const MainMenuStateSnapshot& menuState) {
     UINT singlePageFlags = MF_STRING;
     if (g_config.pdfSinglePageMode) singlePageFlags |= MF_CHECKED;
     AppendMenuW(scroll, singlePageFlags, ID_VIEW_PDF_SINGLE_PAGE_MODE, text(L"menu.scroll.page_display").c_str());
+    AppendMenuW(scroll, MF_STRING | (g_config.pdfFillPageGaps ? MF_CHECKED : 0), ID_VIEW_PDF_FILL_PAGE_GAPS,
+                text(L"menu.scroll.fill_page_gaps").c_str());
     AppendMenuW(view, MF_POPUP, reinterpret_cast<UINT_PTR>(scroll), text(L"menu.view.scroll").c_str());
     AppendMenuW(view, MF_STRING | (g_readableTextOverlay ? MF_CHECKED : 0), ID_VIEW_READABLE_TEXT_OVERLAY,
                 text(L"menu.view.readability").c_str());
@@ -215,9 +224,9 @@ HMENU BuildMenuBarForState(const MainMenuStateSnapshot& menuState) {
     const UINT exportNoteFlags = MenuStringState(!g_currentNotePath.empty());
     AppendMenuW(exportMenu, exportPdfFlags, ID_FILE_EXPORT_PDF_QUICK, shortcutText(L"menu.export.quick_pdf", ShortcutAction::QuickPdf).c_str());
     AppendMenuW(exportMenu, exportNoteFlags, ID_FILE_EXPORT_NOTE_TEXT_QUICK, shortcutText(L"menu.export.quick_note", ShortcutAction::QuickNote).c_str());
-    const UINT exportDialogFlags = MenuStringState(CurrentLogicalPdfDocument() != nullptr ||
-                                                  !g_currentNotePath.empty() || HasUnifiedExportReservations());
-    AppendMenuW(exportMenu, exportDialogFlags, ID_FILE_EXPORT_COMBINED, shortcutText(L"menu.export.dialog", ShortcutAction::Export).c_str());
+    // ZIP and PDF merge are reachable from the dialog without an open document.
+    AppendMenuW(exportMenu, MF_STRING, ID_FILE_EXPORT_COMBINED, shortcutText(L"menu.export.dialog", ShortcutAction::Export).c_str());
+    AppendMenuW(exportMenu, MF_STRING, ID_FILE_EXPORT_PDF_MERGE, text(L"menu.export.pdf_merge").c_str());
     HMENU zipMenu = CreatePopupMenu();
     AppendMenuW(zipMenu, MenuStringState(menuState.hasCurrentLecture), ID_FILE_EXPORT_ZIP_LECTURE,
                 text(L"export.zip.lecture").c_str());

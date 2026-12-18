@@ -23,4 +23,27 @@ void Publish(std::vector<AnnotToolShortcutBinding> bindings) noexcept;
 [[nodiscard]] const AnnotToolShortcutBinding* Find(const std::vector<AnnotToolShortcutBinding>& bindings,
                                                    unsigned int vk, bool ctrl, bool alt, bool shift);
 
+struct ShortcutMatch {
+    const AnnotToolShortcutBinding* binding = nullptr;
+    bool reverse = false;
+};
+
+// Owned by the message loop. Once the user leaves the last shortcut result,
+// returning to it by mouse must not resume the old sequence.
+struct RepeatState {
+    bool valid = false;
+    unsigned int chord = 0;
+    ToolMode mode = ToolMode::Select;
+    ShapeDetail shapeDetail = ShapeDetail::Line;
+
+    void Observe(ToolMode current, ShapeDetail detail) noexcept {
+        if (mode != current || shapeDetail != detail) valid = false;
+    }
+};
+
+// An explicit assignment wins. Otherwise Shift reverses the same Ctrl+digit
+// binding, retaining its chord identity for consecutive presses.
+[[nodiscard]] ShortcutMatch Resolve(const std::vector<AnnotToolShortcutBinding>& bindings,
+                                    unsigned int vk, bool ctrl, bool alt, bool shift);
+
 } // namespace annot_tool_shortcut_runtime

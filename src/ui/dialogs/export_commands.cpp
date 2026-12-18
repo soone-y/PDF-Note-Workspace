@@ -178,10 +178,14 @@ bool Run(HWND owner, UINT id, const WorkspaceConfig& config,
         return false;
     }
 
-    const auto preset = DialogPreset(id);
+    const bool merge = id == ID_FILE_EXPORT_PDF_MERGE;
+    const auto preset = merge ? std::optional<ExportDialogKind>(ExportDialogKind::PdfAll) : DialogPreset(id);
     if (!preset) return false;
     std::vector<ExportDialogResult> dialogResults;
-    if (ShowUnifiedExportDialog(owner, *preset, dialogResults)) ExecuteUnifiedExports(owner, dialogResults);
+    if (ShowUnifiedExportDialog(owner, *preset, dialogResults,
+                                merge ? ExportDialogPage::PdfMerge : ExportDialogPage::Auto)) {
+        ExecuteUnifiedExports(owner, dialogResults);
+    }
     return true;
 }
 

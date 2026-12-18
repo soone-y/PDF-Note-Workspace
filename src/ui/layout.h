@@ -43,6 +43,10 @@ struct LayoutApplyResult {
 
 int SplitBandThickness();
 [[nodiscard]] int ClampPdfListHeight(int pdfHeight, int listsHeight);
+// Clamps the main horizontal split so both the top and bottom panes stay visible.
+[[nodiscard]] int ClampTopHeight(int topHeight, int clientHeight);
+// g_topHeight converted to the restored (non-maximized) window size saved with it.
+[[nodiscard]] int TopHeightForSavedWindow();
 
 LayoutState GetLayoutState();
 void SetLayoutState(const LayoutState& state);

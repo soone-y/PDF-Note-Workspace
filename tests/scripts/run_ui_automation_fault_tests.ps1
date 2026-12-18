@@ -388,6 +388,12 @@ try {
     if ($fullSuite -and $traceText -notmatch '(?m)^automation:empty_clro_delete_ok new=1 unsaved_blocked=1 saved=1$') {
         throw 'Empty CLRO deletion did not verify newly created, unsaved and explicitly saved notes.'
     }
+    if ($fullSuite -and $traceText -notmatch '(?m)^automation:deferred_note_switch_save_ok$') {
+        throw 'A note created by typing was not kept, listed and saved across a switch and Create Note.'
+    }
+    if ($fullSuite -and $traceText -notmatch '(?m)^automation:random_note_ops_ok seeds=3 steps=84$') {
+        throw 'Random note operations lost typed text, hid an unsaved note or left a checkpoint after Save Work.'
+    }
     if ($RenderedClickOnly -and ($traceText -notmatch "(?m)^math_render:block_title_clicks_ok$" -or
         $traceText -notmatch "(?m)^math_render:fullwidth_click_insertion_undo_ok$")) {
         throw "Rendered click automation did not verify container and code titles. Rebuild the executable."
@@ -413,6 +419,9 @@ try {
             throw 'PDF IME prerequisites were not available or not observed; this is not a completed PDF/IME check.'
         }
         Assert-PdfTextboxReeditFontTrace -TraceText $traceText
+        if ($traceText -notmatch '(?m)^pdf_textbox_font_shortcut:completed cases=20 valid=1$') {
+            throw 'Ctrl+Alt+Plus/Minus did not target the visible text box, report limits and busy states, or keep Ctrl/Shift rules aligned.'
+        }
         if ($traceText -notmatch '(?m)^annotation_shortcuts:independent_ok cases=34$') {
             throw 'Direct annotation shortcuts did not complete all hidden/disabled tool cases and persistence checks.'
         }

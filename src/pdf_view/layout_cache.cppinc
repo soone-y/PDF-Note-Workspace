@@ -104,6 +104,13 @@ void ClampPdfScroll(int viewH, int viewW, bool observeTravel) {
     SyncToolbarFontSizeCombo(g_pdf.editingText);
 }
 
+// Spacing between neighbouring pages in the continuous view. "Close gaps
+// between pages" puts them edge to edge; hit testing already treats a page
+// as [start, end), so adjoining pages stay unambiguous.
+static double PdfContinuousPageGapPx() {
+    return g_config.pdfFillPageGaps ? 0.0 : kPageGapPx;
+}
+
 void UpdatePageLayout(HWND pdfWnd) {
     g_pdf.pageRects.clear();
     g_pdf.contentWidth = 0.0;
@@ -128,6 +135,7 @@ void UpdatePageLayout(HWND pdfWnd) {
     PdfFlowMode mode = CurrentFlowMode();
     const bool vertical = FlowIsVertical(mode);
     const bool forwardPositive = FlowPrimaryDirPositive(mode);
+    const double pageGap = PdfContinuousPageGapPx();
 
     if (PdfSinglePageModeActive()) {
         RECT rc{};
@@ -165,7 +173,7 @@ void UpdatePageLayout(HWND pdfWnd) {
             totalH += page.h;
             maxW = std::max(maxW, static_cast<double>(page.w));
         }
-        if (count > 1) totalH += kPageGapPx * static_cast<double>(count - 1);
+        if (count > 1) totalH += pageGap * static_cast<double>(count - 1);
         g_pdf.contentWidth = maxW;
         g_pdf.contentHeight = totalH;
         g_pdf.pageRects.resize(count);
@@ -174,7 +182,7 @@ void UpdatePageLayout(HWND pdfWnd) {
             for (size_t i = 0; i < count; ++i) {
                 const auto& page = g_pdf.pages[i];
                 g_pdf.pageRects[i] = { 0.0, y, static_cast<double>(page.w), y + page.h };
-                y += page.h + kPageGapPx;
+                y += page.h + pageGap;
             }
         } else {
             double y = totalH;
@@ -182,7 +190,7 @@ void UpdatePageLayout(HWND pdfWnd) {
                 const auto& page = g_pdf.pages[i];
                 y -= page.h;
                 g_pdf.pageRects[i] = { 0.0, y, static_cast<double>(page.w), y + page.h };
-                y -= kPageGapPx;
+                y -= pageGap;
             }
         }
     } else {
@@ -192,7 +200,7 @@ void UpdatePageLayout(HWND pdfWnd) {
             totalW += page.w;
             maxH = std::max(maxH, static_cast<double>(page.h));
         }
-        if (count > 1) totalW += kPageGapPx * static_cast<double>(count - 1);
+        if (count > 1) totalW += pageGap * static_cast<double>(count - 1);
         g_pdf.contentWidth = totalW;
         g_pdf.contentHeight = maxH;
         g_pdf.pageRects.resize(count);
@@ -201,7 +209,7 @@ void UpdatePageLayout(HWND pdfWnd) {
             for (size_t i = 0; i < count; ++i) {
                 const auto& page = g_pdf.pages[i];
                 g_pdf.pageRects[i] = { x, 0.0, x + page.w, static_cast<double>(page.h) };
-                x += page.w + kPageGapPx;
+                x += page.w + pageGap;
             }
         } else {
             double x = totalW;
@@ -209,7 +217,7 @@ void UpdatePageLayout(HWND pdfWnd) {
                 const auto& page = g_pdf.pages[i];
                 x -= page.w;
                 g_pdf.pageRects[i] = { x, 0.0, x + page.w, static_cast<double>(page.h) };
-                x -= kPageGapPx;
+                x -= pageGap;
             }
         }
     }

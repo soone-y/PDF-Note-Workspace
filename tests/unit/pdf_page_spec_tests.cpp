@@ -98,6 +98,21 @@ int main() {
     pages = ParsePdfPageSpec(L"2", 5, false, nullptr);
     Check(Indices(pages, {1}), "the error output is optional");
 
+    using file_output::ParsePdfMergePages;
+    for (const auto* spec : {L"4-7", L"4~7", L"4〜7", L"４～７", L"４　－　７"}) {
+        pages = ParsePdfMergePages(spec, 7, true);
+        Check(Indices(pages, {3, 4, 5, 6}) && pages.front().withAnnotations && pages.back().withAnnotations,
+              "merge accepts an inclusive range through the final source page");
+    }
+    pages = ParsePdfMergePages(L"3, 5-8、2，3", 8, false);
+    Check(Indices(pages, {2, 4, 5, 6, 7, 1, 2}) && !pages.front().withAnnotations && !pages.back().withAnnotations,
+          "merge keeps explicit page order, repeats and the annotation setting");
+    Check(Indices(ParsePdfMergePages(L"1", 1, true), {0}), "a single page can be merged");
+    for (const auto* spec : {L"", L" ", L"0", L"4-7", L"6-3", L"1,7", L"1,,2", L",1", L"1, ",
+                             L"1-", L"1a", L"2n", L"1[0:0:1:1]", L"99999999999999999999"}) {
+        Check(ParsePdfMergePages(spec, 6, false).empty(), "invalid merge selection returns no partial pages");
+    }
+
     std::printf("PASS pdf page spec: %d checks\n", g_checks - g_failures);
     if (g_failures) std::fprintf(stderr, "%d of %d checks failed\n", g_failures, g_checks);
     return g_failures ? 1 : 0;

@@ -81,7 +81,7 @@ The main application writes standard PDF annotations rather than flattening mark
 
 ## Export one page as PNG or use other formats
 
-Choose **Export > Output Dialog...**, select single-page PNG, its page number, annotation inclusion, style and resolution. Use 144 DPI standard, 288 DPI high detail, 72 DPI small, or custom pixels. This creates a separate image. See [Output](Help_Reference.md#output) for selected pages, crops, note TXT/Markdown/HTML, queues and merged PDFs.
+Choose **Export > Output Dialog...**, select single-page PNG, its page number, annotation inclusion, style and resolution. Use 144 DPI standard, 288 DPI high detail, 72 DPI small, or custom pixels. This creates a separate image. See [Output](Help_Reference.md#output) for selected pages, crops, note TXT/Markdown/HTML and merged PDFs.
 
 ## Full and Lite editions
 

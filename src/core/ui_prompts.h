@@ -25,6 +25,15 @@ using SimpleTextValidator = std::function<bool(HWND, const std::wstring&)>;
 bool PromptSimpleText(HWND owner, const std::wstring& title,
                       const std::wstring& initial, std::wstring& out,
                       const SimpleTextValidator& validate = {});
+// Rename prompt: the current name in a read-only field above the new-name
+// field. A File name opens with only its stem selected so typing keeps the
+// extension, and F2 in the field cycles stem / whole name / extension. Keys
+// typed before the dialog took focus go to the new-name field. Same window
+// class and new-name edit id (101) as PromptSimpleText.
+enum class RenameNameKind { Folder, File };
+bool PromptRenameText(HWND owner, const std::wstring& title,
+                      const std::wstring& currentName, std::wstring& out,
+                      RenameNameKind kind, const SimpleTextValidator& validate = {});
 
 struct BlankPdfDialogOptions {
     double widthPt = 595.0;

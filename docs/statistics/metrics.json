@@ -28,35 +28,35 @@
   },
   "current": {
     "release": {
-      "version": "0.9.706",
+      "version": "0.9.715",
       "published_at": null,
       "public_url": null,
       "tag": null
     },
     "measurement": {
       "profile_key": "73cf4a0443f2c7f8d2773d8f97e4e804114e646c298ed37e366f81660f2986b3",
-      "measured_at": "2026-12-13T15:54:29.291516+00:00",
+      "measured_at": "2026-12-18T15:31:50.539165+00:00",
       "source_kind": "release-candidate",
-      "input_sha256": "92c9b9318338efc10d3cfc3494588fac4a6e3bc87a9ac70c466fe6634a72fc75",
+      "input_sha256": "314b10b28ee805bddfa52829a10f093681dab61ea64bbdee61b4a2b8b1a73b0f",
       "allowlist_sha256": "8752d4c401a09675cb8a9be46ca09f1c0353ba2564d74a3af0a04c03c3289b19"
     },
     "inventory": {
       "status": "COMPLETE",
-      "files": 1472,
-      "size_bytes": 31215692,
-      "text_files": 1417,
+      "files": 1487,
+      "size_bytes": 31434956,
+      "text_files": 1432,
       "binary_files": 55,
-      "lines": 415119,
-      "blank_lines": 31260,
+      "lines": 420183,
+      "blank_lines": 31554,
       "legacy_text_files": 1,
       "groups": {
         "application": {
-          "files": 658,
-          "size_bytes": 9698580
+          "files": 667,
+          "size_bytes": 9847283
         },
         "tests_source": {
-          "files": 239,
-          "size_bytes": 3866620
+          "files": 245,
+          "size_bytes": 3920717
         },
         "tests_fixture": {
           "files": 28,
@@ -64,7 +64,7 @@
         },
         "tools": {
           "files": 127,
-          "size_bytes": 1556438
+          "size_bytes": 1557448
         },
         "dependencies": {
           "files": 236,
@@ -76,11 +76,11 @@
         },
         "documents": {
           "files": 69,
-          "size_bytes": 749058
+          "size_bytes": 763247
         },
         "resources": {
           "files": 11,
-          "size_bytes": 1082861
+          "size_bytes": 1084127
         },
         "samples": {
           "files": 39,
@@ -88,7 +88,7 @@
         },
         "metadata": {
           "files": 7,
-          "size_bytes": 10658
+          "size_bytes": 10657
         },
         "generated": {
           "files": 0,
@@ -125,12 +125,12 @@
           "size_bytes": 1705
         },
         ".cpp": {
-          "files": 391,
-          "size_bytes": 7359349
+          "files": 395,
+          "size_bytes": 7463992
         },
         ".cppinc": {
-          "files": 60,
-          "size_bytes": 3328845
+          "files": 61,
+          "size_bytes": 3373734
         },
         ".csv": {
           "files": 2,
@@ -149,8 +149,8 @@
           "size_bytes": 216
         },
         ".h": {
-          "files": 493,
-          "size_bytes": 2138871
+          "files": 500,
+          "size_bytes": 2182496
         },
         ".html": {
           "files": 2,
@@ -166,7 +166,7 @@
         },
         ".inc": {
           "files": 1,
-          "size_bytes": 52281
+          "size_bytes": 52537
         },
         ".input": {
           "files": 5,
@@ -174,7 +174,7 @@
         },
         ".json": {
           "files": 27,
-          "size_bytes": 1716646
+          "size_bytes": 1718970
         },
         ".lib": {
           "files": 1,
@@ -186,7 +186,7 @@
         },
         ".md": {
           "files": 79,
-          "size_bytes": 851182
+          "size_bytes": 865371
         },
         ".patch": {
           "files": 58,
@@ -205,12 +205,12 @@
           "size_bytes": 607298
         },
         ".ps1": {
-          "files": 102,
-          "size_bytes": 652827
+          "files": 104,
+          "size_bytes": 663105
         },
         ".py": {
-          "files": 137,
-          "size_bytes": 2581072
+          "files": 138,
+          "size_bytes": 2580133
         },
         ".rc": {
           "files": 1,
@@ -226,7 +226,7 @@
         },
         ".txt": {
           "files": 35,
-          "size_bytes": 186610
+          "size_bytes": 186609
         },
         ".xcf": {
           "files": 1,
@@ -249,70 +249,70 @@
     "source_scale": {
       "status": "COMPLETE",
       "application": {
-        "files": 658,
-        "text_files": 658,
-        "size_bytes": 9698580,
-        "lines": 213262,
-        "blank_lines": 14111,
-        "code_lines": 190673,
-        "comment_lines": 8478,
-        "classified_files": 658
+        "files": 667,
+        "text_files": 667,
+        "size_bytes": 9847283,
+        "lines": 216999,
+        "blank_lines": 14294,
+        "code_lines": 193793,
+        "comment_lines": 8912,
+        "classified_files": 667
       },
       "tests_source": {
-        "files": 239,
-        "text_files": 239,
-        "size_bytes": 3866620,
-        "lines": 65189,
-        "blank_lines": 3583,
-        "code_lines": 60309,
-        "comment_lines": 1297,
-        "classified_files": 239
+        "files": 245,
+        "text_files": 245,
+        "size_bytes": 3920717,
+        "lines": 66366,
+        "blank_lines": 3670,
+        "code_lines": 61368,
+        "comment_lines": 1328,
+        "classified_files": 245
       },
       "tools": {
         "files": 127,
         "text_files": 127,
-        "size_bytes": 1556438,
-        "lines": 33712,
+        "size_bytes": 1557448,
+        "lines": 33724,
         "blank_lines": 3435,
-        "code_lines": 27119,
+        "code_lines": 27118,
         "comment_lines": 419,
         "classified_files": 110
       },
       "src_tree": {
-        "files": 675,
-        "size_bytes": 9984575
+        "files": 684,
+        "size_bytes": 10133499
       }
     },
     "lexical": {
       "status": "COMPLETE",
-      "files": 658,
-      "source_bytes": 9698580,
+      "files": 667,
+      "source_bytes": 9847283,
       "bytes": {
-        "code": 6215745,
-        "literal": 579052,
-        "comment": 533383,
-        "whitespace": 2370400
+        "code": 6331503,
+        "literal": 585866,
+        "comment": 564601,
+        "whitespace": 2365313
       },
       "literal_bytes": {
-        "string": 501465,
-        "character": 14770,
-        "number": 62817,
+        "string": 507187,
+        "character": 14600,
+        "number": 64079,
         "other": 0
       },
       "literal_counts": {
-        "string": 22974,
-        "character": 3426,
-        "number": 35687,
+        "string": 23273,
+        "character": 3415,
+        "number": 36354,
         "other": 0
       },
-      "lexical_items": 1748891,
-      "string_payload_source_bytes": 437815,
+      "lexical_items": 1783137,
+      "string_payload_source_bytes": 442716,
       "string_purpose": "UNCLASSIFIED"
     },
     "localization": {
       "status": "COMPLETE",
-      "ja_ids": 3564,
-      "en_ids": 3564,
+      "ja_ids": 3599,
+      "en_ids": 3599,
       "en_missing_ids": 0
     },
     "packages": [
@@ -320,9 +320,9 @@
         "status": "COMPLETE",
         "locale": "en",
         "edition": "full",
-        "sha256": "3f470dd2700b5ae98fc8e4e07cceb66450f978b6379deba6cd9fb1b310c65ea9",
-        "zip_bytes": 126769738,
-        "unpacked_bytes": 339601820,
+        "sha256": "b05156c48f50cc82ac23a9c8e43d34886228fd4b308755a2d35a9ffc865cdb47",
+        "zip_bytes": 127077072,
+        "unpacked_bytes": 340466733,
         "file_count": 1445,
         "basis": "archive-bytes"
       },
@@ -330,9 +330,9 @@
         "status": "COMPLETE",
         "locale": "en",
         "edition": "lite",
-        "sha256": "c38b3521501ca6f21f6a426d91bacb1efaaa5d326c07571dae1c8032d5fd0848",
-        "zip_bytes": 17055507,
-        "unpacked_bytes": 40887021,
+        "sha256": "4566b6d649ded5a5de223426ebaaf87c50229575d3cb51d9c7936cba800bd20c",
+        "zip_bytes": 17363421,
+        "unpacked_bytes": 41751488,
         "file_count": 99,
         "basis": "archive-bytes"
       },
@@ -340,9 +340,9 @@
         "status": "COMPLETE",
         "locale": "ja",
         "edition": "full",
-        "sha256": "796ad63a8bbf2bf6035e7d02bf4df0ad9095d1c53ac81541f957b0565afc3b01",
-        "zip_bytes": 127383870,
-        "unpacked_bytes": 340153617,
+        "sha256": "7ac7f773b72058d1c1f6bc2585392b3848b99a72372b25548b8820c0d9e3bf48",
+        "zip_bytes": 127693352,
+        "unpacked_bytes": 341016081,
         "file_count": 1448,
         "basis": "archive-bytes"
       },
@@ -350,9 +350,9 @@
         "status": "COMPLETE",
         "locale": "ja",
         "edition": "lite",
-        "sha256": "87a1c9101bc989eaffa73d9b2decc8fd539f22b0b3e9775c7a6c6896c18d1be3",
-        "zip_bytes": 17657157,
-        "unpacked_bytes": 41425925,
+        "sha256": "250525976668817c9260b281d71770aa50e91b21b8271d4a1afd001e1d21b75a",
+        "zip_bytes": 17967245,
+        "unpacked_bytes": 42288455,
         "file_count": 102,
         "basis": "archive-bytes"
       }
@@ -366,7 +366,7 @@
       "status": "UNMEASURED",
       "reason": "not-selected"
     },
-    "record_id": "91f9885aacc165f5a51a548d6cf08eb8347eee1d39f7bcb1cad73ce56c0f225c",
+    "record_id": "195089ca87e9869079e2b9abf10f049281699833332f116116dcd1c17d32ac24",
     "comparison": {
       "status": "NOT_APPLICABLE",
       "reason": "profile-or-source-kind-changed",

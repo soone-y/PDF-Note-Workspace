@@ -28,6 +28,40 @@ static EmptyClroDeleteResult DeleteEmptyClroNoteFile(const std::filesystem::path
         ? EmptyClroDeleteResult::NotEligible : EmptyClroDeleteResult::Failed;
 }
 
+// A PDF-list or note-list row as the rename command sees it. The context
+// menu and the F2 key both resolve their row through this.
+struct PdfListRenameItem {
+    std::wstring path;
+    bool isNoteList = false;
+    bool canRename = false;
+};
+
+static std::optional<PdfListRenameItem> PdfListRenameItemAt(HWND list, int index) {
+    if (list != g_hPdfList && list != g_hNoteList) return std::nullopt;
+    const bool isNoteList = (list == g_hNoteList);
+    const auto& files = isNoteList ? g_noteFiles : g_pdfFiles;
+    if (index < 0 || index >= static_cast<int>(files.size())) return std::nullopt;
+    const auto& file = files[static_cast<size_t>(index)];
+    if (file.path.empty()) return std::nullopt;
+    PdfListRenameItem item;
+    item.path = file.path;
+    item.isNoteList = isNoteList;
+    const bool officeFile = !isNoteList && IsOfficeFileListPath(file.path);
+    const bool imageFile = !isNoteList && IsImageFile(std::filesystem::path(file.path));
+    item.canRename = isNoteList || imageFile || (!officeFile && file.isPdf);
+    return item;
+}
+
+// Rename works on the open document, so the row is opened first, as the
+// context menu always did.
+static bool RenamePdfListItem(HWND owner, const PdfListRenameItem& item) {
+    if (!item.canRename) return false;
+    const bool opened = item.isNoteList ? OpenNoteIfDifferent(owner, item.path)
+                                        : OpenPdfIfDifferent(owner, item.path);
+    if (!opened) return false;
+    return RenameOrMoveCurrentOperationTarget(owner, /*isPdf=*/!item.isNoteList, /*renameOnly=*/true);
+}
+
 static bool ShowPdfListContextMenu(HWND list, LPARAM lParam) {
     if (!list || (list != g_hPdfList && list != g_hNoteList)) return false;
     HWND owner = GetParent(list);
@@ -57,7 +91,8 @@ static bool ShowPdfListContextMenu(HWND list, LPARAM lParam) {
     const bool canShowHierarchy = !hierarchyRoot.empty();
     const bool officeFile = !isNoteList && IsOfficeFileListPath(file.path);
     const bool imageFile = !isNoteList && IsImageFile(selectedPath);
-    const bool canRename = isNoteList || imageFile || (!officeFile && file.isPdf);
+    const auto renameItem = PdfListRenameItemAt(list, index);
+    const bool canRename = renameItem && renameItem->canRename;
     const bool canDeleteEmptyClro = isNoteList && IsEmptyClroNoteEligibleForDeletion(selectedPath);
     const bool isPinnedTemporaryPath = IsPinnedTemporaryFilePath(file.path, isNoteList);
     const bool isTemporaryPath = IsTemporaryFilePathInCurrentList(file.path, isNoteList);
@@ -209,11 +244,7 @@ static bool ShowPdfListContextMenu(HWND list, LPARAM lParam) {
         return ShowDirectoryHierarchyPopup(owner, hierarchyRoot, hierarchyLabel, screenPt);
     }
     if (cmd == kCmdRename && canRename) {
-        const bool opened = isNoteList ? OpenNoteIfDifferent(owner, file.path)
-                                       : OpenPdfIfDifferent(owner, file.path);
-        if (!opened) return false;
-        return RenameOrMoveCurrentOperationTarget(owner, /*isPdf=*/!isNoteList,
-                                                  /*renameOnly=*/true);
+        return RenamePdfListItem(owner, *renameItem);
     }
     if (cmd == kCmdDeleteEmptyClro && canDeleteEmptyClro) {
         DWORD deleteError = ERROR_SUCCESS;

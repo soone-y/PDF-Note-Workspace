@@ -693,6 +693,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
                 }
             }
         }
+        if (HandleListRenameKeyInLoop(hWnd, msg)) {
+            continue;
+        }
         if (HandleMainApplicationShortcutInLoop(hWnd, msg)) {
             continue;
         }

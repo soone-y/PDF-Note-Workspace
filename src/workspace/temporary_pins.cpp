@@ -97,6 +97,21 @@ bool PinSessionPath(const std::wstring& path) {
     return true;
 }
 
+size_t PinLectureSessions(const std::wstring& lecturePath, const std::vector<SessionEntry>& sessions) {
+    const auto workspace = identity_path_scope::LocalPath(g_workspaceRoot);
+    const auto lecture = identity_path_scope::LocalPath(lecturePath);
+    if (!workspace || !lecture || FindLectureIndexByPath(lecturePath) < 0) return 0;
+    size_t added = 0;
+    for (const auto& session : sessions) {
+        const auto selected = identity_path_scope::LocalPath(session.path);
+        if (!selected || (*selected != *lecture && !identity_path_scope::Below(*selected, *lecture))) continue;
+        if (!PinnedSessionLecturePath(session.path).empty()) continue;
+        s_pinnedSessions.push_back({workspace->wstring(), selected->wstring(), lecturePath, session});
+        ++added;
+    }
+    return added;
+}
+
 bool UnpinSessionPath(const std::wstring& path) {
     const auto workspace = identity_path_scope::LocalPath(g_workspaceRoot);
     const auto selected = identity_path_scope::LocalPath(path);

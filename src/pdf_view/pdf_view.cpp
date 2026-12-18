@@ -27,6 +27,8 @@
 #include "ui/window_dpi.h"
 #include "ui/shortcut_help.h"
 #include "core/annotation_rotation.h"
+#include "pdf_view/continuous_ink.h"
+#include "pdf_view/annotation_stroke_hit.h"
 #include "core/pdf_permissions.h"
 #include "ui/quarter_turn_bitmap.h"
 #include "ui/annotation_text_raster.h"
@@ -86,7 +88,6 @@
 
 using gdi_alpha::DarkenColor;
 using gdi_alpha::FillRectAlpha;
-using gdi_alpha::BuildWavePointsPx;
 using gdi_alpha::DrawPolylineAlphaPx;
 using gdi_alpha::FillPolygonAlphaPx;
 
@@ -113,7 +114,6 @@ static bool PagePixelRectHasVisibleInk(const PageCache& page, const RECT& inner,
 
 static bool TextBoxReadableBackground(const Annotation& ann, COLORREF* outColor, BYTE* outAlpha);
 static void DrawTextBoxReadableBackground(HDC hdc, const RECT& r, const Annotation& ann);
-static TextBackgroundAssistMode CurrentTextBoxBackgroundAssistMode();
 static std::uint64_t g_pdfTextInputGeneration = 0;
 static bool g_pdfTextInputPublished = false;
 static text_input_accessibility::Snapshot g_pdfTextInputLast;
@@ -127,7 +127,7 @@ static void StopPdfKeyboardScroll(HWND hwnd);
 static bool GetEditingInnerRectClient(RECT* outInner, int* outWidth);
 static bool GetEditingInnerRectLayout(RECT* outInner, int* outWidth);
 static bool BuildTextLayout(int innerWidth, const std::wstring& text, TextLayoutResult* out);
-static std::vector<TextLineLayout> LayoutTextLines(HDC hdc, const std::wstring& text, int maxWidth);
+static std::vector<TextLineLayout> LayoutTextLines(HDC hdc, const std::wstring& text, int maxWidth, int gridEm = 0);
 static int MeasureIdeographicWidth(HDC hdc);
 static void AdjustDxForIdeographicSpace(std::wstring_view text, std::vector<int>& dx, int ideographicWidth);
 static std::wstring NormalizeTextBoxTextForCommit(std::wstring text);
@@ -411,7 +411,7 @@ static bool ForwardWheelToDroppedCombo(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     return false;
 }
-static std::vector<std::wstring> LayoutTextLinesWithFont(int innerWidth, const std::wstring& text, double fontPt, const std::wstring& fontName);
+static std::vector<std::wstring> LayoutTextLinesWithFont(int innerWidth, const std::wstring& text, double fontPt, const std::wstring& fontName, bool grid = false);
 static int TextBoxInnerWidthPx(const Annotation& ann);
 static void ReflowMovedTextBox(Annotation& ann);
 static size_t FindLineForCaret(const std::vector<TextLineLayout>& lines, size_t caret);
@@ -452,9 +452,6 @@ static size_t EditIndexToDisplayIndex(size_t index);
 static size_t DisplayIndexToEditIndex(size_t index);
 static size_t EditCaretDisplayIndex();
 static bool EnsureEditLayoutCache(bool includeComp);
-static void DrawArrowLinePx(HDC hdc, const POINT& p1, const POINT& p2, int penW, COLORREF color, BYTE alpha,
-                            ArrowHead arrowHead);
-static void DrawWaveLinePx(HDC hdc, const POINT& p1, const POINT& p2, int penW, COLORREF color, BYTE alpha);
 void MarkAnnotsDirty(HWND owner);
 static void DrawTextBoxStable(HDC hdc, HDC scratchDc, const RECT& r, const Annotation& ann);
 
@@ -1721,7 +1718,7 @@ static void DrawShapeOutlineAlphaPx(HDC hdc, ShapeKind kind, const RECT& r, cons
     }
 }
 
-static TextBackgroundAssistMode CurrentTextBoxBackgroundAssistMode() {
+TextBackgroundAssistMode CurrentTextBoxBackgroundAssistMode() {
     // Store an explicit Off: Inherit follows the live toggle, so a later "on"
     // would retroactively add a background to text written while it was off.
     if (!g_textBoxReadableBackground) return TextBackgroundAssistMode::Off;
@@ -1784,7 +1781,8 @@ bool TryBuildCurrentAnnotationSaveSnapshot(std::vector<Annotation>* outAnnotatio
             ann.fontName = g_pdf.editFontName;
             ann.fontPt = g_pdf.editFontPt;
             ann.writingMode = g_pdf.editWritingMode;
-            ann.backgroundAssistMode = CurrentTextBoxBackgroundAssistMode();
+            ann.textGrid = g_pdf.editTextGrid;
+            ann.backgroundAssistMode = g_pdf.editBackgroundAssistMode;
             FinalizeTextBoxAnnotationLayout(ann);
             if (editingExistingAnnot && CanonicalizeAnnotation(ann)) {
                 if ((ann.x1 > ann.x2) != (editingOriginal.x1 > editingOriginal.x2)) std::swap(ann.x1, ann.x2);
@@ -1885,7 +1883,8 @@ void CommitTextEditing(HWND hwnd, bool commit, bool revealNewAnnotation) {
             ann.fontName = g_pdf.editFontName;
             ann.fontPt = g_pdf.editFontPt;
             ann.writingMode = g_pdf.editWritingMode;
-            ann.backgroundAssistMode = CurrentTextBoxBackgroundAssistMode();
+            ann.textGrid = g_pdf.editTextGrid;
+            ann.backgroundAssistMode = g_pdf.editBackgroundAssistMode;
             FinalizeTextBoxAnnotationLayout(ann);
             if (editingExistingAnnot && CanonicalizeAnnotation(ann)) {
                 if ((ann.x1 > ann.x2) != (editingOriginal.x1 > editingOriginal.x2)) std::swap(ann.x1, ann.x2);
@@ -1946,9 +1945,9 @@ void CommitTextEditing(HWND hwnd, bool commit, bool revealNewAnnotation) {
     DisablePdfViewIme(hwnd);
 
     g_pdf.pendingTextBoxIndex = -1;
-    if (g_hAnnotList) {
-        SendMessageW(g_hAnnotList, LB_SETCURSEL, -1, 0);
-    }
+    // Clear the list row and the remembered selection together, so a panel
+    // refresh during the commit below cannot reselect the edited box.
+    ClearAnnotPanelSelection();
 
     if (editingExistingAnnot && g_preEditToolbarState.valid) {
         g_toolMode = g_preEditToolbarState.toolMode;
@@ -2032,7 +2031,7 @@ static void AdjustDxForIdeographicSpace(std::wstring_view text, std::vector<int>
     }
 }
 
-static std::vector<TextLineLayout> LayoutTextLines(HDC hdc, const std::wstring& text, int maxWidth) {
+static std::vector<TextLineLayout> LayoutTextLines(HDC hdc, const std::wstring& text, int maxWidth, int gridEm) {
     std::vector<TextLineLayout> lines;
     if (maxWidth <= 0) return lines;
     size_t pos = 0;
@@ -2053,7 +2052,8 @@ static std::vector<TextLineLayout> LayoutTextLines(HDC hdc, const std::wstring& 
             GetTextExtentExPointW(hdc, text.c_str() + pos, static_cast<int>(paraLen),
                                   std::numeric_limits<int>::max(), nullptr, dx.data(), &sz);
             const auto paragraph = std::wstring_view(text).substr(pos, paraLen);
-            AdjustDxForIdeographicSpace(paragraph, dx, ideographicWidth);
+            if (gridEm > 0) annotation_text::ApplyGrid(paragraph, dx, gridEm);
+            else AdjustDxForIdeographicSpace(paragraph, dx, ideographicWidth);
             size_t start = 0;
             while (start < paraLen) {
                 const size_t bestBreak = annotation_text::MeasuredLineEnd(paragraph, dx, start, maxWidth);
@@ -2079,8 +2079,8 @@ static std::vector<TextLineLayout> LayoutTextLines(HDC hdc, const std::wstring& 
     return lines;
 }
 
-static void FitTextBoxCaretWidths(TextLayoutResult& layout, std::wstring_view text, int innerWidth) {
-    const int available = innerWidth + LayoutPadPx() - kTextBoxGlyphOverhangPadPx;
+static void FitTextBoxCaretWidths(TextLayoutResult& layout, std::wstring_view text, int innerWidth, int padPx) {
+    const int available = innerWidth + padPx - kTextBoxGlyphOverhangPadPx;
     for (auto& line : layout.lines) {
         if (line.widths.empty()) continue;
         const int naturalWidth = line.widths.back();
@@ -2163,7 +2163,7 @@ static void ReflowMovedTextBox(Annotation& ann) {
     double maxWidthPt = std::max(10.0, availableWidth - 4.0);
     double maxHeightPt = std::max(8.0, availableHeight);
     int maxPxW = PtToLayoutPx(maxWidthPt);
-    int padPx = LayoutPadPx();
+    int padPx = LayoutPadPx(ann.fontPt);
     int innerPxW = std::max(1, maxPxW - padPx * 2);
 
     HDC hdc = GetDC(g_hPdfView);
@@ -2189,9 +2189,11 @@ static void ReflowMovedTextBox(Annotation& ann) {
     if (hFont) oldFont = SelectObject(hdc, hFont);
     TEXTMETRICW tm{};
     GetTextMetricsW(hdc, &tm);
-    int lineHeight = std::max(1, static_cast<int>(tm.tmHeight));
     TextLayoutResult layout;
-    layout.lines = LayoutTextLines(hdc, ann.text, innerPxW);
+    layout.tm = tm;
+    layout.gridEm = ann.textGrid ? TextBoxFontHeightPx(fontPt) : 0;
+    const int lineHeight = layout.LinePitch();
+    layout.lines = LayoutTextLines(hdc, ann.text, innerPxW, layout.gridEm);
     if (layout.lines.empty()) layout.lines.push_back({ 0, 0, {} });
     int maxLineW = 0;
     for (const auto& ln : layout.lines) {
@@ -2227,7 +2229,7 @@ void FinalizeTextBoxAnnotationLayout(Annotation& ann) {
     ReflowMovedTextBox(ann);
 }
 
-static std::vector<std::wstring> LayoutTextLinesWithFont(int innerWidth, const std::wstring& text, double fontPt, const std::wstring& fontName) {
+static std::vector<std::wstring> LayoutTextLinesWithFont(int innerWidth, const std::wstring& text, double fontPt, const std::wstring& fontName, bool grid) {
     if (innerWidth <= 0 || !g_hPdfView) return {};
     HDC hdc = GetDC(g_hPdfView);
     if (!hdc) return {};
@@ -2246,7 +2248,7 @@ static std::vector<std::wstring> LayoutTextLinesWithFont(int innerWidth, const s
     HGDIOBJ oldFont = nullptr;
     if (hFont) oldFont = SelectObject(hdc, hFont);
     TextLayoutResult layout;
-    layout.lines = LayoutTextLines(hdc, text, innerWidth);
+    layout.lines = LayoutTextLines(hdc, text, innerWidth, grid ? TextBoxFontHeightPx(fontPt) : 0);
     std::vector<std::wstring> lines = LayoutResultToLines(layout, text);
     if (oldFont) SelectObject(hdc, oldFont);
     if (hFont) DeleteObject(hFont);
@@ -2258,7 +2260,7 @@ static int TextBoxInnerWidthPx(const Annotation& ann) {
     double widthPt = annotation_rotation::ContentExtent(ann).width;
     if (widthPt <= 0.0) return 0;
     int px = PtToLayoutPx(widthPt);
-    int inner = px - LayoutPadPx() * 2;
+    int inner = px - LayoutPadPx(ann.fontPt) * 2;
     return std::max(1, inner);
 }
 
@@ -2270,7 +2272,7 @@ void EnsureAnnotationTextLines(Annotation& ann) {
     std::wstring fontName = ann.fontName.empty() ? g_textFontName : ann.fontName;
     std::vector<std::wstring> lines;
     if (innerPx > 0) {
-        lines = LayoutTextLinesWithFont(innerPx, ann.text, fontPt, fontName);
+        lines = LayoutTextLinesWithFont(innerPx, ann.text, fontPt, fontName, ann.textGrid);
     }
     if (lines.empty()) lines = SplitTextByNewlines(ann.text);
     ann.textLines = std::move(lines);
@@ -2284,11 +2286,12 @@ struct TextBoxRasterKey {
     int hPt1000 = 0;
     int rotation = 0;
     bool vertical = false;
+    bool grid = false;
     bool operator==(const TextBoxRasterKey& o) const {
         return fontPx == o.fontPx &&
                wPt1000 == o.wPt1000 &&
                hPt1000 == o.hPt1000 &&
-               rotation == o.rotation && vertical == o.vertical &&
+               rotation == o.rotation && vertical == o.vertical && grid == o.grid &&
                fontName == o.fontName &&
                renderText == o.renderText;
     }
@@ -2350,7 +2353,7 @@ static std::wstring BuildTextBoxRenderText(const Annotation& ann) {
     int innerPx = TextBoxInnerWidthPx(ann);
     double fontPt = (ann.fontPt > 0.0) ? ann.fontPt : g_textFontPt;
     std::wstring fontName = ann.fontName.empty() ? g_textFontName : ann.fontName;
-    auto lines = LayoutTextLinesWithFont(innerPx, ann.text, fontPt, fontName);
+    auto lines = LayoutTextLinesWithFont(innerPx, ann.text, fontPt, fontName, ann.textGrid);
     if (lines.empty()) lines = SplitTextByNewlines(ann.text);
     std::wstring out;
     size_t total = 0;
@@ -2374,6 +2377,7 @@ static TextBoxRasterKey BuildTextBoxRasterKey(const Annotation& ann) {
     double hPt = extent.height;
     k.rotation = ann.contentRotation;
     k.vertical = ann.writingMode == TextWritingMode::VerticalRl;
+    k.grid = ann.textGrid;
     k.wPt1000 = static_cast<int>(std::lround(wPt * 1000.0));
     k.hPt1000 = static_cast<int>(std::lround(hPt * 1000.0));
     return k;
@@ -2406,7 +2410,7 @@ void ClearTextBoxRasterCache() {
 static bool BuildTextBoxRaster(HDC refHdc, const TextBoxRasterKey& key, TextBoxRasterEntry& out) {
     FreeTextBoxRasterEntry(out);
     out.hbmp = annotation_text::BuildMask(refHdc, key.wPt1000 / 1000.0, key.hPt1000 / 1000.0,
-        key.fontPx, key.fontName, key.renderText, key.rotation, key.vertical, true, &out.w, &out.h);
+        key.fontPx, key.fontName, key.renderText, key.rotation, key.vertical, true, &out.w, &out.h, key.grid);
     return out.hbmp != nullptr;
 }
 
@@ -2517,14 +2521,15 @@ static bool BuildTextLayout(int innerWidth, const std::wstring& text, TextLayout
     if (hFont) oldFont = SelectObject(hdc, hFont);
     GetTextMetricsW(hdc, &out->tm);
     out->vertical = g_pdf.editWritingMode == TextWritingMode::VerticalRl;
+    out->gridEm = g_pdf.editTextGrid ? TextBoxFontHeightPx(g_pdf.editFontPt) : 0;
     if (out->vertical) {
-        const int cell = std::max(1, static_cast<int>(out->tm.tmHeight));
-        const int height = PtToLayoutPx(std::abs(g_pdf.editY1 - g_pdf.editY2)) - 2 * LayoutPadPx();
+        const int cell = out->RowPitch();
+        const int height = PtToLayoutPx(std::abs(g_pdf.editY1 - g_pdf.editY2)) - 2 * EditLayoutPadPx();
         out->verticalLayout = vertical_text::Build(text, std::max(1, height / cell));
         out->lines = {{0, text.size(), {}}};
     } else {
-        out->lines = LayoutTextLines(hdc, text, innerWidth);
-        FitTextBoxCaretWidths(*out, text, innerWidth);
+        out->lines = LayoutTextLines(hdc, text, innerWidth, out->gridEm);
+        FitTextBoxCaretWidths(*out, text, innerWidth, EditLayoutPadPx());
     }
     if (oldFont) SelectObject(hdc, oldFont);
     if (hFont) DeleteObject(hFont);
@@ -2542,7 +2547,7 @@ static bool GetEditingInnerRectClient(RECT* outInner, int* outWidth) {
         return false;
     }
     double scale = LayoutToClientScale();
-    int padLayoutPx = LayoutPadPx();
+    int padLayoutPx = EditLayoutPadPx();
     int padClient = std::max(1, static_cast<int>(std::lround(padLayoutPx * scale)));
     outInner->left = outer.left + padClient;
     outInner->right = outer.right - padClient;
@@ -2561,7 +2566,7 @@ static bool GetEditingInnerRectLayout(RECT* outInner, int* outWidth) {
     int outerW = PtToLayoutPx(std::abs(g_pdf.editX2 - g_pdf.editX1));
     int outerH = PtToLayoutPx(std::abs(g_pdf.editY2 - g_pdf.editY1));
     if (outerW <= 0 || outerH <= 0) return false;
-    int padPx = LayoutPadPx();
+    int padPx = EditLayoutPadPx();
     outInner->left = padPx;
     outInner->right = std::max(padPx + 1, outerW - padPx);
     outInner->top = padPx;
@@ -2599,7 +2604,8 @@ static size_t DisplayIndexToEditIndex(size_t index) {
 
 static size_t EditCaretDisplayIndex() {
     size_t caret = std::min(g_pdf.editCaret, g_pdf.editText.size());
-    return caret + g_pdf.imeComp.size();
+    // Follow the IME's own cursor so arrow keys during conversion move the caret.
+    return caret + std::min(g_pdf.imeCursor, g_pdf.imeComp.size());
 }
 
 static bool EnsureEditLayoutCache(bool includeComp) {
@@ -2685,15 +2691,13 @@ static size_t HitTestLineForX(const TextLineLayout& line, int x) {
 
 static size_t HitTestCaretIndex(const TextLayoutResult& layout, const RECT& inner, const POINT& pt) {
     if (layout.vertical) {
-        const int cell = std::max(1, static_cast<int>(layout.tm.tmHeight));
-        return vertical_text::Hit(layout.verticalLayout, (inner.right - pt.x) / cell,
-                                  static_cast<double>(pt.y - inner.top) / cell);
+        return vertical_text::Hit(layout.verticalLayout, (inner.right - pt.x) / layout.LinePitch(),
+                                  static_cast<double>(pt.y - inner.top) / layout.RowPitch());
     }
     if (layout.lines.empty()) return 0;
     int relX = pt.x - inner.left;
     int relY = pt.y - inner.top;
-    int lineHeight = std::max(1, static_cast<int>(layout.tm.tmHeight));
-    int lineIndex = relY / lineHeight;
+    int lineIndex = relY / layout.LinePitch();
     if (lineIndex < 0) lineIndex = 0;
     if (lineIndex >= static_cast<int>(layout.lines.size())) {
         lineIndex = static_cast<int>(layout.lines.size()) - 1;
@@ -3043,11 +3047,11 @@ static bool InlineCaretClientPoint(POINT& out, int* outLineHeight) {
     if (layout.lines.empty()) return false;
     if (layout.vertical) {
         const auto p = vertical_text::Caret(layout.verticalLayout, EditCaretDisplayIndex());
-        const int cell = std::max(1, static_cast<int>(layout.tm.tmHeight));
+        const int cell = layout.LinePitch();
         const double scale = LayoutToClientScale();
-        const int right = PtToLayoutPx(std::abs(g_pdf.editX2 - g_pdf.editX1)) - LayoutPadPx();
+        const int right = PtToLayoutPx(std::abs(g_pdf.editX2 - g_pdf.editX1)) - EditLayoutPadPx();
         out = {outer.left + static_cast<LONG>(std::lround((right - (p.column + 1) * cell) * scale)),
-               outer.top + static_cast<LONG>(std::lround((LayoutPadPx() + p.row * cell) * scale))};
+               outer.top + static_cast<LONG>(std::lround((EditLayoutPadPx() + p.row * layout.RowPitch()) * scale))};
         out = EditingLogicalToClient(out);
         if (outLineHeight) *outLineHeight = std::max(1, static_cast<int>(std::lround(cell * scale)));
         return true;
@@ -3059,11 +3063,12 @@ static bool InlineCaretClientPoint(POINT& out, int* outLineHeight) {
     size_t lineEnd = lineStart + line.len;
     size_t inLine = (caretLogical > lineStart) ? (std::min(caretLogical, lineEnd) - lineStart) : 0;
     int caretX = ColumnWidthForLine(line, inLine);
-    int lineHeight = std::max(1, static_cast<int>(layout.tm.tmHeight));
-    int padPx = LayoutPadPx();
+    int lineHeight = layout.GlyphHeight();
+    int padPx = EditLayoutPadPx();
     double scale = LayoutToClientScale();
     out.x = outer.left + static_cast<int>(std::lround((padPx + caretX) * scale));
-    out.y = outer.top + static_cast<int>(std::lround((padPx + static_cast<int>(lineIndex) * lineHeight) * scale));
+    out.y = outer.top + static_cast<int>(std::lround(
+        (padPx + static_cast<int>(lineIndex) * layout.LinePitch() + layout.GlyphTop()) * scale));
     out = EditingLogicalToClient(out);
     if (outLineHeight) {
         *outLineHeight = std::max(1, static_cast<int>(std::lround(lineHeight * scale)));
@@ -3204,7 +3209,7 @@ static void ForceImeComplete(HWND hwnd, bool commit) {
     }
     int maxPxW = PtToLayoutPx(maxWidthPt);
     if (maxPxW <= 0) maxPxW = 1;
-    int padPx = LayoutPadPx();
+    int padPx = LayoutPadPx(box.fontPt);
     int innerPxW = std::max(1, maxPxW - padPx * 2);
 
     const std::wstring& text = box.text;
@@ -3227,18 +3232,20 @@ static void ForceImeComplete(HWND hwnd, bool commit) {
     if (hFont) oldFont = SelectObject(hdc, hFont);
     TEXTMETRICW tm{};
     GetTextMetricsW(hdc, &tm);
-    int lineHeight = std::max(1, static_cast<int>(tm.tmHeight));
     TextLayoutResult layout;
     layout.tm = tm;
+    layout.gridEm = box.textGrid ? TextBoxFontHeightPx(box.fontPt) : 0;
+    const int lineHeight = layout.LinePitch();
     if (box.writingMode == TextWritingMode::VerticalRl) {
         layout.vertical = true;
+        const int rowPitch = layout.RowPitch();
         const int height = std::max(1, PtToLayoutPx(maxHeightPt) - padPx * 2);
-        layout.verticalLayout = vertical_text::Build(text, std::max(1, height / lineHeight));
+        layout.verticalLayout = vertical_text::Build(text, std::max(1, height / rowPitch));
         layout.lines.push_back({0, text.size(), {}});
         const double width = std::min(maxWidthPt,
             LayoutPxToPt(static_cast<int>(layout.verticalLayout.columns.size()) * lineHeight + padPx * 2));
         const double heightPt = std::min(maxHeightPt,
-            LayoutPxToPt(layout.verticalLayout.rows * lineHeight + padPx * 2));
+            LayoutPxToPt(layout.verticalLayout.rows * rowPitch + padPx * 2));
         const auto extent = annotation_rotation::ContentExtent(box);
         const double newLeft = box.contentRotation == 0 ? std::max(0.0, left + extent.width - width) : left;
         out.bounds = {newLeft, top, newLeft + width, top - heightPt};
@@ -3249,7 +3256,7 @@ static void ForceImeComplete(HWND hwnd, bool commit) {
         ReleaseDC(g_hPdfView, hdc);
         return true;
     }
-    layout.lines = LayoutTextLines(hdc, text, innerPxW);
+    layout.lines = LayoutTextLines(hdc, text, innerPxW, layout.gridEm);
     if (layout.lines.empty()) layout.lines.push_back({ 0, 0, {} });
     int maxLineW = 0;
     for (const auto& ln : layout.lines) {
@@ -3265,8 +3272,10 @@ static void ForceImeComplete(HWND hwnd, bool commit) {
     const int neededHpx = lineHeight * lineCount;
     double wCalcPt = LayoutPxToPt(maxLineW + kTextBoxGlyphOverhangPadPx + padPx * 2);
     double hCalcPt = LayoutPxToPt(neededHpx + padPx * 2);
-    wCalcPt = std::clamp(wCalcPt, 10.0, maxWidthPt);
-    hCalcPt = std::clamp(hCalcPt, std::min(12.0, maxHeightPt), maxHeightPt);
+    // The frame follows the text and its padding, so small fonts get a tight
+    // frame; this matches FinalizeTextBoxAnnotationLayout.
+    wCalcPt = std::min(wCalcPt, maxWidthPt);
+    hCalcPt = std::min(hCalcPt, maxHeightPt);
     if (oldFont) SelectObject(hdc, oldFont);
     if (hFont) DeleteObject(hFont);
     ReleaseDC(g_hPdfView, hdc);
@@ -3294,7 +3303,7 @@ static void ForceImeComplete(HWND hwnd, bool commit) {
 
     out.bounds = {newLeft, newTop, newRight, newBottom};
     out.innerWidth = std::max(1, PtToLayoutPx(std::abs(newRight - newLeft)) - padPx * 2);
-    FitTextBoxCaretWidths(layout, text, out.innerWidth);
+    FitTextBoxCaretWidths(layout, text, out.innerWidth, LayoutPadPx(box.fontPt));
     out.layout = std::move(layout);
     return true;
 }
@@ -3306,6 +3315,7 @@ void RecalcEditingTextboxSize(bool includeComp) {
     box.pageIndex = g_pdf.editPage;
     box.contentRotation = g_pdf.editContentRotation;
     box.writingMode = g_pdf.editWritingMode;
+    box.textGrid = g_pdf.editTextGrid;
     annotation_rotation::SetContentBounds(box,
         {std::min(g_pdf.editX1, g_pdf.editX2), std::max(g_pdf.editY1, g_pdf.editY2)},
         std::abs(g_pdf.editX2 - g_pdf.editX1), std::abs(g_pdf.editY2 - g_pdf.editY1));
@@ -3352,16 +3362,16 @@ void RecalcEditingTextboxSize(bool includeComp) {
     const double scale = LayoutToClientScale();
     const POINT local{static_cast<LONG>(std::lround((point.x - logical.left) / scale)),
                       static_cast<LONG>(std::lround((point.y - logical.top) / scale))};
-    const int pad = LayoutPadPx();
+    const int pad = LayoutPadPx(box.fontPt);
     const RECT inner{pad, pad, std::max(pad + 1, PtToLayoutPx(width) - pad),
                                std::max(pad + 1, PtToLayoutPx(height) - pad)};
     const size_t caret = std::min(HitTestCaretIndex(geometry.layout, inner, local), box.text.size());
     if (geometry.layout.vertical) {
         const auto p = vertical_text::Caret(geometry.layout.verticalLayout, caret);
-        const int cell = std::max(1, static_cast<int>(geometry.layout.tm.tmHeight));
+        const int cell = geometry.layout.LinePitch();
         lineHeight = std::max(1, static_cast<int>(std::lround(cell * scale)));
         const POINT at{logical.left + static_cast<LONG>(std::lround((inner.right - (p.column + 1) * cell) * scale)),
-                       logical.top + static_cast<LONG>(std::lround((pad + p.row * cell) * scale))};
+                       logical.top + static_cast<LONG>(std::lround((pad + p.row * geometry.layout.RowPitch()) * scale))};
         start = TextBoxLogicalToClient({at.x + 2, at.y}, bounds, logical, box.contentRotation);
         end = TextBoxLogicalToClient({at.x + std::max(2, lineHeight - 2), at.y}, bounds, logical, box.contentRotation);
         if (caretIndex) *caretIndex = caret;
@@ -3370,10 +3380,11 @@ void RecalcEditingTextboxSize(bool includeComp) {
     const size_t row = FindLineForCaret(geometry.layout.lines, caret);
     const auto& line = geometry.layout.lines[row];
     const int x = ColumnWidthForLine(line, caret > line.start ? std::min(caret - line.start, line.len) : 0);
-    const int rowHeight = std::max(1, static_cast<int>(geometry.layout.tm.tmHeight));
+    const int rowHeight = geometry.layout.GlyphHeight();
     lineHeight = std::max(1, static_cast<int>(std::lround(rowHeight * scale)));
     POINT caretStart{logical.left + static_cast<LONG>(std::lround((pad + x) * scale)),
-        logical.top + static_cast<LONG>(std::lround((pad + static_cast<int>(row) * rowHeight) * scale))};
+        logical.top + static_cast<LONG>(std::lround((pad + static_cast<int>(row) * geometry.layout.LinePitch() +
+            geometry.layout.GlyphTop()) * scale))};
     start = TextBoxLogicalToClient({caretStart.x, caretStart.y + 2}, bounds, logical, box.contentRotation);
     end = TextBoxLogicalToClient({caretStart.x, caretStart.y + std::max(2, lineHeight - 2)},
         bounds, logical, box.contentRotation);
@@ -3384,6 +3395,20 @@ void RecalcEditingTextboxSize(bool includeComp) {
 // ---------------------------------------------------------------------
 // mode buttons
 // ---------------------------------------------------------------------
+void SyncToolbarTextReadableBackground() {
+    bool enabled = false, inverted = false;
+    GetToolbarTextBoxBackgroundAssist(&enabled, &inverted);
+    auto setCheck = [](HWND button, bool checked) {
+        if (!button) return;
+        const auto state = checked ? BST_CHECKED : BST_UNCHECKED;
+        if (SendMessageW(button, BM_GETCHECK, 0, 0) != state)
+            SendMessageW(button, BM_SETCHECK, state, 0);
+    };
+    setCheck(g_hChkTextReadableBackground, enabled);
+    setCheck(g_hRadioTextReadableBackgroundNormal, !inverted);
+    setCheck(g_hRadioTextReadableBackgroundInverted, inverted);
+}
+
 void SetModeButtons() {
     const ToolMode displayMode = g_toolMode;
     if (g_hBtnModeSelect)
@@ -3431,19 +3456,11 @@ void SetModeButtons() {
     if (g_hBtnModeEraser)
         SendMessageW(g_hBtnModeEraser, BM_SETCHECK,
                      displayMode == ToolMode::Eraser ? BST_CHECKED : BST_UNCHECKED, 0);
-    if (g_hChkTextReadableBackground)
-        SendMessageW(g_hChkTextReadableBackground, BM_SETCHECK,
-                     g_textBoxReadableBackground ? BST_CHECKED : BST_UNCHECKED, 0);
-    if (g_hRadioTextReadableBackgroundNormal)
-        SendMessageW(g_hRadioTextReadableBackgroundNormal, BM_SETCHECK,
-                     g_textBoxReadableBackgroundInverted ? BST_UNCHECKED : BST_CHECKED, 0);
-    if (g_hRadioTextReadableBackgroundInverted)
-        SendMessageW(g_hRadioTextReadableBackgroundInverted, BM_SETCHECK,
-                     g_textBoxReadableBackgroundInverted ? BST_CHECKED : BST_UNCHECKED, 0);
+    SyncToolbarTextReadableBackground();
     if (g_hChkTextAutoWrap)
         SendMessageW(g_hChkTextAutoWrap, BM_SETCHECK,
                      g_textBoxAutoWrap ? BST_CHECKED : BST_UNCHECKED, 0);
-    SyncToolbarTextWritingMode();
+    SyncToolbarTextLayoutOptions();
     if (g_hChkPanMouseWheelZoom)
         SendMessageW(g_hChkPanMouseWheelZoom, BM_SETCHECK,
                      g_config.panMouseWheelZoom ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -3586,4 +3603,5 @@ bool RotateRemainingPdfPagesView(HWND pdfWnd, int quarterTurns, bool reset, PdfP
 #if PDF_NOTE_ENABLE_UI_AUTOMATION
 #include "pdf_view/page_rotation_tests.cppinc"
 #include "pdf_view/annotation_page_target_tests.cppinc"
+#include "pdf_view/textbox_font_shortcut_tests.cppinc"
 #endif

@@ -10,10 +10,11 @@ using Bitmap = std::unique_ptr<std::remove_pointer_t<HBITMAP>, BitmapDelete>;
 struct Key {
     std::wstring text, face;
     int width=0,height=0,font=0,turns=0;
-    bool vertical=false, saved=false;
+    bool vertical=false, saved=false, grid=false;
     bool operator==(const Key& other) const {
         return text==other.text && face==other.face && width==other.width && height==other.height &&
-            font==other.font && turns==other.turns && vertical==other.vertical && saved==other.saved;
+            font==other.font && turns==other.turns && vertical==other.vertical && saved==other.saved &&
+            grid==other.grid;
     }
 };
 struct Entry { Key key; Bitmap bitmap; int width=0,height=0; size_t bytes=0; };
@@ -36,6 +37,7 @@ bool MakeKey(const clrop::Item& item, Key& key, COLORREF& color) {
     key.font=annotation_text::FontHeight(item.pt>0 ? item.pt : 12.0);
     key.face=item.font.empty() ? L"Segoe UI" : item.font;
     key.vertical=item.writingMode=="vertical_rl";
+    key.grid=item.textLayout=="grid";
     key.saved=!item.lines.empty() && !key.vertical;
     if (key.saved) {
         for (size_t i=0;i<item.lines.size();++i) { if (i) key.text+=L'\n'; key.text+=item.lines[i]; }
@@ -63,7 +65,7 @@ bool DrawAnnotationText(HDC dc, const RECT& bounds, const clrop::Item& item) try
         Entry value; value.key=std::move(key);
         value.bitmap.reset(annotation_text::BuildMask(dc,value.key.width/1000.0,value.key.height/1000.0,
             value.key.font,value.key.face,value.key.text,value.key.turns,value.key.vertical,
-            value.key.saved,&value.width,&value.height));
+            value.key.saved,&value.width,&value.height,value.key.grid));
         if (!value.bitmap) return false;
         value.bytes=static_cast<size_t>(value.width)*value.height*4;
         if (value.bytes>kBudget) { large=std::move(value); raster=&large; }

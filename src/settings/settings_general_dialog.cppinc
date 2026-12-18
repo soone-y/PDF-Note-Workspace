@@ -1637,6 +1637,7 @@ static LRESULT CALLBACK GeneralSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, 
                 g_config = previousConfig;
                 return 0;
             }
+            if (IsConfigSavingHeld()) ShowConfigSavingHeldNotice(hWnd);
             if (ctx->lblLayoutDefaults) {
                 std::wstring label = localization::Format(L"settings.general.layout_defaults", {{L"VALUE", LayoutDefaultsLabelText()}});
                 SetWindowTextW(ctx->lblLayoutDefaults, label.c_str());

@@ -36,7 +36,7 @@ inline constexpr std::array<Binding, 13> bindings{{
     {Action::ToggleAnnotations, 'A', false, true, 3, true, false, L"Ctrl+Shift+A", L"shortcut.action.annotations", L"shortcut.action.annotations"},
     {Action::RotateLeft, VK_LEFT, false, true, 3, true, false, L"Ctrl+Shift+\u2190", L"shortcut.action.rotate_left", L"shortcut.action.rotate_left"},
     {Action::RotateRight, VK_RIGHT, false, true, 3, true, false, L"Ctrl+Shift+\u2192", L"shortcut.action.rotate_right", L"shortcut.action.rotate_right"},
-    {Action::ResetRotation, '0', false, true, 3, true, false, L"Ctrl+Shift+0", L"shortcut.action.rotate_reset", L"shortcut.action.rotate_reset"},
+    {Action::ResetRotation, VK_UP, false, true, 3, true, false, L"Ctrl+Shift+\u2191", L"shortcut.action.rotate_reset", L"shortcut.action.rotate_reset"},
     {Action::Memo, 'M', true, false, 1, false, true, L"Ctrl+Alt+M", L"shortcut.action.memo", nullptr},
     {Action::Export, 'E', true, false, 3, false, true, L"Ctrl+Alt+E", L"shortcut.action.export", L"shortcut.action.export_pdf"},
     {Action::QuickPdf, 'P', true, false, 1, false, true, L"Ctrl+Alt+P", L"shortcut.action.quick_pdf", nullptr},

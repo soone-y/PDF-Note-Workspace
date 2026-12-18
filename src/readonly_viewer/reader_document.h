@@ -13,13 +13,35 @@ enum TextStyle : unsigned int {
     TextStyleCode = 1 << 2,
     TextStyleStrike = 1 << 3,
     TextStyleLink = 1 << 4,
+    TextStyleUnderline = 1 << 5,
 };
+
+// Explicit text/background colour of a run (Windows COLORREF), or none.
+constexpr uint32_t kReaderNoColor = 0xFFFFFFFFu;
 
 struct StyleRun {
     size_t start = 0;
     size_t end = 0;
     unsigned int style = TextStyleNone;
     int headingLevel = 0;
+    uint32_t textColor = kReaderNoColor;
+    uint32_t backColor = kReaderNoColor;
+};
+
+// One source run of the main application's note render plan. Hidden runs are
+// syntax (tags, emphasis markers) that the main view does not paint; visible
+// runs carry the decorations the main view resolves for them.
+struct ReaderInlineRun {
+    enum class Kind : unsigned char { Text, Hidden, Math };
+    size_t start = 0;          // Source range owned by the run.
+    size_t end = 0;
+    size_t displayStart = 0;   // Painted source range (text runs).
+    size_t displayEnd = 0;
+    Kind kind = Kind::Text;
+    bool decodeEscapes = false;
+    unsigned int style = TextStyleNone;
+    uint32_t textColor = kReaderNoColor;
+    uint32_t backColor = kReaderNoColor;
 };
 
 struct ReaderHeading { int level = 1; size_t offset = 0; std::wstring title; size_t sourceOffset = 0; };
@@ -60,9 +82,11 @@ struct InlineDiagram {
 std::wstring_view TrimMarkdownLine(std::wstring_view line);
 
 // Pure, UI-thread-owned preparation. No I/O, external objects or HTML execution.
-void AppendStyledText(RenderedDocument& document, std::wstring_view text, unsigned int style, int headingLevel);
+void AppendStyledText(RenderedDocument& document, std::wstring_view text, unsigned int style, int headingLevel,
+                      uint32_t textColor = kReaderNoColor, uint32_t backColor = kReaderNoColor);
 [[nodiscard]] RenderedDocument RenderMarkdown(const std::wstring& source, std::vector<InlineDiagram>* inline_diagrams = nullptr,
-                                              const std::vector<ReaderMathSpan>* math = nullptr);
+                                              const std::vector<ReaderMathSpan>* math = nullptr,
+                                              const std::vector<ReaderInlineRun>* inlineRuns = nullptr);
 // TeX source stays literal except completed math; sectioning commands only feed the outline.
 [[nodiscard]] RenderedDocument RenderTeXSource(const std::wstring& source, const std::vector<ReaderMathSpan>& math);
 // Returns a complete RTF picture group for one formula, or empty to show a neutral mark.

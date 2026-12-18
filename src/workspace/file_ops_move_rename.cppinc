@@ -2476,6 +2476,12 @@ static bool ApplyOperationTransactionMoves(OperationTransaction* transaction,
     for (auto& move : transaction->moves) {
         if (move.step != "prepared") return false;
         bool destinationExists = false;
+        // A note typed without a file owns its name until Save Work; moving a
+        // file there would make that checkpoint unwritable.
+        if (IsNoteFile(move.dest) && file_output::IsNotePathReservedByUnsavedWork(move.dest)) {
+            if (outErr) *outErr = localization::Text(L"workspace.actions.note_name_unsaved_exists");
+            return false;
+        }
         if (!IsOperationPathPresent(move.dest, &destinationExists, outErr) || destinationExists ||
             !FileMatchesOperationFingerprint(move.src, FinalFingerprint(move), outErr) ||
             !FileMatchesOperationFingerprint(move.backup, BackupFingerprint(move), outErr)) {
@@ -3079,7 +3085,7 @@ static bool RenameOrMoveOperationTarget(HWND owner, bool isPdf, bool renameOnly,
         const auto validateName = [isPdf, &src](HWND dialog, const std::wstring& value) {
             return ValidateOperationNewFileName(dialog, TrimWhitespace(value), isPdf, src);
         };
-        if (!PromptSimpleText(owner, title, initial, input, validateName)) return false;
+        if (!PromptRenameText(owner, title, initial, input, RenameNameKind::File, validateName)) return false;
         input = TrimWhitespace(input);
         dest = src.parent_path() / input;
     } else {
@@ -3108,6 +3114,13 @@ static bool RenameOrMoveOperationTarget(HWND owner, bool isPdf, bool renameOnly,
     // rename lock below. A confirmed extension may remain if a later move fails.
     if (!isPdf && renameOnly && !note::IsStandardNotePath(dest) &&
         !note::IsAdditionalNotePath(dest, g_config.additionalNoteExtensions)) {
+        if (IsConfigSavingHeld()) {
+            // The extension would apply to this launch only: after a restart
+            // the renamed note would no longer be listed.
+            ShowSoftNotice(owner, localization::Text(L"workspace.file_ops.note_extension_save_held"),
+                           SoftNoticeKind::Warning);
+            return false;
+        }
         const auto previousExtensions = g_config.additionalNoteExtensions;
         g_config.additionalNoteExtensions.push_back(note::NoteFileExtension(dest));
         if (!TryPersistConfig()) {

@@ -3,6 +3,7 @@
 #include "workspace/session_order.h"
 #include "workspace/file_entry.h"
 #include "core/annot_tool_definition.h"
+#include "core/text_grid.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -302,6 +303,13 @@ struct TextLayoutResult {
     std::vector<TextLineLayout> lines;
     bool vertical = false;
     vertical_text::Layout verticalLayout;
+    int gridEm = 0; // font size in layout pixels on the manuscript-paper grid, else 0
+    // Line (or vertical column) distance, vertical row distance and the glyph
+    // offset inside a horizontal line; see text_grid.
+    [[nodiscard]] int LinePitch() const { return text_grid::LinePitch(static_cast<int>(tm.tmHeight), gridEm); }
+    [[nodiscard]] int RowPitch() const { return text_grid::RowPitch(static_cast<int>(tm.tmHeight), gridEm); }
+    [[nodiscard]] int GlyphTop() const { return text_grid::GlyphTopInLine(static_cast<int>(tm.tmHeight), gridEm); }
+    [[nodiscard]] int GlyphHeight() const { return std::max(1, static_cast<int>(tm.tmHeight)); }
 };
 
 struct Annotation {
@@ -323,6 +331,7 @@ struct Annotation {
     std::wstring linkNotePath;
     MathKind mathKind = MathKind::Latex;
     TextWritingMode writingMode = TextWritingMode::Horizontal; // TextBox only for now
+    bool textGrid = false; // TextBox: manuscript-paper grid spacing instead of the font's own
     ShapeKind shapeKind = ShapeKind::Rectangle;
     ShapeDrawMode shapeDrawMode = ShapeDrawMode::Fill;
     ShapeBoundary shapeBoundary = ShapeBoundary::None;
@@ -467,6 +476,10 @@ struct PdfViewState {
     bool editingText = false;
     int editContentRotation = 0;
     TextWritingMode editWritingMode = TextWritingMode::Horizontal;
+    bool editTextGrid = false;
+    // Background assist of the box being edited; toolbar changes during the
+    // edit land here instead of the creation defaults.
+    TextBackgroundAssistMode editBackgroundAssistMode = TextBackgroundAssistMode::Inherit;
     int editPage = -1;
     double editX1 = 0.0, editY1 = 0.0, editX2 = 0.0, editY2 = 0.0; // pt
     std::wstring editText;
@@ -483,6 +496,8 @@ struct PdfViewState {
     std::wstring editFontName;
     double editFontPt = 14.0;
     std::wstring imeComp; // composition string
+    // IME cursor inside imeComp (GCS_CURSORPOS); SIZE_MAX means its end.
+    size_t imeCursor = static_cast<size_t>(-1);
     bool imeComposing = false;
     bool suppressNextImeResultReturnChar = false;
     DWORD imeResultMessageTime = 0;

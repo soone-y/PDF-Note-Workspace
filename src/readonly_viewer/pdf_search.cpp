@@ -32,6 +32,12 @@ bool RestorePdfView(HWND panel, const PdfViewState& state) {
     InvalidateRect(panel, nullptr, FALSE);
     return true;
 }
+void ClearPdfSearchMark(HWND panel) {
+    using namespace readonly_viewer::pdf_panel;
+    if (!g_state.searchMark.document) return;
+    ClearSearchMark();
+    if (panel) InvalidateRect(panel, nullptr, FALSE);
+}
 void ConfigurePdfReadingStyle() {
     auto& theme = readonly_viewer::pdf_panel::g_state.theme;
     theme.pdfBg = kCanvas;
@@ -88,6 +94,18 @@ SearchStep SearchPdfPage(HWND panel, const std::wstring& query, PdfSearchCursor&
         cursor.resultLength = count;
         double left = 0, right = 0, bottom = 0, top = 0;
         const bool bounds = FPDFText_GetCharBox(text, index, &left, &right, &bottom, &top) != 0;
+        ClearSearchMark();
+        try {
+            const int rects = std::min(FPDFText_CountRects(text, index, count), 256);
+            for (int i = 0; i < rects; ++i) {
+                readonly_viewer::PdfTextBounds box;
+                if (FPDFText_GetRect(text, i, &box.left, &box.top, &box.right, &box.bottom))
+                    g_state.searchMark.rects.push_back(box);
+            }
+            if (g_state.searchMark.rects.empty() && bounds) g_state.searchMark.rects.push_back({left, top, right, bottom});
+            g_state.searchMark.document = g_state.pdf.get();
+            g_state.searchMark.page = cursor.page;
+        } catch (const std::bad_alloc&) { ClearSearchMark(); }
         readonly_viewer::PdfPreviewPanel_JumpToPdfLocation(panel, cursor.page, top, false);
         if (bounds) ScrollToPdfPoint(panel, cursor.page, left, top);
         if (cursor.previous && index == 0) {

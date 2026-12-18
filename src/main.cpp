@@ -1,6 +1,7 @@
 // file: main.cpp
 #include "bridge/pending_link_mode.h"
 #include "core/app_core.h"
+#include "core/annot_tool_shortcut_runtime.h"
 #include "core/ui_automation_build.h"
 #include "ui/lists/empty_clro_delete_result.h"
 #if PDF_NOTE_ENABLE_UI_AUTOMATION
@@ -18,6 +19,7 @@
 #include "core/private_fonts.h"
 #include "help/help.h"
 #include "pdf_view/pdf_view.h"
+#include "core/text_font_sizes.h"
 #include "pdf_view/textbox_font_update.h"
 #include "note_view/note_view.h"
 #include "note/note_identity_store.h"
@@ -103,6 +105,7 @@ bool HandleMainPdfZoomShortcutInLoop(HWND owner, const MSG& msg);
 #include "office/docx_space_protection.h"
 #include "fpdf_edit.h"
 #include "fpdf_save.h"
+#include <iomanip>
 #include <richedit.h>
 #include <commctrl.h>
 #include <shlobj.h>
@@ -1477,10 +1480,10 @@ static bool RenameLectureDirectoryFromContext(HWND owner,
     }
 
     std::wstring newName;
-    if (!PromptSimpleText(owner,
+    if (!PromptRenameText(owner,
                           LectureUiText(L"main.lecture.rename", L"main.parent.rename"),
                           lecturePath.filename().wstring(),
-                          newName)) {
+                          newName, RenameNameKind::Folder)) {
         return false;
     }
     newName = TrimWhitespace(newName);
@@ -1590,10 +1593,10 @@ static bool RenameSessionDirectoryFromContext(HWND owner,
     }
 
     std::wstring newName;
-    if (!PromptSimpleText(owner,
+    if (!PromptRenameText(owner,
                           localization::Text(L"main.ui.1e4cced51092").c_str(),
                           sessionPath.filename().wstring(),
-                          newName)) {
+                          newName, RenameNameKind::Folder)) {
         return false;
     }
     newName = TrimWhitespace(newName);
@@ -3353,7 +3356,7 @@ static LRESULT CALLBACK DirectoryListProc(HWND hWnd, UINT msg, WPARAM wParam, LP
 }
 
 namespace {
-constexpr std::array<int, 9> kToolbarTextFontPt10Values = {100, 120, 140, 160, 180, 200, 240, 280, 320};
+constexpr auto kToolbarTextFontPt10Values = text_font_sizes::kChoicesPt10;
 constexpr DWORD_PTR kToolbarTextFontFixedFlag = 0x10000;
 constexpr DWORD_PTR kToolbarTextFontPreviewFlag = 0x20000;
 constexpr double kToolbarTextFontRatioBasePt = 14.0;
@@ -3447,10 +3450,10 @@ static void SelectToolbarTextFontComboChoice(HWND combo, DWORD_PTR wantData) {
 
 static void SaveActiveToolbarFontSizeSlot() {
     if (std::clamp(g_textFontActiveSizeSlot, 0, 1) == 1) {
-        g_textFontPtSlotB = std::clamp(g_textFontPt, 6.0, 96.0);
+        g_textFontPtSlotB = std::clamp(g_textFontPt, text_font_sizes::kMinPt, text_font_sizes::kMaxPt);
         g_textFontUseA4ScaleSlotB = g_textFontUseA4Scale;
     } else {
-        g_textFontPtSlotA = std::clamp(g_textFontPt, 6.0, 96.0);
+        g_textFontPtSlotA = std::clamp(g_textFontPt, text_font_sizes::kMinPt, text_font_sizes::kMaxPt);
         g_textFontUseA4ScaleSlotA = g_textFontUseA4Scale;
     }
 }
@@ -3458,10 +3461,10 @@ static void SaveActiveToolbarFontSizeSlot() {
 static void LoadActiveToolbarFontSizeSlot() {
     g_textFontActiveSizeSlot = std::clamp(g_textFontActiveSizeSlot, 0, 1);
     if (g_textFontActiveSizeSlot == 1) {
-        g_textFontPt = std::clamp(g_textFontPtSlotB, 6.0, 96.0);
+        g_textFontPt = std::clamp(g_textFontPtSlotB, text_font_sizes::kMinPt, text_font_sizes::kMaxPt);
         g_textFontUseA4Scale = g_textFontUseA4ScaleSlotB;
     } else {
-        g_textFontPt = std::clamp(g_textFontPtSlotA, 6.0, 96.0);
+        g_textFontPt = std::clamp(g_textFontPtSlotA, text_font_sizes::kMinPt, text_font_sizes::kMaxPt);
         g_textFontUseA4Scale = g_textFontUseA4ScaleSlotA;
     }
 }
@@ -3519,22 +3522,55 @@ static bool ApplyToolbarFontSizeComboSelection(HWND combo) {
     return true;
 }
 
-static void SyncToolbarFontSizeComboForSlot(HWND combo, double pt, bool useA4Scale, bool preview = false) {
+static std::wstring FormatPointOneDecimal(double pt) {
+    std::wostringstream text;
+    text << std::fixed << std::setprecision(1) << pt;
+    return text.str();
+}
+
+// While a TextBox is edited or selected (preview), the list is for that box on
+// its page: A4-relative choices show the size they give there, and the box's
+// current size is selected in place, or listed in size order as "current".
+static void SyncToolbarFontSizeComboForSlot(HWND combo, double pt, bool useA4Scale, bool preview = false,
+                                           int previewPage = -1) {
     if (!combo || !IsWindow(combo)) return;
     if (SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0) return;
 
-    const int pageIndex = CurrentToolbarTextFontPageIndex();
+    const int pageIndex = preview && previewPage >= 0 ? previewPage : CurrentToolbarTextFontPageIndex();
     const bool showFixed = ShouldShowFixedToolbarTextFontChoices(pageIndex);
     const int pt10 = static_cast<int>(std::llround(std::clamp(pt, 4.0, 200.0) * 10.0));
-    const DWORD_PTR wantData = preview
+    std::vector<double> adaptivePt;
+    for (int pt10Value : kToolbarTextFontPt10Values)
+        adaptivePt.push_back(TextFontPtForPage(pageIndex, pt10Value / 10.0, true));
+    DWORD_PTR wantData = preview
         ? EncodeToolbarTextFontComboData(false, pt10) | kToolbarTextFontPreviewFlag
         : EncodeToolbarTextFontComboData(useA4Scale, pt10);
-    const int expectedCount = static_cast<int>(kToolbarTextFontPt10Values.size()) * (showFixed ? 2 : 1) + (preview ? 1 : 0);
+    bool currentRow = preview;
+    if (preview) {
+        for (size_t i = 0; i < adaptivePt.size(); ++i) {
+            if (std::abs(adaptivePt[i] - pt) <= 0.05) {
+                wantData = EncodeToolbarTextFontComboData(true, kToolbarTextFontPt10Values[i]);
+                currentRow = false;
+                break;
+            }
+        }
+        if (currentRow && showFixed) {
+            for (int pt10Value : kToolbarTextFontPt10Values) {
+                if (std::abs(pt10Value / 10.0 - pt) <= 0.05) {
+                    wantData = EncodeToolbarTextFontComboData(false, pt10Value);
+                    currentRow = false;
+                    break;
+                }
+            }
+        }
+    }
+    const int expectedCount = static_cast<int>(kToolbarTextFontPt10Values.size()) * (showFixed ? 2 : 1) + (currentRow ? 1 : 0);
 
     struct FontSizeComboCache {
         HWND combo = nullptr;
         int pageIndex = std::numeric_limits<int>::min();
         bool showFixed = false;
+        bool preview = false;
         double previewPt = 0.0;
     };
     static FontSizeComboCache s_cache[2];
@@ -3545,6 +3581,7 @@ static void SyncToolbarFontSizeComboForSlot(HWND combo, double pt, bool useA4Sca
                        (pageIndex != cache.pageIndex) ||
                        (showFixed != cache.showFixed) ||
                        (currentCount != expectedCount) ||
+                       (preview != cache.preview) ||
                        (preview && cache.previewPt != pt);
     const LRESULT selected = SendMessageW(combo, CB_GETCURSEL, 0, 0);
     const LRESULT selectedData = selected == CB_ERR ? CB_ERR : SendMessageW(combo, CB_GETITEMDATA, selected, 0);
@@ -3554,14 +3591,22 @@ static void SyncToolbarFontSizeComboForSlot(HWND combo, double pt, bool useA4Sca
     if (needRebuild) {
         SendMessageW(combo, WM_SETREDRAW, FALSE, 0);
         SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-        for (int pt10Value : kToolbarTextFontPt10Values) {
-            std::wstring label = BuildAdaptiveToolbarTextFontLabel(pt10Value);
+        int currentAt = -1;
+        for (size_t i = 0; i < kToolbarTextFontPt10Values.size(); ++i) {
+            const int pt10Value = kToolbarTextFontPt10Values[i];
+            if (currentRow && currentAt < 0 && adaptivePt[i] > pt) currentAt = static_cast<int>(i);
+            std::wstring label = preview
+                ? localization::Format(L"main.toolbar.font_actual", {
+                      {L"PT", FormatPointOneDecimal(adaptivePt[i])},
+                      {L"RATIO", FormatSig2(pt10Value / (kToolbarTextFontRatioBasePt * 10.0))}})
+                : BuildAdaptiveToolbarTextFontLabel(pt10Value);
             int idx = static_cast<int>(SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str())));
             if (idx >= 0) {
                 SendMessageW(combo, CB_SETITEMDATA, idx,
                              static_cast<LPARAM>(EncodeToolbarTextFontComboData(true, pt10Value)));
             }
         }
+        if (currentRow && currentAt < 0) currentAt = static_cast<int>(kToolbarTextFontPt10Values.size());
         if (showFixed) {
             for (int pt10Value : kToolbarTextFontPt10Values) {
                 std::wstring label = BuildFixedToolbarTextFontLabel(pt10Value);
@@ -3572,12 +3617,11 @@ static void SyncToolbarFontSizeComboForSlot(HWND combo, double pt, bool useA4Sca
                 }
             }
         }
-        if (preview) {
-            std::wostringstream pointText;
-            pointText.precision(10);
-            pointText << pt;
-            const auto label = localization::Format(L"main.toolbar.font_current", {{L"PT", pointText.str()}});
-            const int item = static_cast<int>(SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str())));
+        if (currentRow) {
+            // Display only, rounded; the box keeps its exact size.
+            const auto label = localization::Format(L"main.toolbar.font_current", {{L"PT", FormatPointOneDecimal(pt)}});
+            const int item = static_cast<int>(SendMessageW(combo, CB_INSERTSTRING, currentAt,
+                                                           reinterpret_cast<LPARAM>(label.c_str())));
             if (item >= 0) SendMessageW(combo, CB_SETITEMDATA, item, static_cast<LPARAM>(wantData));
         }
         SendMessageW(combo, CB_SETDROPPEDWIDTH, 240, 0);
@@ -3591,10 +3635,11 @@ static void SyncToolbarFontSizeComboForSlot(HWND combo, double pt, bool useA4Sca
     cache.combo = combo;
     cache.pageIndex = pageIndex;
     cache.showFixed = showFixed;
+    cache.preview = preview;
     cache.previewPt = preview ? pt : 0.0;
 }
 
-void SyncToolbarTextWritingMode() {
+void SyncToolbarTextLayoutOptions() {
     if (!g_hChkTextVertical) return;
     bool vertical = g_textBoxVertical;
     if (g_pdf.editingText) vertical = g_pdf.editWritingMode == TextWritingMode::VerticalRl;
@@ -3609,10 +3654,17 @@ void SyncToolbarTextWritingMode() {
     const auto checked = vertical ? BST_CHECKED : BST_UNCHECKED;
     if (SendMessageW(g_hChkTextVertical, BM_GETCHECK, 0, 0) != checked)
         SendMessageW(g_hChkTextVertical, BM_SETCHECK, checked, 0);
+    // The manuscript-paper grid follows the same box as the writing mode.
+    if (g_hChkTextGrid) {
+        const auto grid = GetToolbarTextBoxGrid() ? BST_CHECKED : BST_UNCHECKED;
+        if (SendMessageW(g_hChkTextGrid, BM_GETCHECK, 0, 0) != grid)
+            SendMessageW(g_hChkTextGrid, BM_SETCHECK, grid, 0);
+    }
 }
 
 void SyncToolbarFontSizeCombo(bool activeSizeOnly) {
-    SyncToolbarTextWritingMode();
+    SyncToolbarTextLayoutOptions();
+    SyncToolbarTextReadableBackground();
     g_textFontActiveSizeSlot = std::clamp(g_textFontActiveSizeSlot, 0, 1);
     double actualPt = 0.0;
     std::wstring actualFont = g_textFontName;
@@ -3632,12 +3684,12 @@ void SyncToolbarFontSizeCombo(bool activeSizeOnly) {
     if (!activeSizeOnly || g_textFontActiveSizeSlot == 0) {
         SyncToolbarFontSizeComboForSlot(g_hComboFontSize,
             preview && g_textFontActiveSizeSlot == 0 ? actualPt : g_textFontPtSlotA,
-            g_textFontUseA4ScaleSlotA, preview && g_textFontActiveSizeSlot == 0);
+            g_textFontUseA4ScaleSlotA, preview && g_textFontActiveSizeSlot == 0, PdfTextBoxOptionTargetPage());
     }
     if (!activeSizeOnly || g_textFontActiveSizeSlot == 1) {
         SyncToolbarFontSizeComboForSlot(g_hComboFontSizeAlt,
             preview && g_textFontActiveSizeSlot == 1 ? actualPt : g_textFontPtSlotB,
-            g_textFontUseA4ScaleSlotB, preview && g_textFontActiveSizeSlot == 1);
+            g_textFontUseA4ScaleSlotB, preview && g_textFontActiveSizeSlot == 1, PdfTextBoxOptionTargetPage());
     }
     if (g_hComboFont && !actualFont.empty() && SendMessageW(g_hComboFont, CB_GETDROPPEDSTATE, 0, 0) == 0) {
         const auto label = ResolveFontDisplayName(actualFont);
@@ -3763,6 +3815,7 @@ static void RemoveOwnerDrawButtonsOnly(HWND hWnd) {
     RestoreButtonType(g_hRadioTextReadableBackgroundInverted, BS_AUTORADIOBUTTON);
     RestoreButtonType(g_hChkTextAutoWrap, BS_AUTOCHECKBOX);
     RestoreButtonType(g_hChkTextVertical, BS_AUTOCHECKBOX);
+    RestoreButtonType(g_hChkTextGrid, BS_AUTOCHECKBOX);
     RestoreButtonType(g_hChkPanMouseWheelZoom, BS_AUTOCHECKBOX);
     RestoreButtonType(g_hChkShortcutHeading1, BS_AUTOCHECKBOX);
     RestoreButtonType(g_hChkShortcutBack, BS_AUTOCHECKBOX);
@@ -5000,6 +5053,12 @@ static AnnotToolUiState EffectiveToolUiStateForCurrentPdfView(ToolMode mode) {
     return state;
 }
 
+static annot_tool_shortcut_runtime::RepeatState g_annotToolShortcutRepeat;
+
+static ShapeDetail CurrentShortcutShapeDetail() {
+    return AnnotToolFamilyForMode(g_toolMode) == AnnotToolFamily::Shape ? g_shapeDetail : ShapeDetail::Line;
+}
+
 #include "ui/menus/main_toolbar_ui.cppinc"
 
 // ---------------------------------------------------------------------
@@ -6101,6 +6160,58 @@ bool HandleFixedAnnotToolNavigationShortcutInLoop(HWND owner, const MSG& msg) {
     return true;
 }
 
+static bool AnnotToolShortcutTargetIsCurrent(const AnnotToolShortcutBinding& binding) {
+    switch (binding.targetKind) {
+    case AnnotToolShortcutTargetKind::Category:
+        return AnnotToolFamilyForMode(g_toolMode) == binding.family;
+    case AnnotToolShortcutTargetKind::ShapeGroup:
+        return AnnotToolFamilyForMode(g_toolMode) == AnnotToolFamily::Shape &&
+               ShapeDetailIsLinear(g_shapeDetail) == (binding.mode == ToolMode::Line);
+    case AnnotToolShortcutTargetKind::Detail:
+    default:
+        return g_toolMode == binding.mode;
+    }
+}
+
+// Same rotation as a repeated toolbar category button, except that a press
+// with nothing to rotate leaves the tool and the current selection alone.
+static bool RotateAnnotToolFamilyShortcut(HWND owner, AnnotToolFamily family, bool reverse) {
+    if (family == AnnotToolFamily::Pen || family == AnnotToolFamily::Shape ||
+        EnabledTopOptionModesForFamily(family).size() > 1) {
+        return SelectAnnotToolFamily(owner, family, true, reverse);
+    }
+    if (!CommitActiveNoteEditBoundary(owner)) return false;
+    (void)CyclePrimaryAnnotOptionForMode(owner, g_toolMode, reverse);
+    return true;
+}
+
+enum class ShortcutRotation { None, Forward, Reverse };
+
+static void DispatchAnnotToolShortcutBinding(HWND owner, const AnnotToolShortcutBinding& binding,
+                                             ShortcutRotation rotation) {
+    const unsigned int chord = AnnotToolShortcutChordId(binding);
+    const AnnotToolFamily targetFamily = binding.targetKind == AnnotToolShortcutTargetKind::Detail
+        ? AnnotToolFamilyForMode(binding.mode) : binding.family;
+    g_annotToolShortcutRepeat.Observe(g_toolMode, CurrentShortcutShapeDetail());
+    const bool repeated = g_annotToolShortcutRepeat.valid && g_annotToolShortcutRepeat.chord == chord;
+    const bool rotate = rotation != ShortcutRotation::None && (repeated || AnnotToolShortcutTargetIsCurrent(binding));
+    const bool reverse = rotation == ShortcutRotation::Reverse;
+    if (binding.targetKind == AnnotToolShortcutTargetKind::ShapeGroup) {
+        if (rotate) (void)CycleShapeToolFamilyOption(owner, reverse, binding.mode);
+        else (void)SelectLastShapeToolInGroup(owner, binding.mode);
+    } else if (rotate) {
+        (void)RotateAnnotToolFamilyShortcut(owner, targetFamily, reverse);
+    } else if (binding.targetKind == AnnotToolShortcutTargetKind::Category) {
+        SelectAnnotToolFamily(owner, binding.family, false, false);
+    } else {
+        SelectAnnotToolMode(owner, binding.mode, false, false, true);
+    }
+    // A press that could not reach its target (for example a PDF-only tool on
+    // an image) must not make the next press rotate some other tool.
+    g_annotToolShortcutRepeat = {AnnotToolFamilyForMode(g_toolMode) == targetFamily, chord, g_toolMode,
+                                 CurrentShortcutShapeDetail()};
+}
+
 bool HandleAnnotToolShortcutInLoop(HWND owner, const MSG& msg) {
     if ((msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) ||
         (msg.lParam & 0x40000000) != 0) {
@@ -6108,7 +6219,8 @@ bool HandleAnnotToolShortcutInLoop(HWND owner, const MSG& msg) {
     }
     if (!MainLoopShortcutMessageBelongsToOwner(owner, msg)) return false;
     AnnotToolShortcutBinding binding;
-    if (!ResolveAnnotToolShortcut(msg, &binding)) return false;
+    bool reverse = false;
+    if (!ResolveAnnotToolShortcut(msg, &binding, &reverse)) return false;
     if (ShouldSuppressAnnotToolShortcutForFocus(msg)) {
         const bool digit = (binding.vk >= '0' && binding.vk <= '9') ||
                            (binding.vk >= VK_NUMPAD0 && binding.vk <= VK_NUMPAD9);
@@ -6119,14 +6231,11 @@ bool HandleAnnotToolShortcutInLoop(HWND owner, const MSG& msg) {
         // Reselecting the current tool must also finish editing. A re-edit can
         // restore the previous tool on commit, so dispatch the shortcut afterward.
         EndInlineTextEditing(g_hPdfView, true);
+        // Finishing the edit is the whole effect of this press: never rotate.
+        DispatchAnnotToolShortcutBinding(owner, binding, ShortcutRotation::None);
+        return true;
     }
-    if (binding.targetKind == AnnotToolShortcutTargetKind::Category) {
-        SelectAnnotToolFamily(owner, binding.family, false, false);
-    } else if (binding.targetKind == AnnotToolShortcutTargetKind::ShapeGroup) {
-        (void)SelectLastShapeToolInGroup(owner, binding.mode);
-    } else {
-        SelectAnnotToolMode(owner, binding.mode, false, false, true);
-    }
+    DispatchAnnotToolShortcutBinding(owner, binding, reverse ? ShortcutRotation::Reverse : ShortcutRotation::Forward);
     return true;
 }
 
@@ -6149,10 +6258,13 @@ bool HandleMainPdfZoomShortcutInLoop(HWND owner, const MSG& msg) {
     if ((GetKeyState(VK_CONTROL) & 0x8000) == 0) return false;
     const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-    if (!alt && (msg.message != WM_KEYDOWN || shift)) return false;
+    if (!alt && msg.message != WM_KEYDOWN) return false;
     const bool zoomIn = msg.wParam == VK_OEM_PLUS || msg.wParam == VK_ADD;
     const bool zoomOut = msg.wParam == VK_OEM_MINUS || msg.wParam == VK_SUBTRACT;
     if (!zoomIn && !zoomOut) return false;
+    // On keyboards with a shared ;/+ or =/+ key, Shift can be part of typing +.
+    // Ctrl and Ctrl+Alt accept the same keys.
+    if (shift && msg.wParam != VK_OEM_PLUS) return false;
     if (!g_hPdfView || !IsWindow(g_hPdfView) || g_pdf.kind == DocKind::None) return false;
     if (IsNoteCmdlineActive() || IsNoteImeComposing()) return false;
 
@@ -6161,8 +6273,6 @@ bool HandleMainPdfZoomShortcutInLoop(HWND owner, const MSG& msg) {
     HWND focus = GetFocus();
 
     if (alt) {
-        // On keyboards with a shared =/+ key, Shift can be part of typing +.
-        if (shift && msg.wParam != VK_OEM_PLUS) return false;
         if ((GetKeyState(VK_RMENU) & 0x8000) ||
             (GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) return false;
         if (!owner || !IsWindowEnabled(owner) || msg.hwnd != focus ||
@@ -6170,8 +6280,7 @@ bool HandleMainPdfZoomShortcutInLoop(HWND owner, const MSG& msg) {
         AnnotToolShortcutBinding custom;
         if (ResolveAnnotToolShortcut(msg, &custom)) return false;
         if (g_pdf.imeComposing || IsImeComposingOnWindow(focus)) return false;
-        if (!IsSaveTransactionRunning() && GetCapture() != g_hPdfView)
-            ResizePdfOrSelectedTextBox(g_hPdfView, zoomIn);
+        (void)ResizePdfOrSelectedTextBox(g_hPdfView, zoomIn);
         return true;
     }
     if (g_pdf.editingText) return false;
@@ -6279,6 +6388,9 @@ bool SelectAnnotToolMode(HWND hWnd, ToolMode mode, bool cycleOption, bool revers
     return ::SelectAnnotToolMode(hWnd, mode, cycleOption, reverse, direct);
 }
 bool SelectLastShapeToolInGroup(HWND hWnd, ToolMode group) { return ::SelectLastShapeToolInGroup(hWnd, group); }
+void DispatchAnnotToolShortcutBinding(HWND owner, const AnnotToolShortcutBinding& binding) {
+    ::DispatchAnnotToolShortcutBinding(owner, binding, ShortcutRotation::Forward);
+}
 bool ToolModeEnabledForCurrentPdfView(ToolMode mode) { return ::ToolModeEnabledForCurrentPdfView(mode); }
 bool EnsureToolbarPaletteButtons() { return ::EnsureToolbarPaletteButtons(); }
 bool CommitActiveEditsForAppExit(HWND hWnd) { return ::CommitActiveEditsForAppExit(hWnd); }

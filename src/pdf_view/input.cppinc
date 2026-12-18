@@ -375,7 +375,7 @@ static bool IsTextBoxOptionFocusTarget(HWND target) {
     for (HWND button : g_colorButtons) if (target == button) return true;
     if (target == g_hChkTextReadableBackground || target == g_hRadioTextReadableBackgroundNormal ||
         target == g_hRadioTextReadableBackgroundInverted || target == g_hChkTextAutoWrap ||
-        target == g_hChkTextVertical) return true;
+        target == g_hChkTextVertical || target == g_hChkTextGrid) return true;
 
     auto isComboTarget = [&](HWND combo) {
         if (!combo || !IsWindow(combo)) return false;
@@ -601,16 +601,44 @@ static int GetSelectedTextBoxAnnotationIndex() {
     return -1;
 }
 
-static bool ChangeTextBoxFontAtIndex(HWND hwnd, int idx, bool enlarge) {
-    if (idx < 0 || idx >= static_cast<int>(g_annots.size())) return false;
+int ResolveTextBoxFontShortcutTarget(HWND focus) {
+    // The box the user sees as selected: the highlighted row while the
+    // annotation list has focus; from the PDF pane, the box the toolbar shows,
+    // else the highlighted row of the shown list (such as a box just created).
+    const HWND list = g_hAnnotList;
+    const auto listRow = [list] {
+        return list ? static_cast<int>(SendMessageW(list, LB_GETCURSEL, 0, 0)) : -1;
+    };
+    int idx = -1;
+    if (focus && focus == list) {
+        idx = listRow();
+    } else {
+        idx = GetActiveSelectedAnnotationIndex();
+        if (idx < 0 && list && (GetWindowLongPtrW(list, GWL_STYLE) & WS_VISIBLE) != 0) idx = listRow();
+    }
+    if (idx < 0 || idx >= static_cast<int>(g_annots.size()) ||
+        g_annots[static_cast<size_t>(idx)].type != Annotation::Type::TextBox) return -1;
+    return idx;
+}
+
+static std::wstring FormatTextBoxFontPt(double pt) {
+    wchar_t buf[32]{};
+    const double rounded = std::round(pt * 10.0) / 10.0;
+    if (std::abs(rounded - std::round(rounded)) < 0.05) swprintf_s(buf, L"%.0f", rounded);
+    else swprintf_s(buf, L"%.1f", rounded);
+    return buf;
+}
+
+static TextBoxFontStepResult ChangeTextBoxFontAtIndex(HWND hwnd, int idx, bool enlarge) {
+    if (idx < 0 || idx >= static_cast<int>(g_annots.size())) return TextBoxFontStepResult::NoTarget;
     Annotation before = g_annots[static_cast<size_t>(idx)];
-    if (before.type != Annotation::Type::TextBox) return false;
+    if (before.type != Annotation::Type::TextBox) return TextBoxFontStepResult::NoTarget;
 
     double currentPt = (before.fontPt > 0.0) ? before.fontPt : g_textFontPt;
     double nextPt = enlarge ? NextTextBoxFontPt(currentPt) : PreviousTextBoxFontPt(currentPt);
     if (std::abs(nextPt - currentPt) <= 0.05) {
         SyncToolbarFontSizeCombo(true);
-        return true;
+        return TextBoxFontStepResult::AtLimit;
     }
 
     Annotation after = before;
@@ -622,31 +650,42 @@ static bool ChangeTextBoxFontAtIndex(HWND hwnd, int idx, bool enlarge) {
     MarkAnnotsDirty(GetParent(hwnd));
     SyncToolbarFontSizeCombo(true);
     InvalidateRect(hwnd, nullptr, FALSE);
-    return true;
+    return TextBoxFontStepResult::Changed;
 }
 
-static bool ChangeSelectedTextBoxFont(HWND hwnd, bool enlarge) {
-    return ChangeTextBoxFontAtIndex(hwnd, GetSelectedTextBoxAnnotationIndex(), enlarge);
-}
-
-void ResizePdfOrSelectedTextBox(HWND hwnd, bool enlarge) {
+TextBoxFontStepResult ResizePdfOrSelectedTextBox(HWND hwnd, bool enlarge) {
+    const HWND focus = GetFocus();
+    if (IsSaveTransactionRunning() || (GetCapture() && GetCapture() == hwnd)) {
+        ShowPassiveSoftNotice(GetParent(hwnd), localization::Text(L"pdf.textbox_font.busy"));
+        return TextBoxFontStepResult::Busy;
+    }
     if (!g_pdf.editingText) {
-        const HWND list = g_hAnnotList;
-        if (!list) return;
-        const bool startedOnList = GetFocus() == list;
-        const auto selected = SendMessageW(list, LB_GETCURSEL, 0, 0);
-        if (ChangeTextBoxFontAtIndex(hwnd, static_cast<int>(selected), enlarge) &&
-            startedOnList && GetFocus() == hwnd && IsWindowVisible(list) && IsWindowEnabled(list)) {
-            SetFocus(list);
+        const int idx = ResolveTextBoxFontShortcutTarget(focus);
+        const auto result = ChangeTextBoxFontAtIndex(hwnd, idx, enlarge);
+        if (result == TextBoxFontStepResult::NoTarget) {
+            ShowPassiveSoftNotice(GetParent(hwnd), localization::Text(L"pdf.textbox_font.no_target"));
+        } else if (result == TextBoxFontStepResult::AtLimit) {
+            ShowPassiveSoftNotice(GetParent(hwnd), localization::Text(
+                enlarge ? L"pdf.textbox_font.at_max" : L"pdf.textbox_font.at_min"));
+        } else if (GetActiveSelectedAnnotationIndex() != idx) {
+            // The toolbar keeps showing the creation size here, so report the
+            // new size of the box that actually changed.
+            ShowPassiveSoftNotice(GetParent(hwnd), localization::Format(L"pdf.textbox_font.changed",
+                {{L"pt", FormatTextBoxFontPt(g_annots[static_cast<size_t>(idx)].fontPt)}}));
         }
-        return;
+        // Updating the annotation list must not move the user's focus.
+        if (focus && GetFocus() != focus && IsWindow(focus) && IsWindowVisible(focus) && IsWindowEnabled(focus)) {
+            SetFocus(focus);
+        }
+        return result;
     }
     RECT client{};
-    if (!GetClientRect(hwnd, &client) || IsRectEmpty(&client)) return;
+    if (!GetClientRect(hwnd, &client) || IsRectEmpty(&client)) return TextBoxFontStepResult::PdfZoomed;
     POINT anchor{client.right / 2, client.bottom / 2};
     POINT caret{};
     if (InlineCaretClientPoint(caret) && PtInRect(&client, caret)) anchor = caret;
     SetPdfScale(hwnd, ZoomInputBaseScale() * (enlarge ? 1.15 : 1.0 / 1.15), anchor);
+    return TextBoxFontStepResult::PdfZoomed;
 }
 
 bool ApplyActiveColorToSelectedAnnotation(HWND hwnd) {
@@ -695,6 +734,32 @@ static bool ApplyActiveTextToolFontToSelectedTextBox(HWND hwnd, WPARAM field) {
     return true;
 }
 
+bool ApplyPdfTextBoxFontSize(HWND hwnd, double basePt, bool useA4Scale) {
+    if (!hwnd || g_pdf.kind == DocKind::None || IsSaveTransactionRunning()) return false;
+    if (g_pdf.editingText) {
+        const double nextPt = TextFontPtForPage(g_pdf.editPage, basePt, useA4Scale);
+        if (std::abs(nextPt - g_pdf.editFontPt) <= 0.05) return true;
+        RECT before{};
+        const bool hadBefore = GetEditingTextBoxClientRect(&before);
+        RecordTextEditChange();
+        g_pdf.editFontPt = nextPt;
+        g_pdf.editLayoutDirty = true;
+        RecalcEditingTextboxSize(true);
+        EnsureEditingTextBoxVisible(hwnd, L"textbox_font_size_choice", TextBoxRevealIntent::EditCommand);
+        UpdateImeWindowPosition(hwnd, true);
+        InvalidateEditingTextBoxRect(hwnd, hadBefore ? &before : nullptr);
+        return true;
+    }
+    const int index = PdfTextBoxOptionTargetIndex();
+    if (index < 0) return false;
+    Annotation after = g_annots[static_cast<size_t>(index)];
+    const double nextPt = TextFontPtForPage(after.pageIndex, basePt, useA4Scale);
+    if (after.fontPt > 0.0 && std::abs(after.fontPt - nextPt) <= 0.05) return true;
+    after.fontPt = nextPt;
+    ReflowMovedTextBox(after);
+    return UpdateAnnotationAtIndex(GetParent(hwnd), index, after);
+}
+
 static bool ShrinkEditingTextBoxFont(HWND hwnd) {
     if (!g_pdf.editingText) return false;
     double nextPt = PreviousTextBoxFontPt((g_pdf.editFontPt > 0.0) ? g_pdf.editFontPt : g_textFontPt);
@@ -719,6 +784,28 @@ static bool FreehandHoldCorrectionReady() {
     if (g_pdf.drawStartTick == 0 || g_pdf.drawLastMoveTick == 0) return false;
     return (now - g_pdf.drawLastMoveTick) >= kHoldStillMs &&
            (now - g_pdf.drawStartTick) >= kHoldTotalMs;
+}
+
+// Touchpad taps and brief accidental drags would otherwise leave a dot-sized
+// annotation. Time decides first: a drag held for kQuickMs or longer is always
+// kept, so someone who wants a tiny mark can draw it slowly. Only a quick drag
+// that also stays within a short distance of its start point is dropped.
+// Pens measure the farthest point of the stroke so a quick small loop counts.
+static bool IsAccidentalQuickDrag(HWND hwnd) {
+    constexpr ULONGLONG kQuickMs = 250;
+    constexpr double kShortDip = 8.0;
+    if (g_pdf.drawStartTick == 0 || GetTickCount64() - g_pdf.drawStartTick >= kQuickMs) return false;
+    const bool pen = g_toolMode == ToolMode::Freehand || g_toolMode == ToolMode::MarkerFree;
+    if (!pen && g_toolMode != ToolMode::Shape && !IsLineLikeAnnotToolMode(g_toolMode)) return false;
+    const POINT start = g_pdf.drawStart;
+    const auto farther = [start](double farthest, POINT pt) {
+        const double dx = static_cast<double>(pt.x) - start.x;
+        const double dy = static_cast<double>(pt.y) - start.y;
+        return std::max(farthest, std::sqrt(dx * dx + dy * dy));
+    };
+    double distance = farther(0.0, g_pdf.drawEnd);
+    if (pen) for (const POINT& pt : g_pdf.drawPath) distance = farther(distance, pt);
+    return distance < kShortDip * (ui::WindowDpi(hwnd) / 96.0);
 }
 
 static bool ShouldApplyFreehandShapeCorrection() {
@@ -758,9 +845,133 @@ static void ApplyCurrentLineToolStyle(Annotation& ann) {
         : std::vector<double>{};
 }
 
+static void ApplyCurrentShapeStyle(Annotation& ann, Annotation::Pt start, Annotation::Pt end) {
+    ann.type = Annotation::Type::Shape;
+    ann.shapeKind = g_shapeKind;
+    ann.blendMode = ShapeKindIsOpen(g_shapeKind) ? AnnotationBlendMode::Normal : g_config.newShapeBlendMode;
+    ann.shapeDrawMode = ShapeDrawModeForKind(g_shapeKind, g_shapeDrawMode);
+    ann.shapeBoundary = ShapeKindIsOpen(g_shapeKind) ? ShapeBoundary::None : g_config.newShapeBoundary;
+    if (ShapeKindIsOpen(g_shapeKind)) ann.shapeAngle = shape_rotation::ArcAngleFromDrag(start.x, end.x);
+    if (ann.shapeKind == ShapeKind::RotatedEllipse) {
+        ann.shapeRotation = ShapeRotationFromClientEndpoints(start.x, start.y, end.x, end.y);
+    }
+    ann.alpha = ToolAlphaForMode(g_toolMode);
+    const double lineWidthPt = ToolWidthPtForMode(ToolMode::Line);
+    ann.width = (lineWidthPt > 0.0) ? lineWidthPt : 2.5;
+    if ((ann.shapeDrawMode != ShapeDrawMode::Fill || ann.shapeBoundary != ShapeBoundary::None) && g_lineDashStyle == L"dash") {
+        ann.dash = { std::max(1.0, ann.width * 4.0), std::max(1.0, ann.width * 2.0) };
+    }
+}
+
+static void ApplyCurrentPenStyle(Annotation& ann) {
+    ann.type = g_toolMode == ToolMode::MarkerFree ? Annotation::Type::MarkerFree : Annotation::Type::Freehand;
+    ann.width = (g_toolMode == ToolMode::MarkerFree) ? annot_tool_styles::Current().markerFreeWidthPt : annot_tool_styles::Current().freehandWidthPt;
+    if (g_toolMode == ToolMode::MarkerFree) ann.blendMode = g_config.newMarkerDisplayMode == MarkerDisplayMode::Multiply
+        ? AnnotationBlendMode::Multiply : AnnotationBlendMode::Normal;
+    ann.alpha = (g_toolMode == ToolMode::MarkerFree) ? annot_tool_styles::Current().markerAlpha : ToolAlphaForMode(g_toolMode);
+}
+
+// A missing result delegates to the existing single-page behavior. An empty
+// result consumes the drag (no visible geometry or a missing page basis).
+static std::optional<std::vector<Annotation>> BuildContinuousInk() {
+    const bool pen = g_toolMode == ToolMode::Freehand || g_toolMode == ToolMode::MarkerFree;
+    const int start = g_pdf.drawPageIndex, count = static_cast<int>(g_pdf.pages.size());
+    if (g_pdf.kind != DocKind::Pdf || PdfSinglePageModeActive() || count < 2 ||
+        start < 0 || start >= count || g_pdf.pages.size() != g_pdf.pageRects.size() ||
+        (!pen && g_toolMode != ToolMode::Shape && !IsLineLikeAnnotToolMode(g_toolMode))) return std::nullopt;
+    const auto flow = CurrentFlowMode();
+    const bool vertical = FlowIsVertical(flow);
+    const int step = FlowPrimaryDirPositive(flow) ? 1 : -1;
+    const auto axis = [vertical](POINT pt) { return vertical ? pt.y : pt.x; };
+    const auto leading = [vertical](int i) { return vertical ? PageClientTop(i) : PageClientLeft(i); };
+    const auto trailing = [&](int i) {
+        const auto& page = g_pdf.pages[static_cast<size_t>(i)];
+        return leading(i) + (vertical ? page.h : page.w);
+    };
+    LONG low = std::min(axis(g_pdf.drawStart), axis(g_pdf.drawEnd));
+    LONG high = std::max(axis(g_pdf.drawStart), axis(g_pdf.drawEnd));
+    if (pen) for (const auto& pt : g_pdf.drawPath) {
+        low = std::min(low, axis(pt));
+        high = std::max(high, axis(pt));
+    }
+    // Only walk the neighboring pages reached by this gesture.
+    int first = start, last = start;
+    while (first - step >= 0 && first - step < count && low < leading(first)) first -= step;
+    while (last + step >= 0 && last + step < count && high > trailing(last)) last += step;
+    if (first == last) return std::nullopt;
+
+    std::vector<Annotation> result;
+    continuous_ink::Sheet sheet{vertical, kDpi / 72.0 * g_pdf.scale, {}};
+    for (int i = first;; i += step) {
+        if (!EnsurePdfPageCoordinates(i)) return result;
+        const auto& page = g_pdf.pages[static_cast<size_t>(i)];
+        if (!(page.widthPt > 0 && page.heightPt > 0 && page.w > 0 && page.h > 0 &&
+              page.pdfWidthPt > 0 && page.pdfHeightPt > 0) ||
+            !std::isfinite(page.pdfOriginX) || !std::isfinite(page.pdfOriginY) ||
+            !std::isfinite(page.pdfWidthPt) || !std::isfinite(page.pdfHeightPt)) return result;
+        const double x = PageClientLeft(i), y = PageClientTop(i);
+        sheet.append({i, x, y, x + page.w, y + page.h, page.widthPt, page.heightPt});
+        if (i == last) break;
+    }
+    const auto from = sheet.map(g_pdf.drawStart, true), to = sheet.map(g_pdf.drawEnd, true);
+    if (!from || !to) return result;
+    Annotation style;
+    style.color = g_activeColor;
+    style.alpha = ToolAlphaForMode(g_toolMode);
+    if (pen) {
+        ApplyCurrentPenStyle(style);
+        std::vector<Annotation::Pt> samples{*from};
+        for (const auto& pt : g_pdf.drawPath) {
+            if (auto sample = sheet.map(pt, false)) samples.push_back(*sample);
+        }
+        samples.push_back(*to);
+        for (const auto& page : sheet.pages) continuous_ink::appendStroke(sheet, page, style, samples, result);
+    } else {
+        auto a = *from, b = *to;
+        if (g_toolMode == ToolMode::Shape) {
+            ApplyCurrentShapeStyle(style, a, b);
+            const auto bounds = NormalizeShapeBounds(g_shapeKind, a.x, a.y, b.x, b.y);
+            if (bounds.right - bounds.left < 0.5 || bounds.top - bounds.bottom < 0.5) return result;
+            a = {bounds.left, bounds.bottom};
+            b = {bounds.right, bounds.top};
+        } else {
+            ApplyCurrentLineToolStyle(style);
+        }
+        for (const auto& page : sheet.pages) continuous_ink::appendPrimitive(sheet, page, style, a, b, result);
+    }
+    return result;
+}
+
+[[nodiscard]] static bool CommitContinuousInk(HWND hwnd, bool bendArrow = false) {
+    auto pieces = BuildContinuousInk();
+    if (!pieces) return false;
+    if (pieces->empty()) return true;
+    g_annots.reserve(g_annots.size() + pieces->size());
+    for (auto& item : *pieces) {
+        if (bendArrow && item.type == Annotation::Type::Arrow) item.type = Annotation::Type::Line;
+        g_annots.push_back(std::move(item));
+        RecordAnnotAdd(static_cast<int>(g_annots.size() - 1), g_annots.back());
+    }
+    MarkAnnotsDirty(GetParent(hwnd));
+    if (HWND owner = GetParent(hwnd)) UpdateWindowTitle(owner);
+    return true;
+}
+
 // UI-thread metric cache. Only the resolved font affects the 576-DPI line height;
 // document text, zoom and viewport do not. Own no GDI resources between calls.
+[[nodiscard]] static double TextBoxFontLineHeightPt(const Annotation& ann);
+// The distance between lines of the box: the font's line height, or the
+// manuscript-paper line pitch for grid boxes.
 [[nodiscard]] double TextBoxReeditLineHeightPt(const Annotation& ann) {
+    if (ann.type == Annotation::Type::TextBox && ann.textGrid) {
+        const double fontPt = ann.fontPt > 0.0 ? ann.fontPt
+            : ResolveAdaptiveTextFontPtForPage(ann.pageIndex, g_textFontPt);
+        return LayoutPxToPt(text_grid::GridLinePitch(TextBoxFontHeightPx(fontPt)));
+    }
+    return TextBoxFontLineHeightPt(ann);
+}
+
+[[nodiscard]] static double TextBoxFontLineHeightPt(const Annotation& ann) {
     const double fontPt = ann.fontPt > 0.0 ? ann.fontPt
         : ResolveAdaptiveTextFontPtForPage(ann.pageIndex, g_textFontPt);
     std::wstring name = ann.fontName.empty() ? g_textFontName : ann.fontName;
@@ -929,12 +1140,7 @@ static bool TryShowPdfQuickAnnotRightDrag(HWND hwnd, const POINT& pt) {
 // their client coordinates, and only a completed gesture writes to the clipboard.
 static embedded_pdf_link::ClickSequence g_embeddedLinkClicks;
 static bool g_embeddedLinkHoverPending = false;
-static struct {
-    embedded_pdf_link::PageView page;
-    POINT anchor{};
-    RECT area{};
-    std::wstring text;
-} g_embeddedLinkPreview;
+static embedded_pdf_link::Preview g_embeddedLinkPreview;
 
 static bool CanUseEmbeddedPdfLink(WPARAM mouseKeys = 0) {
     return g_pdf.doc && g_pdf.kind == DocKind::Pdf &&
@@ -1025,43 +1231,17 @@ static void ShowEmbeddedPdfLinkPreview(HWND hwnd, WPARAM keys, POINT point) {
     int noteLinkIndex = -1;
     if (text.empty() || HitTestLinkMarkerAtPoint(point, noteLinkIndex)) return;
 
-    RECT client{};
-    GetClientRect(hwnd, &client);
-    const int dpi = ui::WindowDpi(hwnd);
-    const LONG width = std::min(client.right, static_cast<LONG>(MulDiv(560, dpi, 96)));
-    const LONG height = MulDiv(24, dpi, 96);
-    const LONG gap = MulDiv(18, dpi, 96);
-    if (width <= 0 || client.bottom < height) return;
-    const LONG left = std::clamp(point.x, 0L, client.right - width);
-    const LONG top = std::clamp(point.y + gap + height <= client.bottom
-        ? point.y + gap : point.y - height - gap, 0L, client.bottom - height);
+    embedded_pdf_link::PreviewScroll scroll;
+    const RECT area = embedded_pdf_link::PreviewArea(hwnd, g_hUIFont, ui::WindowDpi(hwnd), text, point, scroll);
+    if (IsRectEmpty(&area)) return;
     DismissEmbeddedPdfLinkPreview(hwnd);
-    g_embeddedLinkPreview = {page, point, {left, top, left + width, top + height}, std::move(text)};
+    g_embeddedLinkPreview = {page, point, area, std::move(text), scroll};
     InvalidateRect(hwnd, &g_embeddedLinkPreview.area, FALSE);
 }
 
 static void PaintEmbeddedPdfLinkPreview(HWND hwnd, HDC hdc) {
-    if (g_embeddedLinkPreview.text.empty()) return;
-    const int saved = SaveDC(hdc);
-    if (!saved) return;
-    const int dpi = ui::WindowDpi(hwnd);
-    if (g_hUIFont) SelectObject(hdc, g_hUIFont);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, GetSysColor(COLOR_INFOTEXT));
-    constexpr UINT format = DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
-    const auto& text = g_embeddedLinkPreview.text;
-    RECT measured{};
-    DrawTextW(hdc, text.c_str(), static_cast<int>(text.size()), &measured, format | DT_CALCRECT);
-    const LONG pad = MulDiv(7, dpi, 96);
-    RECT box = g_embeddedLinkPreview.area;
-    box.right = std::min(box.right, box.left + measured.right + 2 * pad);
-    FillRect(hdc, &box, GetSysColorBrush(COLOR_INFOBK));
-    FrameRect(hdc, &box, GetSysColorBrush(COLOR_INFOTEXT));
-    box.left += pad;
-    box.right -= pad;
-    if (box.left < box.right)
-        DrawTextW(hdc, text.c_str(), static_cast<int>(text.size()), &box, format);
-    RestoreDC(hdc, saved);
+    embedded_pdf_link::PaintPreview(hdc, g_hUIFont, ui::WindowDpi(hwnd), g_embeddedLinkPreview.area,
+                                    g_embeddedLinkPreview.text, g_embeddedLinkPreview.scroll);
 }
 
 static void BeginEmbeddedPdfLinkClick(WPARAM keys, POINT point) {
@@ -1099,6 +1279,12 @@ static void FinishEmbeddedPdfLinkClick(HWND hwnd, WPARAM keys, POINT point) {
 // ---------------------------------------------------------------------
 
 LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // Keep the pointer on the link. Modified wheel gestures still go to the PDF.
+    if (msg == WM_MOUSEWHEEL && g_embeddedLinkPreview.scroll.limit > 0 &&
+        CanUseEmbeddedPdfLink(GET_KEYSTATE_WPARAM(wParam))) {
+        g_embeddedLinkPreview.Scroll(hwnd, ui::WindowDpi(hwnd), GET_WHEEL_DELTA_WPARAM(wParam));
+        return 0;
+    }
     switch (msg) {
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK:
@@ -2124,14 +2310,31 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         } else if (g_pdf.drawingAnnot) {
             ReleaseCapture();
             g_pdf.drawingAnnot = false;
+            // The final mouse move may have been coalesced before release.
+            if (g_toolMode == ToolMode::Freehand || g_toolMode == ToolMode::MarkerFree ||
+                g_toolMode == ToolMode::Shape || IsLineLikeAnnotToolMode(g_toolMode)) {
+                g_pdf.drawEnd = ApplyPdfPointerOffset({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+            }
+            const bool accidentalDrag = IsAccidentalQuickDrag(hwnd);
+            if (!accidentalDrag && CommitContinuousInk(hwnd)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             POINT start = g_pdf.drawStart;
             POINT end = g_pdf.drawEnd;
             int pageIndex = -1;
             double sx = 0.0, sy = 0.0, top = 0.0;
-            if (HitTestAdjustedPagePoint(start, pageIndex, sx, sy, top) &&
+            if (!accidentalDrag &&
+                HitTestAdjustedPagePoint(start, pageIndex, sx, sy, top) &&
                 pageIndex == g_pdf.drawPageIndex) {
                 double ex = 0.0, ey = 0.0, dummy = 0.0;
                 bool endOk = HitTestAdjustedPagePoint(end, pageIndex, ex, ey, dummy);
+                if (g_toolMode != ToolMode::TextBox && pageIndex != g_pdf.drawPageIndex) {
+                    // The nearest page can change in the side margin of a narrow page.
+                    // Never interpret the start point in that other page's coordinates.
+                    pageIndex = g_pdf.drawPageIndex;
+                    endOk = false;
+                }
                 bool added = false;
                 Annotation ann;
                 ann.pageIndex = pageIndex;
@@ -2149,21 +2352,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 } else if (g_toolMode == ToolMode::Shape && endOk) {
                     ShapeBounds bounds = NormalizeShapeBounds(g_shapeKind, sx, sy, ex, ey);
                     if ((bounds.right - bounds.left) >= 0.5 && (bounds.top - bounds.bottom) >= 0.5) {
-                        ann.type = Annotation::Type::Shape;
-                        ann.shapeKind = g_shapeKind;
-                        ann.blendMode = ShapeKindIsOpen(g_shapeKind)?AnnotationBlendMode::Normal:g_config.newShapeBlendMode;
-                        ann.shapeDrawMode = ShapeDrawModeForKind(g_shapeKind,g_shapeDrawMode);
-                        ann.shapeBoundary = ShapeKindIsOpen(g_shapeKind)?ShapeBoundary::None:g_config.newShapeBoundary;
-                        if (ShapeKindIsOpen(g_shapeKind)) ann.shapeAngle=shape_rotation::ArcAngleFromDrag(start.x,end.x);
-                        if (ann.shapeKind == ShapeKind::RotatedEllipse) {
-                            ann.shapeRotation = ShapeRotationFromClientEndpoints(start.x, start.y, end.x, end.y);
-                        }
-                        ann.alpha = ToolAlphaForMode(g_toolMode);
-                        const double lineWidthPt = ToolWidthPtForMode(ToolMode::Line);
-                        ann.width = (lineWidthPt > 0.0) ? lineWidthPt : 2.5;
-                        if ((ann.shapeDrawMode != ShapeDrawMode::Fill || ann.shapeBoundary != ShapeBoundary::None) && g_lineDashStyle == L"dash") {
-                            ann.dash = { std::max(1.0, ann.width * 4.0), std::max(1.0, ann.width * 2.0) };
-                        }
+                        ApplyCurrentShapeStyle(ann, {double(start.x), double(start.y)}, {double(end.x), double(end.y)});
                         ann.x1 = bounds.left;
                         ann.y1 = bounds.top;
                         ann.x2 = bounds.right;
@@ -2180,6 +2369,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     AdaptiveTextPreset preset = ComputeAdaptiveTextPresetForPage(pageIndex, g_textFontPt);
                     g_pdf.editingText = true;
                     g_pdf.editWritingMode = g_textBoxVertical ? TextWritingMode::VerticalRl : TextWritingMode::Horizontal;
+                    g_pdf.editTextGrid = g_textBoxGrid;
                     g_pdf.editPage = pageIndex;
                     g_pdf.editX1 = sx;
                     g_pdf.editY1 = sy;
@@ -2223,11 +2413,11 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         pts.clear();
                         pts.push_back(start);
                         pts.push_back(end);
+                    } else if (pts.back().x != end.x || pts.back().y != end.y) {
+                        // Button-up can be the only event carrying the last sample.
+                        pts.push_back(end);
                     }
-                    ann.width = (g_toolMode == ToolMode::MarkerFree) ? annot_tool_styles::Current().markerFreeWidthPt : annot_tool_styles::Current().freehandWidthPt;
-                    if (g_toolMode == ToolMode::MarkerFree) ann.blendMode = g_config.newMarkerDisplayMode == MarkerDisplayMode::Multiply
-                        ? AnnotationBlendMode::Multiply : AnnotationBlendMode::Normal;
-                    ann.alpha = (g_toolMode == ToolMode::MarkerFree) ? annot_tool_styles::Current().markerAlpha : ToolAlphaForMode(g_toolMode);
+                    ApplyCurrentPenStyle(ann);
                     Annotation::Pt prevPt{};
                     bool first = true;
                     for (const auto& p : pts) {
@@ -2246,7 +2436,6 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                             ann.x2 = prevPt.x;
                             ann.y2 = prevPt.y;
                         }
-                        ann.type = (g_toolMode == ToolMode::MarkerFree) ? Annotation::Type::MarkerFree : Annotation::Type::Freehand;
                         g_annots.push_back(ann);
                         int addedIndex = static_cast<int>(g_annots.size() - 1);
                         RecordAnnotAdd(addedIndex, g_annots.back());
@@ -2648,12 +2837,24 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             int dx = end.x - start.x;
             int dy = end.y - start.y;
             if (dx * dx + dy * dy >= 4) {
+                if (CommitContinuousInk(hwnd, wParam == VK_CONTROL)) {
+                    int next = -1;
+                    double x = 0, y = 0, top = 0;
+                    if (HitTestAdjustedPagePoint(end, next, x, y, top)) {
+                        g_pdf.drawPageIndex = next;
+                        g_pdf.drawStart = end;
+                        // Each bent segment is timed on its own (see IsAccidentalQuickDrag).
+                        g_pdf.drawStartTick = GetTickCount64();
+                    }
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
                 int pageIndex = -1;
                 double sx = 0.0, sy = 0.0, top = 0.0;
                 if (HitTestAdjustedPagePoint(start, pageIndex, sx, sy, top) &&
                     pageIndex == g_pdf.drawPageIndex) {
                     double ex = 0.0, ey = 0.0, dummy = 0.0;
-                    bool endOk = HitTestAdjustedPagePoint(end, pageIndex, ex, ey, dummy);
+                    bool endOk = HitTestAdjustedPagePoint(end, pageIndex, ex, ey, dummy) && pageIndex == g_pdf.drawPageIndex;
                     if (endOk) {
                         Annotation ann;
                         ann.pageIndex = pageIndex;
@@ -2675,6 +2876,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         }
                         g_pdf.drawStart = end;
                         g_pdf.drawEnd = end;
+                        g_pdf.drawStartTick = GetTickCount64();
                         InvalidateRect(hwnd, nullptr, FALSE);
                     }
                 }
@@ -2693,12 +2895,6 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     ExecuteWorkspaceOperationUndoRedo(GetParent(hwnd), false);
                 }
                 return 0;
-            }
-            if (!altDown && (wParam == VK_OEM_PLUS || wParam == VK_ADD)) {
-                if (ChangeSelectedTextBoxFont(hwnd, true)) return 0;
-            }
-            if (!altDown && (wParam == VK_OEM_MINUS || wParam == VK_SUBTRACT)) {
-                if (ChangeSelectedTextBoxFont(hwnd, false)) return 0;
             }
             if (g_toolMode == ToolMode::Select) {
                 if (wParam == 'A') {
@@ -2998,9 +3194,11 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 JumpToPage(hwnd, g_pdf.pageCount - 1);
             }
             break;
+        // Fallback for keys that bypass the main loop; same rules as
+        // HandleMainPdfZoomShortcutInLoop (Shift only as part of typing +).
         case VK_OEM_PLUS:
         case VK_ADD: {
-            if (!ctrlDown || altDown) break;
+            if (!ctrlDown || altDown || (shiftDown && wParam != VK_OEM_PLUS)) break;
             RECT rc{};
             GetClientRect(hwnd, &rc);
             POINT pt{ (rc.right - rc.left) / 2, (rc.bottom - rc.top) / 2 };
@@ -3009,7 +3207,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case VK_OEM_MINUS:
         case VK_SUBTRACT: {
-            if (!ctrlDown || altDown) break;
+            if (!ctrlDown || altDown || shiftDown) break;
             RECT rc{};
             GetClientRect(hwnd, &rc);
             POINT pt{ (rc.right - rc.left) / 2, (rc.bottom - rc.top) / 2 };
@@ -3264,6 +3462,15 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 receivedText = true;
             } else {
                 g_pdf.imeComp.clear();
+            }
+        }
+        if (lParam & (GCS_COMPSTR | GCS_CURSORPOS | GCS_RESULTSTR)) {
+            // Arrow keys during conversion move this cursor; without the flag the
+            // IME reports none, so the caret stays at the end of the composition.
+            g_pdf.imeCursor = static_cast<size_t>(-1);
+            if ((lParam & GCS_CURSORPOS) && !g_pdf.imeComp.empty()) {
+                const LONG pos = ImmGetCompositionStringW(himc, GCS_CURSORPOS, nullptr, 0);
+                if (pos >= 0) g_pdf.imeCursor = std::min(static_cast<size_t>(pos), g_pdf.imeComp.size());
             }
         }
         g_pdf.editLayoutDirty = true;

@@ -61,6 +61,7 @@ constexpr int kAnnotInspectorBackgroundAssist = 127;
 constexpr int kAnnotInspectorMathKind = 128;
 constexpr int kAnnotInspectorPage = 129;
 constexpr int kAnnotInspectorPageHint = 130;
+constexpr int kAnnotInspectorTextGrid = 131;
 // This is the only timer owned by AnnotInspectorProc. Each inspector HWND
 // has its own timer namespace, so a fixed ID is safe for concurrent dialogs.
 constexpr UINT_PTR kAnnotInspectorApplyFeedbackTimer = 1;
@@ -399,7 +400,7 @@ void SetAnnotInspectorEditable(HWND hWnd, AnnotInspectorCtx* ctx, bool editable)
                           kAnnotInspectorShapeKind, kAnnotInspectorShapeDrawMode,
                           kAnnotInspectorArrowHead, kAnnotInspectorDash, kAnnotInspectorFontName,
                           kAnnotInspectorFontPt, kAnnotInspectorMarkerDisplay, kAnnotInspectorLinkId,
-                          kAnnotInspectorWritingMode, kAnnotInspectorBackgroundAssist,
+                          kAnnotInspectorWritingMode, kAnnotInspectorBackgroundAssist, kAnnotInspectorTextGrid,
                           kAnnotInspectorMathKind, kAnnotInspectorApply }) {
         if (HWND control = GetDlgItem(hWnd, id)) EnableWindow(control, ctx->editable);
     }
@@ -539,7 +540,10 @@ bool ApplyAnnotInspectorAll(HWND hWnd, AnnotInspectorCtx* ctx, bool showValidati
             kAnnotInspectorWritingMode, static_cast<LPARAM>(after.writingMode)));
         after.backgroundAssistMode = static_cast<TextBackgroundAssistMode>(InspectorComboValue(hWnd,
             kAnnotInspectorBackgroundAssist, static_cast<LPARAM>(after.backgroundAssistMode)));
-        if (after.writingMode != g_annots[static_cast<size_t>(ctx->index)].writingMode)
+        if (after.type == Annotation::Type::TextBox)
+            after.textGrid = IsDlgButtonChecked(hWnd, kAnnotInspectorTextGrid) == BST_CHECKED;
+        if (after.writingMode != g_annots[static_cast<size_t>(ctx->index)].writingMode ||
+            after.textGrid != g_annots[static_cast<size_t>(ctx->index)].textGrid)
             after.textLines.clear();
     }
     if (after.type == Annotation::Type::MathBox) {
@@ -587,8 +591,10 @@ bool ApplyAnnotInspectorAll(HWND hWnd, AnnotInspectorCtx* ctx, bool showValidati
     after = *moved;
     if(after.type==Annotation::Type::Shape)after.shapeDrawMode=ShapeDrawModeForKind(after.shapeKind,after.shapeDrawMode);
     NormalizeOpenShapeStyle(after);
+    // Direction and the manuscript-paper grid both reflow the box.
     const bool writingModeChanged = after.type == Annotation::Type::TextBox &&
-        after.writingMode != g_annots[static_cast<size_t>(ctx->index)].writingMode;
+        (after.writingMode != g_annots[static_cast<size_t>(ctx->index)].writingMode ||
+         after.textGrid != g_annots[static_cast<size_t>(ctx->index)].textGrid);
     if (!UpdateAnnotationAtIndex(ctx->owner, ctx->index, after)) return false;
     if (writingModeChanged || pageChanged) {
         // Direction changes reflow the box. A second Apply must use those
@@ -749,8 +755,10 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         }
 
         if (hasFont) {
+            // TextBoxes have a third row for the manuscript-paper grid.
+            const int fontGroupH = ann.type == Annotation::Type::TextBox ? 130 : 100;
             CreateWindowExW(0, L"BUTTON", L"文字の設定", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-                            8, currY, 496, 100, hWnd, nullptr, g_hInst, nullptr);
+                            8, currY, 496, fontGroupH, hWnd, nullptr, g_hInst, nullptr);
             const std::wstring resolvedFontName = ann.fontName.empty() ? g_textFontName : ann.fontName;
             const double resolvedFontPt = ann.fontPt > 0.0 ? ann.fontPt : g_textFontPt;
             CreateWindowExW(0, L"STATIC", L"フォント:", WS_CHILD | WS_VISIBLE,
@@ -801,7 +809,14 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                     {L"ui.layout.9e92bd921717", TextBackgroundAssistMode::Inverted}})
                 AddInspectorComboItem(background, localization::Text(option.first).c_str(), static_cast<LPARAM>(option.second));
             SelectInspectorComboValue(background, static_cast<LPARAM>(ann.backgroundAssistMode));
-            currY += 100 + 10;
+            if (ann.type == Annotation::Type::TextBox) {
+                HWND grid = CreateWindowExW(0, L"BUTTON", localization::Text(L"annotation.inspector.text_grid").c_str(),
+                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                20, currY + 95, 300, 24, hWnd,
+                                reinterpret_cast<HMENU>(kAnnotInspectorTextGrid), g_hInst, nullptr);
+                SendMessageW(grid, BM_SETCHECK, ann.textGrid ? BST_CHECKED : BST_UNCHECKED, 0);
+            }
+            currY += fontGroupH + 10;
         }
 
         if (ann.type == Annotation::Type::MathBox) {

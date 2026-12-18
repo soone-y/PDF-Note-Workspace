@@ -168,4 +168,24 @@ std::vector<PdfPageSpec> ParsePdfPageSpec(const std::wstring& spec, int pageCoun
     return pages;
 }
 
+std::vector<PdfPageSpec> ParsePdfMergePages(std::wstring spec, int pageCount, bool annotations) {
+    bool hasNumber = false;
+    for (auto& ch : spec) {
+        if (ch >= L'０' && ch <= L'９') ch = static_cast<wchar_t>(L'0' + (ch - L'０'));
+        if (ch == L'～' || ch == L'〜' || ch == L'~' || ch == L'－') ch = L'-';
+        if (ch == L'、' || ch == L'，' || ch == L'/') ch = L',';
+        if (ch == L'　') ch = L' ';
+        if (ch >= L'0' && ch <= L'9') {
+            hasNumber = true;
+        } else if (ch == L',') {
+            if (!hasNumber) return {};
+            hasNumber = false;
+        } else if (ch != L'-' && !std::iswspace(ch)) {
+            return {};
+        }
+    }
+    if (!hasNumber) return {};
+    return ParsePdfPageSpec(spec, pageCount, annotations, nullptr);
+}
+
 } // namespace file_output

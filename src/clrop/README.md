@@ -38,7 +38,7 @@ v2でも、表示方式の省略値は注釈種別と項目ごとに異なる。
 - `pdf_id.page_size_rule` はページサイズ圧縮用の任意フィールド。`{default_pt:[w,h], exceptions:[[page,w,h],...]}` を持ち、既定サイズから外れるページだけを列挙する。
 - 保存時は `page_size_rule` のほうが短くなる場合にそれを優先し、読込時は `page_sizes_pt` / `page_size_rule` の両方を受ける。
 - item共通: `type`, `created`, `updated` (ISO8601), 配列順がZ順。
-  - `text` / `math`: `bbox:[x,y,w,h]`, `pt`, `font`, `background_assist_mode(optional: inherit|off|auto|inverted)`, `border`, `color`, `content`, `lines(optional)`。省略された旧データは `inherit` として読む。`writing_mode(optional: horizontal|vertical_rl)` は `text` のみ。
+  - `text` / `math`: `bbox:[x,y,w,h]`, `pt`, `font`, `background_assist_mode(optional: inherit|off|auto|inverted)`, `border`, `color`, `content`, `lines(optional)`。省略された旧データは `inherit` として読む。`writing_mode(optional: horizontal|vertical_rl)` は `text` のみ。`text_layout(optional: grid)` は `text` のみで、原稿用紙のマス目で並べることを示す。省略時と未知の値はフォント自身の字幅と行の高さで並べる（旧readerは無視する）。
   - `bbox_endpoints:[x1,y1,x2,y2]` は text / math / shape で書き出す任意のv1拡張。`bbox` は旧readerとの互換用に維持し、端点を差で復元すると精度を失う場合だけこのフィールドを優先する。旧ファイル、またはこの任意フィールドが不正なファイルは `bbox` から従来どおり復元する。
   - `marker-text`: `quads:[[x1,y1,...,x4,y4],...]`, `alpha`, `color`
   - `marker-free`: `path:[[x,y],...]`, `width`, `alpha`, `color`

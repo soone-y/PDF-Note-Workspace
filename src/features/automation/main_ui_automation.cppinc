@@ -2473,6 +2473,9 @@ static bool RunUiAutomationDeferredNoteInitialInputScenario(HWND owner, std::wst
             g_previewNote.clear();
             RefreshBottomPaneView();
         }
+        // Drafts typed above are listed while current; drop them with their
+        // discarded checkpoints so later scenarios see only real files.
+        RefreshCurrentSessionFiles();
         RefreshMainWindowUiState(owner);
     };
 
@@ -2616,6 +2619,344 @@ static bool RunUiAutomationDeferredNoteInitialInputScenario(HWND owner, std::wst
     return true;
 }
 
+// A note created by typing has no file until Save Work. Switching away and
+// creating another note must neither hide its text nor take its file name.
+static bool RunUiAutomationDeferredNoteSwitchSaveScenario(HWND owner, std::wstring* outError) {
+    if (!owner || g_currentSessionPath.empty() || !g_hNoteEdit || g_currentNotePath.empty()) {
+        if (outError) *outError = L"Deferred note switch automation requires an open session and note editor.";
+        return false;
+    }
+    if (!SaveNoteIfDirty(owner) || !file_output::DiscardAllStagedDiffs(owner)) {
+        if (outError) *outError = L"Failed to prepare a clean note before deferred-note switch automation.";
+        return false;
+    }
+    const std::wstring previousNotePath = g_currentNotePath;
+    const std::wstring previousNewNoteExtension = g_config.newNoteExtension;
+    const bool previousNoteNormalMode = g_noteNormalMode;
+    const bool previousSingleKeys = g_noteVimModeEnabled;
+    std::vector<std::wstring> createdFiles;
+    auto fail = [&](const wchar_t* message) {
+        (void)file_output::DiscardAllStagedDiffs(owner);
+        g_config.newNoteExtension = previousNewNoteExtension;
+        g_noteVimModeEnabled = previousSingleKeys;
+        g_noteNormalMode = previousNoteNormalMode;
+        LoadNoteFile(owner, previousNotePath);
+        SyncBottomPaneAfterNoteLoad(owner);
+        for (const auto& path : createdFiles) DeleteFileW(path.c_str());
+        RefreshCurrentSessionFiles();
+        RefreshMainWindowUiState(owner);
+        if (outError) *outError = message;
+        return false;
+    };
+    auto listedLabel = [](const std::wstring& path) -> std::wstring {
+        const auto key = NormalizePathKey(path);
+        for (size_t i = 0; i < g_noteFiles.size(); ++i) {
+            if (NormalizePathKey(g_noteFiles[i].path) != key) continue;
+            const LRESULT length = SendMessageW(g_hNoteList, LB_GETTEXTLEN, i, 0);
+            if (length == LB_ERR) return L"";
+            std::wstring label(static_cast<size_t>(length) + 1, L'\0');
+            SendMessageW(g_hNoteList, LB_GETTEXT, i, reinterpret_cast<LPARAM>(label.data()));
+            label.resize(static_cast<size_t>(length));
+            return label;
+        }
+        return L"";
+    };
+    const std::wstring unsavedMark = localization::Text(L"workspace.file_label.unsaved_new_note");
+
+    g_noteVimModeEnabled = false;
+    g_noteNormalMode = false;
+    g_config.newNoteExtension = L".clro";
+    ClearNoteEditorSilently(owner, L"");
+    g_previewNote.clear();
+    RefreshBottomPaneView();
+    RefreshMainWindowUiState(owner);
+
+    const std::wstring token = L"ui-automation-deferred-switch-keep";
+    for (wchar_t ch : token) SendMessageW(g_hNoteEdit, WM_CHAR, static_cast<WPARAM>(ch), 1);
+    const std::wstring deferredPath = g_currentNotePath;
+    std::error_code existsError;
+    if (deferredPath.empty() || std::filesystem::exists(deferredPath, existsError))
+        return fail(L"Typing without a note did not bind a new, not yet written note.");
+    createdFiles.push_back(deferredPath);
+
+    // The automatic creation is announced and listed as unsaved at once.
+    const std::wstring createdNotice = localization::Format(L"file_output.note.auto_created",
+        {{L"name", std::filesystem::path(deferredPath).filename().wstring()}});
+    HWND notice = FindUiAutomationSoftNoticeWindow();
+    if (!notice || !IsWindowVisible(notice)) return fail(L"Automatic note creation showed no notice.");
+    DismissSoftNotice(owner, createdNotice);
+    if (IsWindowVisible(notice)) return fail(L"Automatic note creation notice had unexpected text.");
+    if (listedLabel(deferredPath).find(unsavedMark) == std::wstring::npos)
+        return fail(L"The automatically created note was not listed as unsaved.");
+
+    // Switching away checkpoints the text; the list still offers the note.
+    if (!OpenNoteIfDifferent(owner, previousNotePath))
+        return fail(L"Cannot switch away from the automatically created note.");
+    if (file_output::FindLatestStagedNotePathFor(deferredPath).empty())
+        return fail(L"Switching away did not checkpoint the automatically created note.");
+    RefreshCurrentSessionFiles();
+    if (listedLabel(deferredPath).find(unsavedMark) == std::wstring::npos)
+        return fail(L"The unsaved new note disappeared from the list after a switch.");
+
+    // Create Note must not place an empty file at the unsaved note's path.
+    if (!file_output::IsNotePathReservedByUnsavedWork(deferredPath))
+        return fail(L"The unsaved new note's path was not reserved.");
+    CreateNewNoteWithExtensionInSession(owner, L".clro");
+    const std::wstring createdByButton = g_currentNotePath;
+    if (createdByButton != previousNotePath) createdFiles.push_back(createdByButton);
+    if (createdByButton == previousNotePath || createdByButton == deferredPath ||
+        std::filesystem::exists(deferredPath, existsError))
+        return fail(L"Create Note reused the unsaved new note's file name.");
+
+    // Reopening the listed note shows the typed text from its checkpoint.
+    if (!OpenNoteIfDifferent(owner, deferredPath) || FindNoteTextSnippetStart(token) < 0)
+        return fail(L"The unsaved new note did not reopen with its text.");
+
+    // Save Work writes the file and the list drops the unsaved mark.
+    if (!file_output::RunSaveAndIntegrateTransaction(owner))
+        return fail(L"Save Work failed for the automatically created note.");
+    std::string savedBytes;
+    if (!ReadUiAutomationFileBytes(deferredPath, &savedBytes) ||
+        savedBytes.find(WideToUTF8(token)) == std::string::npos)
+        return fail(L"Save Work did not write the automatically created note's text.");
+    const std::wstring savedLabel = listedLabel(deferredPath);
+    if (savedLabel.empty() || savedLabel.find(unsavedMark) != std::wstring::npos)
+        return fail(L"The saved note kept its unsaved mark.");
+
+    g_config.newNoteExtension = previousNewNoteExtension;
+    g_noteVimModeEnabled = previousSingleKeys;
+    g_noteNormalMode = previousNoteNormalMode;
+    if (!OpenNoteIfDifferent(owner, previousNotePath))
+        return fail(L"Cannot return to the original note after deferred-note switch automation.");
+    for (const auto& path : createdFiles) DeleteFileW(path.c_str());
+    RefreshCurrentSessionFiles();
+    RefreshMainWindowUiState(owner);
+    return true;
+}
+
+// Random sequences of the note operations a user mixes freely: typing with
+// and without a note, closing, switching, Create Note, clearing and Save Work.
+// After every step the typed text must still be somewhere (editor, checkpoint
+// or file), a note without a file must stay listed and must not be replaced by
+// an empty file, and Save Work must write every note and leave no checkpoint.
+// Seeds are fixed so a failure names a reproducible sequence.
+static bool RunUiAutomationRandomNoteOperationScenario(HWND owner, std::wstring* outError) {
+    if (!owner || g_currentSessionPath.empty() || !g_hNoteEdit || g_currentNotePath.empty()) {
+        if (outError) *outError = L"Random note operation automation requires an open session and note editor.";
+        return false;
+    }
+    if (!SaveNoteIfDirty(owner) || !file_output::DiscardAllStagedDiffs(owner)) {
+        if (outError) *outError = L"Failed to prepare a clean note before random note operations.";
+        return false;
+    }
+    const std::wstring fixtureNote = g_currentNotePath;
+    const std::wstring previousNewNoteExtension = g_config.newNoteExtension;
+    const bool previousNoteNormalMode = g_noteNormalMode;
+    const bool previousSingleKeys = g_noteVimModeEnabled;
+    g_noteVimModeEnabled = false;
+    g_noteNormalMode = false;
+    g_config.newNoteExtension = L".clro";
+
+    struct ModelNote {
+        std::wstring path;
+        std::vector<std::wstring> tokens;  // typed text that must survive
+        bool fileExpected = false;         // a file exists (created, or written by Save Work)
+    };
+    std::vector<ModelNote> notes;
+    std::wstring history;
+    auto find = [&](const std::wstring& path) -> ModelNote* {
+        const auto key = NormalizePathKey(path);
+        for (auto& note : notes) {
+            if (NormalizePathKey(note.path) == key) return &note;
+        }
+        return nullptr;
+    };
+    auto cleanup = [&]() {
+        (void)file_output::DiscardAllStagedDiffs(owner);
+        g_config.newNoteExtension = previousNewNoteExtension;
+        g_noteVimModeEnabled = previousSingleKeys;
+        g_noteNormalMode = previousNoteNormalMode;
+        if (!OpenNoteIfDifferent(owner, fixtureNote)) {
+            LoadNoteFile(owner, fixtureNote);
+            SyncBottomPaneAfterNoteLoad(owner);
+        }
+        for (const auto& note : notes) DeleteFileW(note.path.c_str());
+        RefreshCurrentSessionFiles();
+        RefreshMainWindowUiState(owner);
+    };
+    auto fail = [&](uint32_t seed, int step, const std::wstring& message) {
+        const std::wstring detail = L"Random note operations seed=" + std::to_wstring(seed) +
+            L" step=" + std::to_wstring(step) + L": " + message + L" ops=" + history;
+        AppendUiAutomationTrace(L"automation:random_note_ops_failure " + detail);
+        cleanup();
+        if (outError) *outError = detail;
+        return false;
+    };
+    auto listed = [](const std::wstring& path) {
+        const auto key = NormalizePathKey(path);
+        return std::any_of(g_noteFiles.begin(), g_noteFiles.end(),
+                           [&](const FileEntry& entry) { return NormalizePathKey(entry.path) == key; });
+    };
+    // The bytes that currently hold a note's text, in the order the app reads them.
+    auto persistedText = [&](const ModelNote& note, std::string* out) {
+        out->clear();
+        if (NormalizePathKey(note.path) == NormalizePathKey(g_currentNotePath)) {
+            *out = WideToUTF8(GetNoteAutomationIndexingText());
+            return true;
+        }
+        const auto stage = file_output::FindLatestStagedNotePathFor(note.path);
+        std::wstring error;
+        if (!stage.empty()) return file_output::LoadResolvedStagedNoteBytes(note.path, stage, out, &error);
+        return ReadUiAutomationFileBytes(note.path, out);
+    };
+    auto checkInvariants = [&](std::wstring* problem) {
+        for (const auto& note : notes) {
+            std::error_code ec;
+            const bool exists = std::filesystem::exists(note.path, ec) && !ec;
+            if (!note.fileExpected && exists) {
+                *problem = L"a file appeared over a note that has never been saved: " + note.path;
+                return false;
+            }
+            if (note.tokens.empty()) continue;
+            if (!listed(note.path)) {
+                *problem = L"a note with typed text is not listed: " + note.path;
+                return false;
+            }
+            std::string bytes;
+            if (!persistedText(note, &bytes)) {
+                *problem = L"typed text has no editor, checkpoint or file: " + note.path;
+                return false;
+            }
+            for (const auto& token : note.tokens) {
+                if (bytes.find(WideToUTF8(token)) == std::string::npos) {
+                    *problem = L"typed text \"" + token + L"\" was lost from " + note.path;
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    enum class Op { Type, Close, SwitchNote, SwitchFixture, CreateNote, ClearAll, SaveWork, Refresh };
+    static constexpr Op kOps[] = {Op::Type, Op::Type, Op::Type, Op::Close, Op::SwitchNote, Op::SwitchNote,
+                                  Op::SwitchFixture, Op::CreateNote, Op::ClearAll, Op::SaveWork, Op::Refresh};
+    static constexpr uint32_t kSeeds[] = {0x1d2c3b4au, 0x5eedf00du, 0x00c0ffeeu};
+    static constexpr int kSteps = 28;
+    int executed = 0;
+    for (const uint32_t seed : kSeeds) {
+        uint32_t state = seed;
+        auto next = [&](uint32_t bound) {
+            state = state * 1664525u + 1013904223u;  // fixed LCG: same sequence on every compiler
+            return bound ? (state >> 8) % bound : 0u;
+        };
+        history.clear();
+        for (int step = 0; step < kSteps; ++step) {
+            const Op op = kOps[next(static_cast<uint32_t>(std::size(kOps)))];
+            ModelNote* current = g_currentNotePath.empty() ? nullptr : find(g_currentNotePath);
+            switch (op) {
+            case Op::Type: {
+                history += L"T";
+                if (!g_currentNotePath.empty() && !current &&
+                    !CloseFileDisplayFromContext(owner, true, g_currentNotePath))
+                    return fail(seed, step, L"cannot close the fixture note before typing");
+                const std::wstring token = L"zq" + std::to_wstring(seed % 97u) + L"s" + std::to_wstring(step) + L"x";
+                const size_t end = GetNoteAutomationIndexingText().size();
+                SendMessageW(g_hNoteEdit, EM_SETSEL, static_cast<WPARAM>(end), static_cast<LPARAM>(end));
+                for (wchar_t ch : L" " + token) SendMessageW(g_hNoteEdit, WM_CHAR, static_cast<WPARAM>(ch), 1);
+                if (g_currentNotePath.empty()) return fail(seed, step, L"typing did not bind a note");
+                current = find(g_currentNotePath);
+                if (!current) {
+                    std::error_code ec;
+                    if (std::filesystem::exists(g_currentNotePath, ec))
+                        return fail(seed, step, L"typing without a note opened an existing file");
+                    notes.push_back({g_currentNotePath, {}, false});
+                    current = &notes.back();
+                }
+                current->tokens.push_back(token);
+                if (FindNoteTextSnippetStart(token) < 0) return fail(seed, step, L"the editor rejected typed text");
+                break;
+            }
+            case Op::Close:
+                history += L"C";
+                if (!g_currentNotePath.empty() && !CloseFileDisplayFromContext(owner, true, g_currentNotePath))
+                    return fail(seed, step, L"closing the note display failed");
+                break;
+            case Op::SwitchNote: {
+                history += L"N";
+                std::vector<const ModelNote*> openable;
+                for (const auto& note : notes) {
+                    if (listed(note.path)) openable.push_back(&note);
+                }
+                if (openable.empty()) break;
+                const auto* target = openable[next(static_cast<uint32_t>(openable.size()))];
+                if (!OpenNoteIfDifferent(owner, target->path))
+                    return fail(seed, step, L"a listed note did not open: " + target->path);
+                break;
+            }
+            case Op::SwitchFixture:
+                history += L"F";
+                if (!OpenNoteIfDifferent(owner, fixtureNote))
+                    return fail(seed, step, L"the fixture note did not open");
+                break;
+            case Op::CreateNote: {
+                history += L"B";
+                if (!SaveNoteIfDirty(owner)) return fail(seed, step, L"checkpoint before Create Note failed");
+                const std::wstring before = g_currentNotePath;
+                CreateNewNoteWithExtensionInSession(owner, L".clro");
+                if (g_currentNotePath.empty() || g_currentNotePath == before)
+                    return fail(seed, step, L"Create Note did not open a new note");
+                if (find(g_currentNotePath))
+                    return fail(seed, step, L"Create Note reused a known note's name: " + g_currentNotePath);
+                notes.push_back({g_currentNotePath, {}, true});
+                break;
+            }
+            case Op::ClearAll:
+                history += L"X";
+                if (!current) break;
+                SendMessageW(g_hNoteEdit, EM_SETSEL, 0, -1);
+                SendMessageW(g_hNoteEdit, WM_CLEAR, 0, 0);
+                current->tokens.clear();
+                break;
+            case Op::SaveWork:
+                history += L"S";
+                if (!file_output::RunSaveAndIntegrateTransaction(owner))
+                    return fail(seed, step, L"Save Work failed");
+                for (auto& note : notes) {
+                    if (!note.tokens.empty()) note.fileExpected = true;
+                    if (!file_output::FindLatestStagedNotePathFor(note.path).empty())
+                        return fail(seed, step, L"Save Work left a checkpoint for " + note.path);
+                    std::string bytes;
+                    for (const auto& token : note.tokens) {
+                        if (!ReadUiAutomationFileBytes(note.path, &bytes) ||
+                            bytes.find(WideToUTF8(token)) == std::string::npos)
+                            return fail(seed, step, L"Save Work did not write \"" + token + L"\" to " + note.path);
+                    }
+                }
+                break;
+            case Op::Refresh:
+                history += L"R";
+                RefreshCurrentSessionFiles();
+                break;
+            }
+            std::wstring problem;
+            if (!checkInvariants(&problem)) return fail(seed, step, problem);
+            ++executed;
+        }
+        // End every sequence like a user leaving work: Save Work keeps all text.
+        history += L"S";
+        if (!file_output::RunSaveAndIntegrateTransaction(owner)) return fail(seed, kSteps, L"final Save Work failed");
+        for (auto& note : notes) {
+            if (!note.tokens.empty()) note.fileExpected = true;
+        }
+        std::wstring problem;
+        if (!checkInvariants(&problem)) return fail(seed, kSteps, problem);
+    }
+    cleanup();
+    AppendUiAutomationTrace(L"automation:random_note_ops_ok seeds=" + std::to_wstring(std::size(kSeeds)) +
+                            L" steps=" + std::to_wstring(executed));
+    return true;
+}
+
 static bool RunUiAutomationExistingNoteRenderModeSaveScenario(HWND owner, std::wstring* outError) {
     if (!owner || g_currentNotePath.empty() || !g_hNoteEdit) {
         if (outError) *outError = L"Existing note render-mode save automation requires an open note editor.";
@@ -2743,6 +3084,8 @@ static bool RunUiAutomationPdfActiveEditSaveScenario(HWND owner, std::wstring* o
     g_textBoxReadableBackgroundInverted = true;
 
     g_pdf.editingText = true;
+    // The box's own mode is what an active-edit save must stage.
+    g_pdf.editBackgroundAssistMode = TextBackgroundAssistMode::Inverted;
     g_pdf.editPage = 0;
     g_pdf.editX1 = left;
     g_pdf.editX2 = right;
@@ -2854,7 +3197,11 @@ static bool RunUiAutomationPdfTextboxReeditFontScenario(HWND owner, std::wstring
     trace.clear();
     const bool pageTargetValid = RunAnnotationPageTargetProbe(owner, output.wstring(), &trace, outError);
     AppendUiAutomationTrace(trace);
-    return pageTargetValid;
+    if (!pageTargetValid) return false;
+    trace.clear();
+    const bool fontShortcutValid = RunPdfTextBoxFontShortcutProbe(owner, &trace, outError);
+    AppendUiAutomationTrace(trace);
+    return fontShortcutValid;
 }
 
 static bool RunUiAutomationPdfTextboxUndoRedoScenario(HWND owner, std::wstring* outError) {
@@ -3263,6 +3610,10 @@ bool SelectAnnotToolModeForAutomation(HWND owner, ToolMode mode, bool cycleOptio
 
 bool SelectLastShapeToolInGroupForAutomation(HWND owner, ToolMode group) {
     return SelectLastShapeToolInGroup(owner, group);
+}
+
+void DispatchAnnotToolShortcutForAutomation(HWND owner, const AnnotToolShortcutBinding& binding) {
+    main_automation::DispatchAnnotToolShortcutBinding(owner, binding);
 }
 
 static bool RunUiAutomationFreehandAndAnnotationHistoryScenario(HWND owner, std::wstring* outError) {
@@ -8927,6 +9278,15 @@ bool RunUiAutomationScenarios(HWND owner, std::wstring* outError) {
         return false;
     }
     AppendUiAutomationTrace(L"automation:deferred_note_initial_input_ok");
+    if (!RunUiAutomationDeferredNoteSwitchSaveScenario(owner, outError)) {
+        AppendUiAutomationTrace(L"automation:deferred_note_switch_save_failed");
+        return false;
+    }
+    AppendUiAutomationTrace(L"automation:deferred_note_switch_save_ok");
+    if (!RunUiAutomationRandomNoteOperationScenario(owner, outError)) {
+        AppendUiAutomationTrace(L"automation:random_note_ops_failed");
+        return false;
+    }
     if (!RunUiAutomationExistingNoteRenderModeSaveScenario(owner, outError)) {
         AppendUiAutomationTrace(L"automation:existing_note_render_mode_save_failed");
         return false;

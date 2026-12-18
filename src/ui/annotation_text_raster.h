@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/text_grid.h"
 #include "ui/quarter_turn_bitmap.h"
 #include "ui/vertical_text_gdi.h"
 #include <algorithm>
@@ -14,12 +15,20 @@
 // settings or changes annotation geometry. The caller owns the returned bitmap.
 namespace annotation_text {
 inline constexpr double kRasterDpi = 576.0;
-inline constexpr int kPad = 24; // Main editor's 4 px at 96 DPI.
+inline constexpr int kPad = 24; // Main editor's 4 px at 96 DPI: full padding from 12 pt up.
+inline constexpr int kMinPad = 8; // 1 pt: the smallest padding of very small text.
 inline constexpr int kWrapEpsilon = 1;
 inline constexpr int kGlyphOverhangPad = 2;
 
+// Same manuscript-paper rule as vertical text: these marks stay at the line end.
 [[nodiscard]] inline bool IsHangingPunctuation(wchar_t ch) {
-    return ch == L'\u3001' || ch == L'\u3002';
+    return vertical_text::HangsAtLineEnd(ch);
+}
+
+// Japanese breaks between any two characters, so it never backs up to a space.
+[[nodiscard]] inline bool BreaksAnywhere(wchar_t ch) {
+    return (ch >= 0x2e80 && ch <= 0x9fff) || (ch >= 0xf900 && ch <= 0xfaff) ||
+        (ch >= 0xff00 && ch <= 0xffef) || (ch >= 0xd800 && ch <= 0xdfff);
 }
 
 [[nodiscard]] inline size_t MeasuredLineEnd(std::wstring_view text, const std::vector<int>& widths,
@@ -30,8 +39,10 @@ inline constexpr int kGlyphOverhangPad = 2;
     for (size_t i = start; i < text.size(); ++i) {
         if (widths[i] - base > width + kWrapEpsilon) {
             // Keep punctuation on the line it immediately follows, even if an earlier space
-            // would normally be preferred as a wrap point.
-            if (!IsHangingPunctuation(text[i]) && lastSpace > start) end = lastSpace;
+            // would normally be preferred as a wrap point. Japanese breaks right here too;
+            // only Latin words back up to the last space.
+            const bool japanese = BreaksAnywhere(text[i]) || (i > start && BreaksAnywhere(text[i - 1]));
+            if (!IsHangingPunctuation(text[i]) && !japanese && lastSpace > start) end = lastSpace;
             break;
         }
         end = i + 1;
@@ -40,7 +51,8 @@ inline constexpr int kGlyphOverhangPad = 2;
     end = std::max(start + 1, end);
     size_t next = end;
     while (next < text.size() && (text[next] == L' ' || text[next] == L'\t')) ++next;
-    while (next < text.size() && IsHangingPunctuation(text[next])) end = ++next;
+    for (size_t hung = 0; hung < vertical_text::kMaxHangingMarks && next < text.size() &&
+         IsHangingPunctuation(text[next]); ++hung) end = ++next;
     return end;
 }
 
@@ -51,6 +63,63 @@ inline constexpr int kGlyphOverhangPad = 2;
 [[nodiscard]] inline int FontHeight(double pt) {
     if (!std::isfinite(pt) || pt<=0 || pt*kRasterDpi/72.0>100000) return 0;
     return std::max(1, static_cast<int>(std::lround(pt * kRasterDpi / 72.0)));
+}
+
+// Inner padding in raster px for a font height in raster px. Text from 12 pt up
+// keeps kPad; smaller text gets a quarter of its height (at least kMinPad), so
+// the frame stays tight around it. The editor, the reader and export all use
+// this, so every surface places the text at the same position.
+[[nodiscard]] inline int PadForFontHeight(int fontPx) {
+    if (fontPx <= 0) return kPad;
+    return std::clamp((fontPx + 2) / 4, kMinPad, kPad);
+}
+
+[[nodiscard]] inline int PadForFontPt(double pt) {
+    return PadForFontHeight(FontHeight(pt));
+}
+
+[[nodiscard]] inline double PadPtForFontPt(double pt) {
+    return PadForFontPt(pt) * 72.0 / kRasterDpi;
+}
+
+using text_grid::GridLinePitch; using text_grid::LinePitch;
+using text_grid::RowPitch; using text_grid::GlyphTopInLine;
+// Full-width characters take one grid square; a half-width space takes half.
+[[nodiscard]] inline bool IsGridCell(wchar_t ch) {
+    return (ch >= 0x1100 && ch <= 0x115f) || (ch >= 0x2e80 && ch <= 0x303e) ||
+        (ch >= 0x3041 && ch <= 0x33ff) || (ch >= 0x3400 && ch <= 0x4dbf) ||
+        (ch >= 0x4e00 && ch <= 0x9fff) || (ch >= 0xa000 && ch <= 0xa4cf) ||
+        (ch >= 0xac00 && ch <= 0xd7a3) || (ch >= 0xd800 && ch <= 0xdbff) ||
+        (ch >= 0xf900 && ch <= 0xfaff) || (ch >= 0xfe30 && ch <= 0xfe4f) ||
+        (ch >= 0xff00 && ch <= 0xff60) || (ch >= 0xffe0 && ch <= 0xffe6);
+}
+// Turns cumulative natural advances into grid cells. With offsets, also gives
+// how far each glyph sits inside its cell so that it is centred there.
+inline void ApplyGrid(std::wstring_view text, std::vector<int>& cumulative, int em,
+                      std::vector<int>* offsets = nullptr) {
+    if (em <= 0 || cumulative.size() != text.size()) return;
+    if (offsets) offsets->assign(text.size(), 0);
+    int natural = 0, cells = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const int own = cumulative[i] - natural;
+        natural = cumulative[i];
+        const bool pair = text[i] >= 0xd800 && text[i] <= 0xdbff && i + 1 < text.size() &&
+            text[i + 1] >= 0xdc00 && text[i + 1] <= 0xdfff;
+        if (IsGridCell(text[i])) {
+            const int width = pair ? own + (cumulative[i + 1] - cumulative[i]) : own;
+            if (offsets) (*offsets)[i] = (em - width) / 2;
+            cells += em;
+            cumulative[i] = cells;
+            if (pair) { natural = cumulative[i + 1]; cumulative[++i] = cells; }
+        } else if (text[i] == L' ') {
+            // Two half-width spaces fill one square, as on manuscript paper.
+            cells += em / 2;
+            cumulative[i] = cells;
+        } else {
+            cells += own;
+            cumulative[i] = cells;
+        }
+    }
 }
 
 inline int IdeographicWidth(HDC dc) {
@@ -70,12 +139,15 @@ inline void AdjustSpaces(std::wstring_view text, std::vector<int>& widths, int i
     }
 }
 
-inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideographic, int available) {
+inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideographic, int available,
+                     int gridEm = 0) {
     if (line.empty()) return;
     std::vector<int> advances(line.size()); SIZE size{};
     if (GetTextExtentExPointW(dc, line.data(), static_cast<int>(line.size()),
                              std::numeric_limits<int>::max(), nullptr, advances.data(), &size)) {
-        AdjustSpaces(line, advances, ideographic);
+        std::vector<int> offsets;
+        if (gridEm > 0) ApplyGrid(line, advances, gridEm, &offsets);
+        else AdjustSpaces(line, advances, ideographic);
         const int naturalWidth = advances.back();
         const int fittedWidth = FittedLineWidth(line, naturalWidth, available);
         int saved = 0;
@@ -91,16 +163,21 @@ inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideograph
                 }
             }
         }
-        int previous = 0;
-        for (auto& advance : advances) { const int current = advance; advance -= previous; previous = current; }
-        ExtTextOutW(dc, x, y, 0, nullptr, line.data(), static_cast<UINT>(line.size()), advances.data());
+        // Each glyph starts at its cell plus its offset inside the cell (zero
+        // without the grid); ExtTextOut takes the distances between those origins.
+        std::vector<int> origins(advances.size());
+        for (size_t i = 0; i < advances.size(); ++i)
+            origins[i] = (i ? advances[i - 1] : 0) + (offsets.empty() ? 0 : offsets[i]);
+        for (size_t i = 0; i < advances.size(); ++i)
+            advances[i] = (i + 1 < origins.size() ? origins[i + 1] : advances.back()) - origins[i];
+        ExtTextOutW(dc, x + origins.front(), y, 0, nullptr, line.data(), static_cast<UINT>(line.size()), advances.data());
         if (saved) RestoreDC(dc, saved);
     } else TextOutW(dc, x, y, line.data(), static_cast<int>(line.size()));
 }
 
 // Legacy sidecars can omit saved lines. Match the editor's measured wrapping,
 // including its one-pixel tolerance and full-width space advances.
-[[nodiscard]] inline std::wstring Wrap(HDC dc, const std::wstring& text, int width) {
+[[nodiscard]] inline std::wstring Wrap(HDC dc, const std::wstring& text, int width, int gridEm = 0) {
     std::wstring result;
     const int ideographic = IdeographicWidth(dc);
     size_t paragraph = 0;
@@ -118,7 +195,8 @@ inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideograph
             std::vector<int> widths(line.size()); SIZE size{};
             if (!GetTextExtentExPointW(dc,line.data(),static_cast<int>(line.size()),
                     std::numeric_limits<int>::max(),nullptr,widths.data(),&size)) return text;
-            AdjustSpaces(line,widths,ideographic);
+            if (gridEm > 0) ApplyGrid(line,widths,gridEm);
+            else AdjustSpaces(line,widths,ideographic);
             size_t start=0;
             while (start<line.size()) {
                 const size_t best = MeasuredLineEnd(line, widths, start, width);
@@ -134,7 +212,7 @@ inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideograph
 
 [[nodiscard]] inline HBITMAP BuildMask(HDC reference, double widthPt, double heightPt,
     int fontPx, const std::wstring& face, const std::wstring& text,
-    int turns, bool vertical, bool savedLines, int* outputWidth, int* outputHeight) {
+    int turns, bool vertical, bool savedLines, int* outputWidth, int* outputHeight, bool grid = false) {
     if (!reference || !outputWidth || !outputHeight || fontPx<=0 || fontPx>100000 ||
         !std::isfinite(widthPt) || !std::isfinite(heightPt) || widthPt<=0 || heightPt<=0) return nullptr;
     const double scaledW=widthPt*kRasterDpi/72.0, scaledH=heightPt*kRasterDpi/72.0;
@@ -160,19 +238,24 @@ inline void DrawLine(HDC dc, int x, int y, std::wstring_view line, int ideograph
     SetBkMode(dc,TRANSPARENT); SetTextColor(dc,RGB(255,255,255));
     TEXTMETRICW metrics{}; GetTextMetricsW(dc,&metrics);
     const int lineHeight=std::max(1,static_cast<int>(metrics.tmHeight));
+    const int gridEm=grid ? fontPx : 0;
+    const int linePitch=LinePitch(lineHeight,gridEm);
+    const int pad=PadForFontHeight(fontPx);
     try {
-    const auto renderText=vertical || savedLines ? text : Wrap(dc,text,std::max(1,width-kPad*2));
+    const auto renderText=vertical || savedLines ? text : Wrap(dc,text,std::max(1,width-pad*2),gridEm);
     if (vertical) {
-        vertical_text::Draw(dc,RECT{kPad,kPad,width-kPad,height-kPad},renderText,lineHeight);
+        vertical_text::Draw(dc,RECT{pad,pad,width-pad,height-pad},renderText,
+                            RowPitch(lineHeight,gridEm),linePitch);
     } else {
         const int ideographic=IdeographicWidth(dc);
-        size_t start=0; int y=kPad;
-        while (start<=renderText.size() && y<height-kPad) {
+        size_t start=0; int y=pad;
+        while (start<=renderText.size() && y<height-pad) {
             const size_t newline=renderText.find(L'\n',start);
             const size_t end=newline==std::wstring::npos ? renderText.size() : newline;
-            DrawLine(dc,kPad,y,std::wstring_view(renderText).substr(start,end-start),ideographic,
-                     width-kPad-kGlyphOverhangPad);
-            y+=lineHeight;
+            DrawLine(dc,pad,y+GlyphTopInLine(lineHeight,gridEm),
+                     std::wstring_view(renderText).substr(start,end-start),ideographic,
+                     width-pad-kGlyphOverhangPad,gridEm);
+            y+=linePitch;
             if (newline==std::wstring::npos) break;
             start=newline+1;
         }

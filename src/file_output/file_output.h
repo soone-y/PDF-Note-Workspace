@@ -127,6 +127,12 @@ bool SaveNoteFile(HWND owner);
 // This does NOT overwrite the original note/.clrop; integration is done via IntegrateStaged*.
 [[nodiscard]] bool SaveNoteIfDirty(HWND owner);
 bool EnsureCurrentNotePathForStage(HWND owner);
+// True when a new note file must not be created at this path: an unsaved
+// checkpoint or the current editor already owns it.
+[[nodiscard]] bool IsNotePathReservedByUnsavedWork(const std::filesystem::path& candidate);
+// Notes under root whose file does not exist yet but whose text is protected
+// (a checkpoint, or the current editor). Save Work creates their files.
+[[nodiscard]] std::vector<std::wstring> ListUnsavedNewNotePathsUnder(const std::filesystem::path& root);
 [[nodiscard]] bool SaveAnnotationsIfDirty(HWND owner);
 // Preserve editable state during WM_ENDSESSION. This only writes recoverable
 // stage data; it never integrates into the original files or presents UI.
@@ -166,6 +172,8 @@ struct BackgroundSaveCompletion {
 };
 SaveTransactionStartResult StartBackgroundSaveAndIntegrateTransaction(HWND owner);
 BackgroundSaveCompletion CompleteBackgroundSaveAndIntegrateTransaction(HWND owner, void* rawResult);
+// UI thread, after the last integration pass and again after modal destination prompts.
+[[nodiscard]] bool IsExportStateStable(std::uint64_t expectedRevision);
 bool HasAnyStagedDiffs();
 bool HasPendingOrStagedDiffsUnderPath(const std::filesystem::path& root);
 bool DiscardAllStagedDiffs(HWND owner);
@@ -211,14 +219,14 @@ bool DeleteBackupMeta(const std::filesystem::path& backupMetaPath, std::wstring*
 std::filesystem::path BackupMetaDestination(const std::filesystem::path& backupMetaPath);
 
 // PDF export helpers.
-// A reservation binds its options and annotations to one original file version.
-// Sources are reopened read-only on execution, so the queue owns no open files.
+// Merge inputs identify a particular version of a PDF, reopened read-only at export.
 struct ReservedPdfSource {
     std::wstring path;
     BY_HANDLE_FILE_INFORMATION identity{};
-    std::vector<Annotation> annotations;
 };
-[[nodiscard]] std::shared_ptr<const ReservedPdfSource> CaptureReservedPdfSource();
+// Capture the original file version and page count only, before integration.
+[[nodiscard]] std::shared_ptr<const ReservedPdfSource> CaptureReservedPdfFile(
+    const std::filesystem::path& pdf, int& pageCount, std::wstring& error);
 
 // Each segment has independent settings. A null source means the current PDF.
 struct PdfExportPart {
@@ -259,10 +267,6 @@ bool ExportPdfPagePng(HWND owner, int pageIndex, const std::wstring& outPath, Pd
 bool ExportPdfPagePng(HWND owner, int pageIndex, PdfPngStyle style, bool includeAnnotations, int outWidthPx, int outHeightPx,
                       std::wstring* outSavedPath = nullptr);
 bool ExportPdfPagePng(HWND owner, int pageIndex, const std::wstring& outPath, PdfPngStyle style, bool includeAnnotations, int outWidthPx, int outHeightPx);
-[[nodiscard]] bool ExportPdfPagePng(HWND owner, const ReservedPdfSource& source, int pageIndex,
-                                    const std::wstring& outPath, PdfPngStyle style,
-                                    bool includeAnnotations, int outWidthPx, int outHeightPx);
-
 // Create a new one-page PDF from a PNG/JPEG without modifying the source image.
 // The source pixels and physical DPI determine the PDF page content and size.
 bool ConvertImageToPdf(HWND owner, const std::wstring& imagePath, std::wstring* outPath = nullptr);

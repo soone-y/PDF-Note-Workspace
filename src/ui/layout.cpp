@@ -17,6 +17,59 @@ namespace {
 
 constexpr int kCollapsedLeftPaneWidth = 32;
 double s_pdfListRatio = 0.5;
+
+// Main horizontal split (g_topHeight) follows client-height changes by the
+// ratio the user last chose. The ratio lives only in memory: the saved
+// topHeight keeps its pixel meaning, so the config format stays unchanged.
+struct TopSplitTracking {
+    double ratio{-1.0};   // topHeight / (client height - band); < 0 = unset
+    int appliedTop{-1};   // topHeight written back by the last apply
+    int appliedHeight{};  // client height of the last apply
+    int normalHeight{};   // client height while the window was last neither minimized nor maximized
+};
+TopSplitTracking s_topSplit{};
+
+int TopSplitAvailable(int clientHeight, int split) {
+    return std::max(0, clientHeight - split);
+}
+
+// Keep both the top and bottom panes visible. Below twice the normal minimum
+// both sides shrink together instead of the bottom pane collapsing to zero.
+int ClampTopHeightForAvailable(int topHeight, int available) {
+    const int minPane = std::min(kMinPane, available / 3);
+    return std::clamp(topHeight, minPane, std::max(minPane, available - minPane));
+}
+
+// A topHeight that differs from the last applied one was set by the user
+// (drag, reset, config load) and is taken as is. Otherwise a client-height
+// change rescales the remembered ratio, which also restores the user's
+// position after a temporary clamp in a very low window.
+int ResolveTopHeight(int topHeight, int clientHeight, int split) {
+    const TopSplitTracking& t = s_topSplit;
+    if (t.ratio < 0.0 || topHeight != t.appliedTop || t.appliedHeight <= 0 ||
+        clientHeight == t.appliedHeight) {
+        return topHeight;
+    }
+    const int available = TopSplitAvailable(clientHeight, split);
+    if (available <= 0) return topHeight;
+    return static_cast<int>(t.ratio * available + 0.5);
+}
+
+void RememberTopHeight(HWND hWnd, int requestedTop, int appliedTop, int clientHeight, int split) {
+    const int available = TopSplitAvailable(clientHeight, split);
+    if (available <= 0) return;
+    TopSplitTracking& t = s_topSplit;
+    const bool userChose = t.ratio < 0.0 || requestedTop != t.appliedTop || t.appliedHeight <= 0;
+    if (userChose) {
+        t.ratio = std::clamp(static_cast<double>(appliedTop) / available, 0.0, 1.0);
+    }
+    t.appliedTop = appliedTop;
+    t.appliedHeight = clientHeight;
+    if (hWnd && !IsIconic(hWnd) && !IsZoomed(hWnd)) {
+        t.normalHeight = clientHeight;
+    }
+}
+
 // Shared by toolbar height reservation and actual annotation-list placement.
 const int panelPad = 8;
 const int panelRowH = 24;
@@ -156,6 +209,23 @@ static void RedrawChangedLayout(HWND hWnd, const LayoutApplyResult& result,
 int SplitBandThickness() {
     // Keep the same visual thickness as the old overlay splitter (kSplitGrip*2).
     return kSplitGrip * 2;
+}
+
+int ClampTopHeight(int topHeight, int clientHeight) {
+    return ClampTopHeightForAvailable(topHeight, TopSplitAvailable(clientHeight, SplitBandThickness()));
+}
+
+int TopHeightForSavedWindow() {
+    const TopSplitTracking& t = s_topSplit;
+    if (t.ratio < 0.0 || t.normalHeight <= 0 || t.appliedTop != g_topHeight ||
+        t.normalHeight == t.appliedHeight) {
+        return g_topHeight;
+    }
+    // While maximized, save the split for the restored window size that is
+    // saved alongside it, so the next start keeps the same proportions.
+    const int available = TopSplitAvailable(t.normalHeight, SplitBandThickness());
+    if (available <= 0) return g_topHeight;
+    return ClampTopHeightForAvailable(static_cast<int>(t.ratio * available + 0.5), available);
 }
 
 int ClampPdfListHeight(int pdfHeight, int listsHeight) {
@@ -311,6 +381,7 @@ static int LayoutAnnotToolbar(int baseX, int baseY, int areaW, PlaceFn place) {
         if (g_toolMode == ToolMode::TextBox) {
             y += sectionGap - rowGap;
             placeFull(g_hChkTextVertical, comboH);
+            placeFull(g_hChkTextGrid, comboH);
             placeFull(g_hChkTextReadableBackground, comboH);
             const int indent = 18;
             const int optionW = std::max(0, w - indent);
@@ -468,11 +539,18 @@ static LayoutCalc ComputeLayout(HWND hWnd, LayoutState inState, bool forApply) {
     int maxRight = c.cw - c.leftW - kMinPane - c.split * 2;
     c.state.rightWidth = ClampInt(c.state.rightWidth, kMinPane, std::max(kMinPane, maxRight));
 
-    int maxTop = c.ch - c.split - kMinPane;
-    c.state.topHeight = ClampInt(c.state.topHeight, kMinPane, std::max(kMinPane, maxTop));
+    const int requestedTop = c.state.topHeight;
+    const int topAvailable = TopSplitAvailable(c.ch, c.split);
+    c.topH = ClampTopHeightForAvailable(ResolveTopHeight(requestedTop, c.ch, c.split), topAvailable);
+    if (topAvailable > 0) {
+        c.state.topHeight = c.topH;
+        if (forApply) {
+            RememberTopHeight(hWnd, requestedTop, c.topH, c.ch, c.split);
+        }
+    }
+    // With no client area (minimized), keep the user's split untouched.
 
     c.rightW = c.state.rightWidth;
-    c.topH = c.state.topHeight;
     c.bottomY = c.topH + c.split;
     c.bottomH = std::max(0, c.ch - c.bottomY);
 
@@ -542,10 +620,12 @@ static LayoutCalc ComputeLayout(HWND hWnd, LayoutState inState, bool forApply) {
     }
     c.toolbarContentH = toolbarH;
 
-    if (forApply) {
+    if (forApply && topAvailable > 0) {
         // Apply only the current user-selected state. A layout refresh must not
         // rescale split positions and make boundaries drift when the client
-        // size changes transiently (for example, after a frame update).
+        // size changes transiently (for example, after a frame update). The
+        // main horizontal split is the exception: it follows the client
+        // height by the remembered ratio, which never drifts by itself.
         SetLayoutState(c.state);
     }
     return c;
@@ -894,6 +974,7 @@ LayoutApplyResult ApplyLayout(HWND hWnd, LayoutPass pass) {
     hideToolbarOptionIfUnused(g_hRadioTextReadableBackgroundInverted);
     hideToolbarOptionIfUnused(g_hChkTextAutoWrap);
     hideToolbarOptionIfUnused(g_hChkTextVertical);
+    hideToolbarOptionIfUnused(g_hChkTextGrid);
     hideToolbarOptionIfUnused(g_hChkPanMouseWheelZoom);
     hideToolbarOptionIfUnused(g_hComboWidth);
     hideToolbarOptionIfUnused(g_hComboMarkerAlpha);

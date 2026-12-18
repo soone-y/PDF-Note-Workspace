@@ -27,4 +27,8 @@ struct PdfPageSpec {
 [[nodiscard]] std::vector<PdfPageSpec> ParsePdfPageSpec(const std::wstring& spec, int pageCount,
                                                      bool defaultAnnot, std::wstring* err);
 
+// The merge editor accepts page numbers and ranges only. The single annotation
+// checkbox applies to every source. An empty result rejects the entire row.
+[[nodiscard]] std::vector<PdfPageSpec> ParsePdfMergePages(std::wstring spec, int pageCount, bool annotations);
+
 } // namespace file_output

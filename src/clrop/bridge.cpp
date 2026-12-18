@@ -256,6 +256,7 @@ clrop::Item MakeTextFromAnnot(const Annotation& a) {
     item.pt = (a.fontPt > 0) ? a.fontPt : 12.0;
     item.font = a.fontName;
     item.writingMode = TextWritingModeToClrop(a.writingMode);
+    if (a.textGrid) item.textLayout = "grid";
     item.contentRotation = a.contentRotation * 90;
     item.backgroundAssistMode = TextBackgroundAssistModeToClrop(a.backgroundAssistMode);
     item.content = a.text;
@@ -269,6 +270,7 @@ clrop::Item MakeMathFromAnnot(const Annotation& a) {
     clrop::Item item = MakeTextFromAnnot(a);
     item.kind = clrop::Item::Kind::Math;
     item.writingMode.clear();
+    item.textLayout.clear();
     item.mathKind = (a.mathKind == MathKind::Markup) ? "markup" : "latex";
     return item;
 }
@@ -338,7 +340,7 @@ clrop::Item MakeShapeFromAnnot(const Annotation& a) {
     item.bboxEndpoints = std::array<double, 4>{ a.x1, a.y1, a.x2, a.y2 };
     item.shapeAngle = a.shapeAngle;
     item.shapeKind = WideToUTF8(ShapeKindToString(a.shapeKind));
-    if(ShapeKindIsOpen(a.shapeKind))item.dash=a.dash;
+    item.dash = a.dash;
     item.shapeDrawMode = WideToUTF8(ShapeDrawModeToString(ShapeDrawModeForKind(a.shapeKind,a.shapeDrawMode)));
     if (a.shapeKind == ShapeKind::RotatedEllipse) item.shapeRotation = std::isfinite(a.shapeRotation) ? a.shapeRotation : kDefaultRotatedEllipseAngleRad;
     item.created = IsoNow();
@@ -444,6 +446,8 @@ Annotation TextFromItem(const clrop::Item& item, int page) {
     a.text = item.content;
     a.textLines = item.lines;
     a.writingMode = TextWritingModeFromClrop(item.writingMode);
+    // An unknown layout from a newer version falls back to the font's own spacing.
+    a.textGrid = item.textLayout == "grid";
     a.contentRotation = item.contentRotation / 90;
     TextBackgroundAssistModeFromClrop(item.backgroundAssistMode, &a.backgroundAssistMode);
     return a;
@@ -453,6 +457,7 @@ Annotation MathFromItem(const clrop::Item& item, int page) {
     Annotation a = TextFromItem(item, page);
     a.type = Annotation::Type::MathBox;
     a.writingMode = TextWritingMode::Horizontal;
+    a.textGrid = false;
     a.mathKind = (item.mathKind == "markup") ? MathKind::Markup : MathKind::Latex;
     return a;
 }
@@ -519,7 +524,7 @@ Annotation ShapeFromItem(const clrop::Item& item, int page) {
     a.width = item.width;
     a.shapeAngle = item.shapeAngle;
     a.shapeKind = ParseShapeKind(UTF8ToWide(item.shapeKind));
-    if(ShapeKindIsOpen(a.shapeKind))a.dash=item.dash;
+    a.dash = item.dash;
     a.shapeDrawMode = ParseShapeDrawMode(UTF8ToWide(item.shapeDrawMode));
     NormalizeOpenShapeStyle(a);
     if (item.shapeRotation && std::isfinite(*item.shapeRotation)) {

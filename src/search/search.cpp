@@ -149,7 +149,7 @@ struct SearchUiStrings {
     std::wstring metaCurrent;
 };
 
-static SearchUiStrings GetSearchUiStrings() {
+static SearchUiStrings BuildSearchUiStrings(bool studentMode) {
     const auto text = [](const wchar_t* id) { return localization::Text(id); };
     SearchUiStrings s{
         text(L"search.ui.title"), text(L"search.ui.query_label"), text(L"search.ui.query_hint"), text(L"search.ui.query_cue"),
@@ -166,7 +166,7 @@ static SearchUiStrings GetSearchUiStrings() {
         text(L"search.ui.no_results"), text(L"search.ui.tag_note"), text(L"search.ui.tag_pdf"), text(L"search.ui.tag_annot"),
         text(L"search.ui.tag_path"), text(L"search.ui.meta_line"), text(L"search.ui.meta_page"), text(L"search.ui.meta_hits"), text(L"search.ui.meta_current")
     };
-    if (g_config.studentMode) {
+    if (studentMode) {
         s.ranges = { text(L"search.ui.range_lecture"), text(L"search.ui.range_session"), text(L"search.ui.range_workspace") };
         s.includeTempExternalLabel = text(L"search.ui.include_external_lecture");
     } else {
@@ -175,6 +175,17 @@ static SearchUiStrings GetSearchUiStrings() {
     }
     s.ranges.push_back(text(L"search.ui.range_folders"));
     return s;
+}
+
+// The locale is fixed per binary. Avoid repeating the catalog lookups on
+// every result paint and spending the search tick budget on unchanged labels.
+static const SearchUiStrings& GetSearchUiStrings() {
+    if (g_config.studentMode) {
+        static const auto student = BuildSearchUiStrings(true);
+        return student;
+    }
+    static const auto general = BuildSearchUiStrings(false);
+    return general;
 }
 
 enum class SearchResultKind { Info, NoteLine, PdfPage, Annot, Path };
@@ -200,6 +211,7 @@ struct SearchResultItem {
     bool openedFromSearch = false;
     bool processSnapshot = false;
     bool externalReadOnly = false;
+    WPARAM resultId = 0; // Assigned on publication, never read from the worker.
 };
 
 // Worker-private captured editor. It is never populated by a normal UI thread.
@@ -349,7 +361,6 @@ static std::wstring ToLowerCopy(std::wstring s);
 static std::wstring NormalizePathKey(const std::filesystem::path& path);
 
 static void RunSearch(HWND hWnd, SearchCtx* ctx);
-static void OpenSearchResult(HWND hWnd, SearchCtx* ctx, int listIndex, bool navigationRetry = false);
 static void CancelSearchJob(HWND hWnd, SearchCtx* ctx, bool silent);
 static LRESULT CALLBACK SearchMessageHook(int code, WPARAM action, LPARAM data);
 static bool HideSearchResultAt(HWND hWnd, SearchCtx* ctx, int listIndex);
@@ -371,9 +382,19 @@ static bool CloseSearchWindowForCtrlF(HWND hWnd) {
     return true;
 }
 
-static void QueueOpenSearchResult(HWND hWnd, int listIndex) {
-    if (!hWnd || listIndex < 0) return;
-    PostMessageW(hWnd, kMsgOpenSearchResult, static_cast<WPARAM>(listIndex), 0);
+// Rows are appended in ID order. Hiding a result preserves that order but
+// can move every following row while a menu or posted message is pending.
+[[nodiscard]] static int FindSearchResultIndex(const SearchCtx& ctx, WPARAM resultId) {
+    const auto& rows = ctx.job.results;
+    const auto it = std::lower_bound(rows.begin(), rows.end(), resultId,
+        [](const SearchResultItem& row, WPARAM id) { return row.resultId < id; });
+    if (it == rows.end() || it->resultId != resultId) return -1;
+    return static_cast<int>(it - rows.begin());
+}
+
+static void QueueOpenSearchResult(HWND hWnd, const SearchCtx& ctx, int listIndex) {
+    if (!hWnd || listIndex < 0 || static_cast<size_t>(listIndex) >= ctx.job.results.size()) return;
+    PostMessageW(hWnd, kMsgOpenSearchResult, ctx.job.results[listIndex].resultId, 0);
 }
 
 static void SetIdleStatus(SearchCtx* ctx, const std::wstring& text) {
@@ -748,7 +769,7 @@ static LRESULT CALLBACK SearchResultsProc(HWND hWnd, UINT msg, WPARAM wParam, LP
             if (ctx) {
                 int sel = static_cast<int>(SendMessageW(hWnd, LB_GETCURSEL, 0, 0));
                 if (sel >= 0) {
-                    QueueOpenSearchResult(GetParent(hWnd), sel);
+                    QueueOpenSearchResult(GetParent(hWnd), *ctx, sel);
                     return 0;
                 }
             }
@@ -805,24 +826,28 @@ static LRESULT CALLBACK SearchResultsProc(HWND hWnd, UINT msg, WPARAM wParam, LP
 
         ui::context_menu::PopupMenu menu;
         if (!menu) return 0;
-        const auto ui = GetSearchUiStrings();
-        const auto& item = ctx->job.results[static_cast<size_t>(index)];
+        const auto& ui = GetSearchUiStrings();
+        const auto item = ctx->job.results[static_cast<size_t>(index)];
         const UINT readonlyFlags = CanOpenSearchResultInReadonlyViewer(item) ? MF_STRING : (MF_STRING | MF_GRAYED);
         ui::context_menu::AppendPathContextMenuItems(menu.get(), {
             {kSearchResultOpenReadonlyCommand, ui.openReadonlyLabel.c_str(), readonlyFlags == MF_STRING},
         });
         AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu.get(), MF_STRING, kSearchResultHideCommand, ui.hideResultLabel.c_str());
-        SetForegroundWindow(GetParent(hWnd));
-        const UINT cmd = menu.TrackCommand(GetParent(hWnd), screenPt,
+        const HWND parent = GetParent(hWnd);
+        SetForegroundWindow(parent);
+        const UINT cmd = menu.TrackCommand(parent, screenPt,
                                            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY);
         menu.Close();
+        if (!cmd || GetWindowLongPtrW(parent, GWLP_USERDATA) != reinterpret_cast<LONG_PTR>(ctx)) return 0;
+        const int current = FindSearchResultIndex(*ctx, item.resultId);
+        if (current < 0) return 0;
         if (cmd == kSearchResultOpenReadonlyCommand) {
-            OpenSearchResultInReadonlyViewer(GetParent(hWnd), item);
+            OpenSearchResultInReadonlyViewer(parent, item);
             return 0;
         }
         if (cmd == kSearchResultHideCommand) {
-            HideSearchResultAt(GetParent(hWnd), ctx, index);
+            HideSearchResultAt(parent, ctx, current);
             return 0;
         }
         return 0;
@@ -1790,10 +1815,13 @@ static void AppendResults(SearchCtx* ctx, const std::vector<SearchResultItem>& i
     HFONT font = reinterpret_cast<HFONT>(SendMessageW(ctx->results, WM_GETFONT, 0, 0));
     HGDIOBJ oldFont = nullptr;
     if (dc && font) oldFont = SelectObject(dc, font);
-    const auto ui = GetSearchUiStrings();
+    const auto& ui = GetSearchUiStrings();
 
+    // Keep IDs unique across resets and window recreation on this UI thread.
+    static thread_local WPARAM lastResultId = 0;
     for (const auto& item : items) {
         ctx->job.results.push_back(item);
+        ctx->job.results.back().resultId = ++lastResultId;
         SendMessageW(ctx->results, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.display.c_str()));
         if (item.kind != SearchResultKind::Info) {
             ctx->job.matchCount++;
@@ -1845,7 +1873,7 @@ static bool HideSearchResultAt(HWND hWnd, SearchCtx* ctx, int listIndex) {
         SendMessageW(ctx->results, LB_SETCURSEL, static_cast<WPARAM>(nextSel), 0);
     }
     InvalidateRect(ctx->results, nullptr, TRUE);
-    const auto ui = GetSearchUiStrings();
+    const auto& ui = GetSearchUiStrings();
     UpdateSummaryLabel(ctx, ui);
     UpdateStatusLabel(ctx, ui);
     (void)hWnd;
@@ -1952,7 +1980,7 @@ static void CancelSearchJob(HWND hWnd, SearchCtx* ctx, bool silent) {
     ctx->process.reset();
     ctx->paused = false;
     if (ctx->continueSearch) ShowWindow(ctx->continueSearch, SW_HIDE);
-    const auto ui = GetSearchUiStrings();
+    const auto& ui = GetSearchUiStrings();
     if (ctx->job.noteScan) {
         ctx->job.noteScan->completion->canceled = true;
         ctx->job.noteScan.reset(); // No join or wait on the UI thread.
@@ -2615,7 +2643,7 @@ static void ReadSearchProgress(search::Reader& reader, SearchCtx& ctx) {
 // parsing and PDFium calls happen in the separately owned read-only process.
 static void ProcessRemoteSearchTick(HWND window, SearchCtx& ctx) {
     KillTimer(window, kSearchTimerId);
-    const auto ui = GetSearchUiStrings();
+    const auto& ui = GetSearchUiStrings();
     const auto deadline = SearchClock::now() + kSearchWorkBudget;
     std::vector<SearchResultItem> results;
     try {
@@ -2681,7 +2709,7 @@ static void ProcessSearchTick(HWND hWnd, SearchCtx* ctx) {
     // otherwise run again immediately. All job and PDF ownership stays here.
     KillTimer(hWnd, kSearchTimerId);
     const auto deadline = SearchClock::now() + kSearchWorkBudget;
-    const auto ui = GetSearchUiStrings();
+    const auto& ui = GetSearchUiStrings();
     std::vector<SearchResultItem> newItems;
 
     auto& job = ctx->job;
@@ -2735,19 +2763,20 @@ static void ProcessSearchTick(HWND hWnd, SearchCtx* ctx) {
     }
 }
 
-static void MarkSearchResultOpened(SearchCtx* ctx, int listIndex) {
-    if (!ctx || !ctx->results || listIndex < 0) return;
-    const size_t idx = static_cast<size_t>(listIndex);
-    if (idx >= ctx->job.results.size()) return;
-    ctx->job.results[idx].openedFromSearch = true;
+static void MarkSearchResultOpened(HWND window, SearchCtx* ctx, WPARAM resultId) {
+    // Opening a document can dispatch messages, including closing the search window.
+    if (GetWindowLongPtrW(window, GWLP_USERDATA) != reinterpret_cast<LONG_PTR>(ctx)) return;
+    const int index = FindSearchResultIndex(*ctx, resultId);
+    if (index < 0) return;
+    ctx->job.results[index].openedFromSearch = true;
     InvalidateRect(ctx->results, nullptr, FALSE);
 }
 
-static void OpenSearchResult(HWND hWnd, SearchCtx* ctx, int listIndex, bool navigationRetry) {
-    if (!ctx || !ctx->results || listIndex < 0) return;
-    size_t idx = static_cast<size_t>(listIndex);
-    if (idx >= ctx->job.results.size()) return;
-    const SearchResultItem item = ctx->job.results[idx];
+static void OpenSearchResult(HWND hWnd, SearchCtx* ctx, WPARAM resultId, bool navigationRetry) {
+    if (!ctx || !ctx->results) return;
+    const int index = FindSearchResultIndex(*ctx, resultId);
+    if (index < 0) return;
+    const SearchResultItem item = ctx->job.results[index];
     if (item.kind == SearchResultKind::Info) {
         if (!item.path.empty()) ShowSilentMessageDialog(hWnd,
             localization::Text(L"search.ui.title"), localization::Text(L"search.ui.unreadable_detail"),
@@ -2763,9 +2792,9 @@ static void OpenSearchResult(HWND hWnd, SearchCtx* ctx, int listIndex, bool navi
         });
     if (item.externalReadOnly || !currentlyManaged) {
         if (IsPdfFile(item.path)) {
-            if (OpenSearchResultInReadonlyViewer(owner, item)) MarkSearchResultOpened(ctx, listIndex);
+            if (OpenSearchResultInReadonlyViewer(owner, item)) MarkSearchResultOpened(hWnd, ctx, resultId);
         } else if (LaunchReadOnlyViewerForFile(owner, item.path.wstring())) {
-            MarkSearchResultOpened(ctx, listIndex);
+            MarkSearchResultOpened(hWnd, ctx, resultId);
         }
         return;
     }
@@ -2778,14 +2807,14 @@ static void OpenSearchResult(HWND hWnd, SearchCtx* ctx, int listIndex, bool navi
         if (IsPdfOrImageFile(item.path)) {
             if (OpenSearchResultFileInCurrentFileList(owner, item.path.wstring())) {
                 if (item.pageIndex >= 0 && g_hPdfView) JumpToPage(g_hPdfView, item.pageIndex);
-                MarkSearchResultOpened(ctx, listIndex);
+                MarkSearchResultOpened(hWnd, ctx, resultId);
             }
             return;
         }
         if (IsNoteFile(item.path)) {
             if (!OpenSearchResultFileInCurrentFileList(owner, item.path.wstring())) return;
             if (item.lineNumber >= 1) JumpToNoteLine(item.lineNumber);
-            MarkSearchResultOpened(ctx, listIndex);
+            MarkSearchResultOpened(hWnd, ctx, resultId);
             return;
         }
         return;
@@ -2797,7 +2826,7 @@ static void OpenSearchResult(HWND hWnd, SearchCtx* ctx, int listIndex, bool navi
             if (!OpenSearchResultFileInCurrentFileList(owner, item.path.wstring())) return;
         }
         if (openingDifferentNote && !navigationRetry) {
-            PostMessageW(hWnd, kMsgOpenSearchResult, static_cast<WPARAM>(listIndex), 1);
+            PostMessageW(hWnd, kMsgOpenSearchResult, resultId, 1);
             return;
         }
         if (item.processSnapshot) {
@@ -2811,7 +2840,7 @@ static void OpenSearchResult(HWND hWnd, SearchCtx* ctx, int listIndex, bool navi
         if (item.textStart != std::wstring::npos && item.textEnd > item.textStart) {
             SetCurrentNoteSearchMarker(item.textStart, item.textEnd);
         }
-        MarkSearchResultOpened(ctx, listIndex);
+        MarkSearchResultOpened(hWnd, ctx, resultId);
         return;
     }
 
@@ -2824,7 +2853,7 @@ static void OpenSearchResult(HWND hWnd, SearchCtx* ctx, int listIndex, bool navi
         // resets the view to page 1 after this handler returns. Apply the
         // search jump on the next message after that initialization settles.
         if (openingDifferentPdf && !navigationRetry) {
-            PostMessageW(hWnd, kMsgOpenSearchResult, static_cast<WPARAM>(listIndex), 1);
+            PostMessageW(hWnd, kMsgOpenSearchResult, resultId, 1);
             return;
         }
         if (g_hPdfView) {
@@ -2838,14 +2867,14 @@ static void OpenSearchResult(HWND hWnd, SearchCtx* ctx, int listIndex, bool navi
                 }
             }
         }
-        MarkSearchResultOpened(ctx, listIndex);
+        MarkSearchResultOpened(hWnd, ctx, resultId);
         return;
     }
 }
 
 static void RunSearchImpl(HWND hWnd, SearchCtx* ctx) {
     if (!ctx || !ctx->results) return;
-    const auto ui = GetSearchUiStrings();
+    const auto& ui = GetSearchUiStrings();
     if (ctx->job.active) {
         CancelSearchJob(hWnd, ctx, false);
     }
@@ -3360,7 +3389,7 @@ static LRESULT CALLBACK SearchWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
     auto* ctx = reinterpret_cast<SearchCtx*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
     switch (msg) {
     case WM_CREATE: {
-        auto ui = GetSearchUiStrings();
+        const auto& ui = GetSearchUiStrings();
         ctx = new SearchCtx();
         ctx->pinnedWorkspace = g_workspaceRoot;
         const bool groupsLoaded = ctx->groups.Load(ctx->pinnedWorkspace);
@@ -3588,14 +3617,7 @@ static LRESULT CALLBACK SearchWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
         }
         break;
     case kMsgOpenSearchResult:
-        if (ctx) {
-            int sel = static_cast<int>(wParam);
-            size_t idx = static_cast<size_t>(sel);
-            if (sel >= 0 && idx < ctx->job.results.size() &&
-                (ctx->job.results[idx].kind != SearchResultKind::Info || !ctx->job.results[idx].path.empty())) {
-                OpenSearchResult(hWnd, ctx, sel, lParam != 0);
-            }
-        }
+        OpenSearchResult(hWnd, ctx, wParam, lParam != 0);
         return 0;
     case WM_COMMAND: {
         int id = LOWORD(wParam);
@@ -3632,7 +3654,7 @@ static LRESULT CALLBACK SearchWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
         }
         if (id == IDC_SEARCH_RESULTS && code == LBN_DBLCLK) {
             int sel = static_cast<int>(SendMessageW(ctx->results, LB_GETCURSEL, 0, 0));
-            QueueOpenSearchResult(hWnd, sel);
+            QueueOpenSearchResult(hWnd, *ctx, sel);
             return 0;
         }
         if (id == IDC_SEARCH_OPTION_TRANSLUCENT && code == BN_CLICKED) {
@@ -3663,6 +3685,7 @@ static LRESULT CALLBACK SearchWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
         if (ctx && ctx->messageHook) UnhookWindowsHookEx(ctx->messageHook);
         CancelSearchJob(hWnd, ctx, true);
         ClearOpenedSearchResultMarkers();
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
         delete ctx;
         if (g_hSearchWnd == hWnd) g_hSearchWnd = nullptr;
         return 0;
@@ -3767,7 +3790,7 @@ bool search::RunWorker(std::string_view request, search::Channel& channel) {
         reader.End();
         job.queryTermsLower = ParseSearchTermsLower(job.query, job.options);
         if (job.queryTermsLower.empty()) return false;
-        const auto ui = GetSearchUiStrings();
+        const auto& ui = GetSearchUiStrings();
         if (range == SearchRange::WholeWorkspace) {
             if (!write_checks::IsSafeLocalPath(WorkspaceClassesPath(g_workspaceRoot, g_config)))
                 RecordSearchSkipped(WorkspaceClassesPath(g_workspaceRoot, g_config), &job.skipped);
@@ -3879,7 +3902,7 @@ void ShowSearchWindow(HWND parent) {
         RegisterClassExW(&wc);
         registered = true;
     }
-    const auto ui = GetSearchUiStrings();
+    const auto& ui = GetSearchUiStrings();
     g_hSearchWnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_LAYERED, kSearchWndClass, ui.title.c_str(),
                                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_SIZEBOX,
                                    CW_USEDEFAULT, CW_USEDEFAULT, 760, 720,

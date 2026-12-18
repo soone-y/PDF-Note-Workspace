@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/annot_tool_definition.h"
+#include "core/annot_tool_shortcuts.h"
 
 #include <windows.h>
 
@@ -26,6 +27,8 @@ HWND FindUiAutomationSoftNoticeWindow();
 // so the product function itself keeps internal linkage.
 bool SelectAnnotToolModeForAutomation(HWND owner, ToolMode mode, bool cycleOption, bool reverse, bool direct);
 [[nodiscard]] bool SelectLastShapeToolInGroupForAutomation(HWND owner, ToolMode group);
+// Dispatches a binding as a key press would, including repeat rotation.
+void DispatchAnnotToolShortcutForAutomation(HWND owner, const AnnotToolShortcutBinding& binding);
 
 // Entry points of the scenario run, defined in main_ui_automation.cpp and
 // called from the main window procedure when the run is requested.

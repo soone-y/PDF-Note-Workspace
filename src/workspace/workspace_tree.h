@@ -57,6 +57,13 @@ void ReconcileUnlistedSessionFileRows();
 // Rescan one displayed directory list without reopening the active documents.
 [[nodiscard]] bool RefreshWorkspaceList(HWND list);
 
+// "Open additionally": pin a lecture's sessions into the session list, or a
+// session's files into the file lists, labelled with where they came from.
+// Returns the number newly listed, or nullopt when the folder is unusable.
+// Bookmarks only: no file is written and no write scope is widened.
+[[nodiscard]] std::optional<size_t> PinLectureSessionsForAdditionalOpen(const std::wstring& lecturePath);
+[[nodiscard]] std::optional<size_t> PinSessionFilesForAdditionalOpen(const std::wstring& sessionPath);
+
 // Called once the workspace root has been validated and loaded.
 void OnWorkspaceLoaded(HWND hWnd);
 

@@ -80,6 +80,8 @@ struct TextEditSnapshot {
     size_t selEnd = 0;
     TextWritingMode writingMode = TextWritingMode::Horizontal;
     TextBoxEditBounds bounds{};
+    TextBackgroundAssistMode backgroundAssistMode = TextBackgroundAssistMode::Inherit;
+    bool textGrid = false;
 };
 
 struct TextEditCommand {
@@ -255,9 +257,12 @@ void InvalidateEditingTextBoxRect(HWND hwnd, const RECT* before = nullptr);
 bool HitTestPagePoint(const POINT& pt, int& pageIndex, double& pdfX, double& pdfY, double& pageTopOut);
 // view_state.cppinc
 double ResolveAdaptiveTextFontPtForPage(int pageIndex, double preferredBasePt);
+int PdfTextBoxOptionTargetIndex();
 // history_reveal.cppinc
 void RevealAnnotationHistoryCommand(HWND hwnd, const AnnotCommand& command, bool undo);
 void RevealEditingTextHistory(HWND hwnd);
+// pdf_view.cpp: creation default of the toolbar background assist.
+TextBackgroundAssistMode CurrentTextBoxBackgroundAssistMode();
 // annotation_edit.cppinc
 void BeginTextEdit(HWND hwnd, int pageIndex, double anchorX, double anchorY, double wPt, double hPt, const std::wstring& text, const std::wstring& fontName, double fontPt, int contentRotation = 0, TextWritingMode writingMode = TextWritingMode::Horizontal, const POINT* caretClick = nullptr);
 void ClearTextEditHistory();
@@ -354,7 +359,9 @@ void AddPrimaryScroll(double delta, int viewH, int viewW);
 int CaretThicknessForLineHeight(int lineHeightClient);
 PanAxisLock DetectPanAxisLock(int dx, int dy);
 std::filesystem::path LastPdfViewFilePath();
-int LayoutPadPx();
+// Inner padding of a TextBox in layout px; it shrinks with small fonts.
+int LayoutPadPx(double fontPt);
+int EditLayoutPadPx();
 double LayoutPxToPt(int px);
 double LayoutToClientScale();
 int MeasureTextLineHeightPx(double fontPt, const std::wstring& fontName, double scale);

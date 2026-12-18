@@ -1,6 +1,7 @@
 #include "ui/dialogs/dialogs.h"
 #include "core/clipboard_text.h"
 #include "ui/core/main_window_api.h"
+#include "ui/dialogs/rename_name_selection.h"
 #include "core/explorer_path_text.h"
 #include "core/localization.h"
 #include "core/preview_trace.h"
@@ -10,6 +11,7 @@
 #include "ui/transient_display.h"
 
 #include <commctrl.h>
+#include <imm.h>
 
 #include <algorithm>
 #include <cwchar>
@@ -252,9 +254,76 @@ struct SimpleInputDialog {
     std::wstring initial;
     std::wstring result;
     SimpleTextValidator validate;
+    // Rename prompts show the current name in its own read-only field, so it
+    // stays visible while the new name is edited.
+    bool showCurrentName = false;
+    std::wstring currentName;
+    // A file name keeps its extension out of the initial selection; F2 in the
+    // field cycles the selection (see rename_name_selection.h).
+    bool fileName = false;
     bool ok = false;
     bool done = false;
 };
+
+static constexpr int kSimpleInputEditId = 101;
+static constexpr int kSimpleInputCurrentNameId = 102;
+
+static std::wstring SimpleInputEditText(HWND edit) {
+    const int length = GetWindowTextLengthW(edit);
+    std::wstring text(static_cast<size_t>(std::max(0, length)) + 1, L'\0');
+    const int copied = GetWindowTextW(edit, text.data(), static_cast<int>(text.size()));
+    text.resize(static_cast<size_t>(std::max(0, copied)));
+    return text;
+}
+
+static LRESULT CALLBACK RenameNameEditProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                           UINT_PTR subclassId, DWORD_PTR refData) {
+    if (msg == WM_KEYDOWN && wParam == VK_F2 &&
+        (GetKeyState(VK_CONTROL) & 0x8000) == 0 && (GetKeyState(VK_MENU) & 0x8000) == 0 &&
+        (GetKeyState(VK_SHIFT) & 0x8000) == 0) {
+        const auto* ctx = reinterpret_cast<const SimpleInputDialog*>(refData);
+        DWORD start = 0;
+        DWORD end = 0;
+        SendMessageW(hWnd, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+        const auto next = rename_name_selection::Next(
+            SimpleInputEditText(hWnd), ctx && ctx->fileName,
+            {static_cast<int>(start), static_cast<int>(end)});
+        SendMessageW(hWnd, EM_SETSEL, static_cast<WPARAM>(next.start), static_cast<LPARAM>(next.end));
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hWnd, RenameNameEditProc, subclassId);
+    return DefSubclassProc(hWnd, msg, wParam, lParam);
+}
+
+// Keys typed right after the rename key, before the dialog took focus, were
+// queued for the list that had it. Hand the typing keys to the new-name field
+// so they are not lost or taken as list navigation. Enter, Esc and Tab stay
+// with their original window: a typed-ahead Enter must not confirm a name the
+// user has not seen. With the field's IME open, raw keys would bypass
+// composition, so they are left where they were.
+static void ForwardTypeAheadToRenameField(HWND dialog, HWND edit) {
+    if (!dialog || !edit) return;
+    bool imeOpen = false;
+    if (const HIMC context = ImmGetContext(edit)) {
+        imeOpen = ImmGetOpenStatus(context) != FALSE;
+        ImmReleaseContext(edit, context);
+    }
+    if (imeOpen) return;
+    std::vector<MSG> pending;
+    MSG msg{};
+    while (PeekMessageW(&msg, nullptr, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE)) pending.push_back(msg);
+    const HWND owner = GetWindow(dialog, GW_OWNER);
+    for (const MSG& queued : pending) {
+        const bool fromOwner = queued.hwnd && owner &&
+            (queued.hwnd == owner || IsChild(owner, queued.hwnd));
+        const bool control = queued.wParam == VK_RETURN || queued.wParam == VK_ESCAPE ||
+            queued.wParam == VK_TAB || queued.wParam == VK_F2;
+        const bool typing = queued.message == WM_KEYDOWN || queued.message == WM_KEYUP ||
+            queued.message == WM_CHAR;
+        const HWND target = (fromOwner && typing && !control) ? edit : queued.hwnd;
+        PostMessageW(target, queued.message, queued.wParam, queued.lParam);
+    }
+}
 
 static LRESULT CALLBACK SimpleInputDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     SimpleInputDialog* ctx = reinterpret_cast<SimpleInputDialog*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
@@ -264,19 +333,54 @@ static LRESULT CALLBACK SimpleInputDlgProc(HWND hWnd, UINT msg, WPARAM wParam, L
         ctx = reinterpret_cast<SimpleInputDialog*>(cs->lpCreateParams);
         SetWindowLongPtrW(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx));
         ctx->hwnd = hWnd;
+        int editX = 10;
+        int editY = 10;
+        int editWidth = 320;
+        int buttonY = 50;
+        int okX = 70;
+        int cancelX = 180;
+        if (ctx->showCurrentName) {
+            // Labels on the left; the current name is read-only and outside the
+            // Tab order, so focus starts and stays on the new name.
+            editX = 104;
+            editY = 44;
+            editWidth = 330;
+            buttonY = 84;
+            okX = 254;
+            cancelX = 344;
+            CreateWindowExW(0, L"STATIC", localization::Text(L"dialog.rename.current_label").c_str(),
+                            WS_CHILD | WS_VISIBLE, 10, 14, 90, 20, hWnd, nullptr, cs->hInstance, nullptr);
+            CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", ctx->currentName.c_str(),
+                            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_READONLY,
+                            editX, 10, editWidth, 24, hWnd,
+                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSimpleInputCurrentNameId)),
+                            cs->hInstance, nullptr);
+            CreateWindowExW(0, L"STATIC", localization::Text(L"dialog.rename.new_label").c_str(),
+                            WS_CHILD | WS_VISIBLE, 10, 48, 90, 20, hWnd, nullptr, cs->hInstance, nullptr);
+        }
         ctx->edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                                     WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
-                                    10, 10, 320, 24, hWnd, reinterpret_cast<HMENU>(101),
+                                    editX, editY, editWidth, 24, hWnd,
+                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSimpleInputEditId)),
                                     cs->hInstance, nullptr);
         if (ctx->edit && !ctx->initial.empty()) {
             SetWindowTextW(ctx->edit, ctx->initial.c_str());
-            SendMessageW(ctx->edit, EM_SETSEL, 0, -1);
+            if (ctx->showCurrentName) {
+                const auto range = rename_name_selection::Initial(ctx->initial, ctx->fileName);
+                SendMessageW(ctx->edit, EM_SETSEL, static_cast<WPARAM>(range.start),
+                             static_cast<LPARAM>(range.end));
+            } else {
+                SendMessageW(ctx->edit, EM_SETSEL, 0, -1);
+            }
+        }
+        if (ctx->edit && ctx->showCurrentName) {
+            SetWindowSubclass(ctx->edit, RenameNameEditProc, 1, reinterpret_cast<DWORD_PTR>(ctx));
         }
         CreateWindowExW(0, L"BUTTON", localization::Text(L"common.ok").c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                        70, 50, 80, 26, hWnd, reinterpret_cast<HMENU>(IDOK),
+                        okX, buttonY, 80, 26, hWnd, reinterpret_cast<HMENU>(IDOK),
                         cs->hInstance, nullptr);
         CreateWindowExW(0, L"BUTTON", localization::Text(L"common.cancel").c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                        180, 50, 80, 26, hWnd, reinterpret_cast<HMENU>(IDCANCEL),
+                        cancelX, buttonY, 80, 26, hWnd, reinterpret_cast<HMENU>(IDCANCEL),
                         cs->hInstance, nullptr);
         SetFocus(ctx->edit);
         ApplyThemeToDialog(hWnd);
@@ -296,10 +400,7 @@ static LRESULT CALLBACK SimpleInputDlgProc(HWND hWnd, UINT msg, WPARAM wParam, L
     }
     case WM_COMMAND:
         if (LOWORD(wParam) == IDOK) {
-            const int length = GetWindowTextLengthW(ctx->edit);
-            std::wstring input(static_cast<size_t>(std::max(0, length)) + 1, L'\0');
-            const int copied = GetWindowTextW(ctx->edit, input.data(), static_cast<int>(input.size()));
-            input.resize(static_cast<size_t>(std::max(0, copied)));
+            std::wstring input = SimpleInputEditText(ctx->edit);
             if (ctx->validate && !ctx->validate(hWnd, input)) {
                 SetFocus(ctx->edit);
                 return 0;
@@ -325,6 +426,30 @@ static LRESULT CALLBACK SimpleInputDlgProc(HWND hWnd, UINT msg, WPARAM wParam, L
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
+static bool RunSimpleInputDialog(HWND owner, SimpleInputDialog& ctx, int width, int height, std::wstring& out) {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = SimpleInputDlgProc;
+    wc.hInstance = g_hInst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"SimpleInputDlg";
+    RegisterClassW(&wc);
+    HWND w = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, ctx.title.c_str(),
+                             WS_CAPTION | WS_POPUPWINDOW,
+                             CW_USEDEFAULT, CW_USEDEFAULT, width, height,
+                             owner, nullptr, g_hInst, &ctx);
+    if (!w) return false;
+    PlaceOwnedPopupAtAppTopLeft(w, owner);
+    ShowWindow(w, SW_SHOW);
+    UpdateWindow(w);
+    if (ctx.showCurrentName) ForwardTypeAheadToRenameField(w, ctx.edit);
+    RunDialogMessageLoop(w, &ctx.done);
+    if (ctx.ok) {
+        out = ctx.result;
+        return true;
+    }
+    return false;
+}
+
 bool PromptSimpleText(HWND owner, const std::wstring& title,
                       const std::wstring& initial, std::wstring& out,
                       const SimpleTextValidator& validate) {
@@ -332,26 +457,20 @@ bool PromptSimpleText(HWND owner, const std::wstring& title,
     ctx.title = title;
     ctx.initial = initial;
     ctx.validate = validate;
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = SimpleInputDlgProc;
-    wc.hInstance = g_hInst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"SimpleInputDlg";
-    RegisterClassW(&wc);
-    HWND w = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, title.c_str(),
-                             WS_CAPTION | WS_POPUPWINDOW,
-                             CW_USEDEFAULT, CW_USEDEFAULT, 360, 130,
-                             owner, nullptr, g_hInst, &ctx);
-    if (!w) return false;
-    PlaceOwnedPopupAtAppTopLeft(w, owner);
-    ShowWindow(w, SW_SHOW);
-    UpdateWindow(w);
-    RunDialogMessageLoop(w, &ctx.done);
-    if (ctx.ok) {
-        out = ctx.result;
-        return true;
-    }
-    return false;
+    return RunSimpleInputDialog(owner, ctx, 360, 130, out);
+}
+
+bool PromptRenameText(HWND owner, const std::wstring& title,
+                      const std::wstring& currentName, std::wstring& out,
+                      RenameNameKind kind, const SimpleTextValidator& validate) {
+    SimpleInputDialog ctx;
+    ctx.title = title;
+    ctx.initial = currentName;
+    ctx.validate = validate;
+    ctx.showCurrentName = true;
+    ctx.currentName = currentName;
+    ctx.fileName = (kind == RenameNameKind::File);
+    return RunSimpleInputDialog(owner, ctx, 460, 166, out);
 }
 
 struct BlankPdfSizeOption {

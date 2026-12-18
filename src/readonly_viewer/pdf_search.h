@@ -28,5 +28,7 @@ struct PdfSearchCursor {
 [[nodiscard]] bool FitPdfReadingWidth(HWND panel);
 [[nodiscard]] PdfViewState CapturePdfView(HWND panel, const std::wstring& expected_path);
 [[nodiscard]] bool RestorePdfView(HWND panel, const PdfViewState& state);
+// Removes the transient search-hit marker (display only).
+void ClearPdfSearchMark(HWND panel);
 void ConfigurePdfReadingStyle();
 }

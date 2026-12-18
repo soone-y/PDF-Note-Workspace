@@ -362,25 +362,10 @@ void ReconcileUnlistedSessionFileRows() {
     }
 }
 
-void LoadSessions(const std::wstring& lecturePath) {
-    const ui::ListBoxUpdate update(g_hSessionList);
-    ui::RememberOpenListIndex(g_hSessionList, -1);
-    const ULONGLONG startTick = preview_trace::TickNow();
-    preview_trace::Append(L"LoadSessions", L"begin lecturePath=" + lecturePath);
-    g_sessions.clear();
-    SendMessageW(g_hSessionList, LB_RESETCONTENT, 0, 0);
-    g_currentSessionPath.clear();
-    auto rootText = lecturePath;
-    std::replace(rootText.begin(), rootText.end(), L'/', L'\\');
-    const std::filesystem::path root(rootText);
-    const auto localRoot = identity_path_scope::LocalPath(rootText);
-    if (!localRoot || !identity_path_scope::NoReparseAncestors(*localRoot) || !DirectoryExistsWin32(root)) {
-        InvalidateRect(g_hSessionList, nullptr, TRUE);
-        preview_trace::Append(
-            L"LoadSessions",
-            L"abort=lecture_missing elapsed_ms=" + preview_trace::ElapsedMs(startTick));
-        return;
-    }
+// Lists one lecture's sessions in display order, including the direct-files
+// entry. Reads directories only; never changes the displayed lists.
+[[nodiscard]] static std::vector<SessionEntry> EnumerateLectureSessions(const std::filesystem::path& root) {
+    std::vector<SessionEntry> sessions;
     // normalize helper for case-insensitive、前後空白除去
     auto norm = [](std::wstring s) {
         auto isSpace = [](wchar_t c) { return iswspace(c) != 0; };
@@ -418,19 +403,42 @@ void LoadSessions(const std::wstring& lecturePath) {
             if (key.empty() || key == settingsKey || key == cacheKey) continue;
             const bool typeFolder = key == L"pdf" || key == L"note";
             if (!typeFolder) {
-                g_sessions.push_back({name, path.wstring()});
+                sessions.push_back({name, path.wstring()});
             }
             pending.push_back(path);
         }
     }
-    SortSessionsForDisplay(g_sessions, ParseSessionSortMode(g_config.sessionSortMode));
+    SortSessionsForDisplay(sessions, ParseSessionSortMode(g_config.sessionSortMode));
 
     if (hasSessionFiles(root)) {
         SessionEntry direct;
         direct.displayName = DirectFilesSessionLabel();
         direct.path = root.wstring();
-        g_sessions.push_back(std::move(direct));
+        sessions.push_back(std::move(direct));
     }
+    return sessions;
+}
+
+void LoadSessions(const std::wstring& lecturePath) {
+    const ui::ListBoxUpdate update(g_hSessionList);
+    ui::RememberOpenListIndex(g_hSessionList, -1);
+    const ULONGLONG startTick = preview_trace::TickNow();
+    preview_trace::Append(L"LoadSessions", L"begin lecturePath=" + lecturePath);
+    g_sessions.clear();
+    SendMessageW(g_hSessionList, LB_RESETCONTENT, 0, 0);
+    g_currentSessionPath.clear();
+    auto rootText = lecturePath;
+    std::replace(rootText.begin(), rootText.end(), L'/', L'\\');
+    const std::filesystem::path root(rootText);
+    const auto localRoot = identity_path_scope::LocalPath(rootText);
+    if (!localRoot || !identity_path_scope::NoReparseAncestors(*localRoot) || !DirectoryExistsWin32(root)) {
+        InvalidateRect(g_hSessionList, nullptr, TRUE);
+        preview_trace::Append(
+            L"LoadSessions",
+            L"abort=lecture_missing elapsed_ms=" + preview_trace::ElapsedMs(startTick));
+        return;
+    }
+    g_sessions = EnumerateLectureSessions(root);
 
     AppendPinnedSessionsToCurrentList();
     const auto labels = SessionDisplayLabelsForEntries(g_sessions, lecturePath);
@@ -446,6 +454,36 @@ void LoadSessions(const std::wstring& lecturePath) {
         L"LoadSessions",
         L"end sessionCount=" + std::to_wstring(g_sessions.size()) +
         L" elapsed_ms=" + preview_trace::ElapsedMs(startTick));
+}
+
+std::optional<size_t> PinLectureSessionsForAdditionalOpen(const std::wstring& lecturePath) {
+    const auto lecture = identity_path_scope::LocalPath(lecturePath);
+    if (!lecture || FindLectureIndexByPath(lecturePath) < 0 ||
+        !identity_path_scope::NoReparseAncestors(*lecture) || !DirectoryExistsWin32(*lecture)) return std::nullopt;
+    return PinLectureSessions(lecturePath, EnumerateLectureSessions(*lecture));
+}
+
+std::optional<size_t> PinSessionFilesForAdditionalOpen(const std::wstring& sessionPath) {
+    const auto session = identity_path_scope::LocalPath(sessionPath);
+    if (!session || !identity_path_scope::NoReparseAncestors(*session) || !DirectoryExistsWin32(*session)) {
+        return std::nullopt;
+    }
+    // Only existing files become pins; a note waiting for its first save stays
+    // with its own session so its checkpoint is never listed as a foreign file.
+    const auto files = ScanSessionFiles(*session);
+    size_t added = 0;
+    const auto pin = [&](const std::vector<FileEntry>& entries, bool isNote) {
+        for (const auto& entry : entries) {
+            if (IsPinnedTemporaryFilePath(entry.path, isNote)) continue;
+            if (PinTemporaryFilePath(entry.path, isNote)) ++added;
+        }
+    };
+    pin(files.pdf, false);
+    pin(files.note, true);
+    AppendPinnedTemporaryFilesToCurrentLists();
+    RefreshTemporaryFileListDisplay(false);
+    RefreshTemporaryFileListDisplay(true);
+    return added;
 }
 
 void LoadFiles(const SessionEntry& session, std::wstring& preferredPdf, std::wstring& preferredNote) {
@@ -479,6 +517,14 @@ void LoadFiles(const SessionEntry& session, std::wstring& preferredPdf, std::wst
     auto files = ScanSessionFiles(sessionRoot);
     g_pdfFiles = std::move(files.pdf);
     g_noteFiles = std::move(files.note);
+    // A note created by typing has no file until Save Work. List it from its
+    // checkpoint so a switch away and back never hides the written text.
+    for (auto& pending : file_output::ListUnsavedNewNotePathsUnder(sessionRoot)) {
+        const auto key = NormalizePathKey(pending);
+        const bool listed = std::any_of(g_noteFiles.begin(), g_noteFiles.end(),
+            [&](const FileEntry& entry) { return NormalizePathKey(entry.path) == key; });
+        if (!listed) g_noteFiles.push_back({std::move(pending), false});
+    }
     SetUnlistedSessionFiles(session.path, std::move(files.unlisted));
 
     // If no explicit preference, align PDF/Note to whichever was updated most recently.

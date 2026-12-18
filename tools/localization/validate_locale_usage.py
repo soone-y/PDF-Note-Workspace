@@ -53,7 +53,6 @@ JAPANESE_ASCII_EXCEPTIONS = {
     "settings.note_render.on": "ON",
     "search.ui.target_pdf": "PDF",
     "search.ui.tag_pdf": "PDF",
-    "export.reservation_kind.note_text": "txt",
     "readonly.pdf.picker.filter_combined": "PDF / CLROP",
     "readonly.pdf.picker.filter_clrop": "CLROP",
 }

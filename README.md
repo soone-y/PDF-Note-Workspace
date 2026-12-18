@@ -20,14 +20,14 @@ The application calls these text files "notes." They use extensions such as `.cl
 - **PDFに注釈を付ける** — マーカー・下線、手書き、文字、図形、数式をPDFに重ねて表示します。線の座標や追加した文字などは、PDF本体とは別の `.clrop` ファイルへ保存します。
 - **ファイルを一覧から開く・文字を検索する** — 授業・回次の一覧からPDFやテキストファイルを開けます。PDF本文、テキストファイル、文字で入力した注釈を検索できます。
 - **PDFからテキストファイル内の位置へ移動する** — PDFに置いたリンクマーカーをクリックすると、対応するテキストファイル内の記述へ移動します。
-- **PDF・PNG・テキストを出力する** — 注釈入りPDF、指定ページのPDF、1ページのPNGを作れます。開いているPDFの出力設定を複数予約し、一つのPDFへまとめることもできます。編集欄の文章はテキスト・Markdown・HTMLへ出力できます。
+- **PDF・PNG・テキストを出力する** — 注釈入りPDF、指定ページのPDF、1ページのPNGを作れます。「PDF連結」では、ファイルごとにページ範囲を指定し、好きな順に一つのPDFにまとめられます。編集欄の文章はテキスト・Markdown・HTMLへ出力できます。
 - **テキストの記法に従って書式を表示する** — `.clro` と `.md` は、Markdownの見出し・箇条書き・表や、文字色・下線などの独自記法を解釈して表示します。`.clro` の中身はUTF-8テキストです。`.txt` は記法を解釈せず、そのまま表示・編集します。
 
 - **Type text while viewing a PDF** — Display the PDF pane and text editor at the same time, without switching between a PDF viewer and a separate text editor.
 - **Add PDF annotations** — Display highlights, underlines, handwriting, text, shapes, and math over the PDF. Stroke coordinates, added text, and other annotation data are saved in a separate `.clrop` file.
 - **Open files from lists and search their text** — Select PDFs and text files from course and session lists. Search PDF text, text files, and typed annotations.
 - **Jump from the PDF to a position in a text file** — Click a link marker on the PDF to open the corresponding passage in a text file.
-- **Export PDFs, PNGs, and text** — Create annotated PDFs, selected-page PDFs, and single-page PNGs. Queue multiple output settings for the open PDF and combine them into one PDF. Export the editor's text as text, Markdown, or HTML.
+- **Export PDFs, PNGs, and text** — Create annotated PDFs, selected-page PDFs, and single-page PNGs. Use Merge PDFs to select pages from each file and combine them in the order you choose. Export the editor's text as text, Markdown, or HTML.
 - **Display formatting from text markup** — `.clro` and `.md` support Markdown headings, lists, and tables, plus additional markup for text color and underlining. A `.clro` file contains UTF-8 text. `.txt` files are displayed and edited without interpreting markup.
 
 ## ファイルと保存 / Files and saving

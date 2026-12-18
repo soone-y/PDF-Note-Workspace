@@ -14,14 +14,21 @@ if (-not (Test-Path -LiteralPath (Join-Path $generated 'locale_catalog.generated
 Push-Location $repoRoot
 try {
     . (Join-Path $PSScriptRoot 'test_build_cache.ps1')
+    # The PDF panel also renders math annotations. Use the viewer's renderer sources.
+    $mathSources = (Get-Content -Raw -LiteralPath 'scripts/build/build_sources.json' | ConvertFrom-Json).ReadOnlyViewerSourceFiles |
+        Where-Object { $_ -like 'third_party/microtex/*.cpp' -or $_ -like 'src/math/*.cpp' }
     Invoke-TestBuild -Name ('readonly_pdf_selection_' + $Locale) -RepoRoot $repoRoot -Compiler $compiler.Source `
         -CxxFlags @('-std=c++17', '-O1', '-DUNICODE', '-D_UNICODE', '-DCLROP_READ_ONLY_BUILD', '-DMD4C_USE_UTF16',
+            '-Ithird_party/microtex/lib', '-Ithird_party/microtex/platform/gdi_win',
             "-DPDF_NOTE_LOCALE_EN=$([int]($Locale -eq 'en'))", '-Isrc', '-Ithird_party/pdfium/include', "-I$generated") `
-        -Sources @('tests/unit/readonly_pdf_text_selection_tests.cpp', 'src/readonly_viewer/pdf_text_selection.cpp',
+        -Sources (@($mathSources) + @('tests/unit/readonly_pdf_text_selection_tests.cpp', 'src/readonly_viewer/pdf_text_selection.cpp',
+            'src/readonly_viewer/reader_chrome.cpp',
+            'src/readonly_viewer/reader_document.cpp', 'src/readonly_viewer/mermaid_subset_parser.cpp',
+            'src/note/note_syntax_lexical.cpp',
             'src/readonly_viewer/annotation_text.cpp', 'src/core/localization.cpp', 'src/theme/built_in_theme.cpp',
             'src/theme/readonly_viewer_theme.cpp', 'src/clrop/json.cpp',
-            'src/core/browser_handoff.cpp', 'src/core/json_fields.cpp', 'src/core/utf8_file_read.cpp') `
-        -LinkArguments @('-municode', 'third_party/pdfium/lib/pdfium.dll.lib', '-lgdi32', '-luser32', '-lmsimg32', '-lshell32', '-lole32', '-luuid', '-lcomctl32', '-luxtheme') -Output $exe
+            'src/core/browser_handoff.cpp', 'src/core/json_fields.cpp', 'src/core/utf8_file_read.cpp')) `
+        -LinkArguments @('-municode', 'third_party/pdfium/lib/pdfium.dll.lib', '-lgdi32', '-lgdiplus', '-luser32', '-lmsimg32', '-lshell32', '-lole32', '-luuid', '-lcomctl32', '-luxtheme') -Output $exe
     $bin = Join-Path $repoRoot $(if ($Locale -eq 'en') { 'out/bin_en' } else { 'out/bin' })
     foreach ($name in @('pdfium.dll','libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')) {
         Copy-Item -LiteralPath (Join-Path $bin $name) -Destination (Join-Path $run $name)

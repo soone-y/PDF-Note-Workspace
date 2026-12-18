@@ -3,6 +3,7 @@
 #include "file_output/file_output.h"
 #include "bridge/view_bridge.h"
 #include "core/font_list.h"
+#include "core/save_operation_state.h"
 #include "core/note_text_metadata.h"
 #include "ui/annotation_text_raster.h"
 #include "ui/vertical_text_gdi.h"
@@ -60,7 +61,6 @@ namespace {
 
 using gdi_alpha::DarkenColor;
 using gdi_alpha::FillRectAlpha;
-using gdi_alpha::BuildWavePointsPx;
 using gdi_alpha::DrawPolylineAlphaPx;
 using gdi_alpha::FillPolygonAlphaPx;
 
@@ -70,7 +70,6 @@ struct Overloaded : Ts... { using Ts::operator()...; };
 template <class... Ts>
 Overloaded(Ts...) -> Overloaded<Ts...>;
 
-static constexpr int kTextPadPx = 4;
 static constexpr double kExportStandardTextMinPt = 9.0;
 // Match the viewer: retain strong page highlighting while reducing the overlay
 // on non-black source glyphs. Black glyphs remain clear for readability.
@@ -1279,7 +1278,7 @@ static bool RenderTextAnnotBitmap(const Annotation& ann, double widthPt, double 
     if (fontPt <= 0.0) fontPt = 14.0 * padScale;
     lf.lfHeight = -MulDiv(static_cast<int>(std::round(fontPt)),
                           static_cast<int>(std::lround(dpi)), 72);
-    if (ann.writingMode == TextWritingMode::VerticalRl)
+    if (ann.writingMode == TextWritingMode::VerticalRl || ann.textGrid)
         lf.lfHeight = -std::max(1, static_cast<int>(std::lround(fontPt * dpi / 72.0)));
     if (!ann.fontName.empty()) {
         wcsncpy_s(lf.lfFaceName, ann.fontName.c_str(), LF_FACESIZE - 1);
@@ -1292,7 +1291,9 @@ static bool RenderTextAnnotBitmap(const Annotation& ann, double widthPt, double 
 
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(255, 255, 255));
-    int padPx = static_cast<int>(std::round(4.0 * padScale * dpi / kDpi));
+    // Same font-linked padding as the editor; fontPt is in output units here.
+    const double padPagePt = annotation_text::PadPtForFontPt(padScale > 0.0 ? fontPt / padScale : fontPt);
+    int padPx = static_cast<int>(std::round(padPagePt * padScale * dpi / 72.0));
     RECT tr{ padPx, padPx, std::max(padPx + 1, wPx - padPx), std::max(padPx + 1, hPx - padPx) };
     const std::vector<std::wstring>* lines = &ann.textLines;
     std::vector<std::wstring> fallbackLines;
@@ -1304,20 +1305,27 @@ static bool RenderTextAnnotBitmap(const Annotation& ann, double widthPt, double 
     TEXTMETRICW tm{};
     GetTextMetricsW(hdc, &tm);
     int lineHeight = std::max(1, static_cast<int>(tm.tmHeight));
+    // Manuscript-paper grid: squares of the font size, lines further apart.
+    const int gridEm = ann.textGrid ? -lf.lfHeight : 0;
+    const int linePitch = text_grid::LinePitch(lineHeight, gridEm);
 
     if (ann.writingMode == TextWritingMode::VerticalRl)
-        vertical_text::Draw(hdc, tr, ann.text, lineHeight);
+        vertical_text::Draw(hdc, tr, ann.text, text_grid::RowPitch(lineHeight, gridEm), linePitch);
     int curY = tr.top;
     for (const auto& lineText : *lines) {
         if (ann.writingMode == TextWritingMode::VerticalRl) break;
         if (curY + tm.tmHeight > tr.bottom + tm.tmDescent + 2) break; // allow some overhang as in viewer
-        if (!lineText.empty() && annotation_text::IsHangingPunctuation(lineText.back())) {
+        if (gridEm > 0) {
+            annotation_text::DrawLine(hdc, tr.left, curY + text_grid::GlyphTopInLine(lineHeight, gridEm), lineText,
+                                      annotation_text::IdeographicWidth(hdc),
+                                      wPx - tr.left - annotation_text::kGlyphOverhangPad, gridEm);
+        } else if (!lineText.empty() && annotation_text::IsHangingPunctuation(lineText.back())) {
             annotation_text::DrawLine(hdc, tr.left, curY, lineText, annotation_text::IdeographicWidth(hdc),
                                       wPx - tr.left - annotation_text::kGlyphOverhangPad);
         } else if (!lineText.empty()) {
             TextOutW(hdc, tr.left, curY, lineText.c_str(), static_cast<int>(lineText.size()));
         }
-        curY += lineHeight;
+        curY += linePitch;
     }
 
     if (oldFont) SelectObject(hdc, oldFont);
@@ -1364,7 +1372,7 @@ static void AddTextAnnotationBitmap(FPDF_DOCUMENT dest, FPDF_PAGE page, const An
     int wPx = 0, hPx = 0, stride = 0;
     std::vector<uint8_t> buf;
     constexpr double kBaseDpi = 216.0;
-    const double textDpi = ann.writingMode == TextWritingMode::VerticalRl ? 576.0 : kBaseDpi;
+    const double textDpi = ann.writingMode == TextWritingMode::VerticalRl || ann.textGrid ? 576.0 : kBaseDpi;
     if (!RenderTextAnnotBitmap(ann, wPt, hPt, textDpi * bitmapDpiScale, coordScale,
                                buf, wPx, hPx, stride)) return;
 
@@ -1400,7 +1408,8 @@ static void AddTextAnnotation(PdfTextFontCache& fonts, FPDF_DOCUMENT dest, FPDF_
     double hPt = top - bottom;
     if (wPt <= 0.1 || hPt <= 0.1) return;
 
-    if (ann.writingMode == TextWritingMode::VerticalRl || !ShouldExportTextAsPdfText(standardTextAnnots)) {
+    // PDF text cannot keep the grid spacing; such boxes go out as images like vertical ones.
+    if (ann.writingMode == TextWritingMode::VerticalRl || ann.textGrid || !ShouldExportTextAsPdfText(standardTextAnnots)) {
         AddTextAnnotationBitmap(dest, page, ann, bitmapDpiScale, coordScale);
         return;
     }
@@ -1444,7 +1453,8 @@ static void AddTextAnnotation(PdfTextFontCache& fonts, FPDF_DOCUMENT dest, FPDF_
     if (baseLineHeightPt <= 0.01) baseLineHeightPt = fontPt * 1.2;
     if (baseAscentPt <= 0.01) baseAscentPt = fontPt;
 
-    const double padPt = kTextPadPx * 72.0 / kDpi * coordScale;
+    // Same font-linked padding as the editor; fontPt is in output units here.
+    const double padPt = annotation_text::PadPtForFontPt(coordScale > 0.0 ? fontPt / coordScale : fontPt) * coordScale;
     const double innerLeft = left + padPt;
     const double innerTop = top - padPt;
     const double innerBottom = bottom + padPt;
@@ -2312,45 +2322,6 @@ static std::vector<RECT> BuildTextRectsForPage(const PageCache& page, double dpi
     return rects;
 }
 
-static void DrawArrowAlphaPx(HDC hdc, const POINT& p1, const POINT& p2, int penW, COLORREF color, BYTE alpha,
-                             ArrowHead arrowHead) {
-    double dx = static_cast<double>(p2.x - p1.x);
-    double dy = static_cast<double>(p2.y - p1.y);
-    double len = std::hypot(dx, dy);
-    if (len < 1e-3) return;
-    double ux = dx / len;
-    double uy = dy / len;
-    double headLen = ComputeArrowHeadLength(len, std::max(8.0, static_cast<double>(penW) * 3.0));
-    double headW = headLen * 0.5;
-    double hx1 = static_cast<double>(p2.x) - ux * headLen + (-uy) * headW;
-    double hy1 = static_cast<double>(p2.y) - uy * headLen + (ux) * headW;
-    double hx2 = static_cast<double>(p2.x) - ux * headLen - (-uy) * headW;
-    double hy2 = static_cast<double>(p2.y) - uy * headLen - (ux) * headW;
-
-    POINT ph1{ static_cast<LONG>(std::lround(hx1)), static_cast<LONG>(std::lround(hy1)) };
-    POINT ph2{ static_cast<LONG>(std::lround(hx2)), static_cast<LONG>(std::lround(hy2)) };
-
-    DrawPolylineAlphaPx(hdc, {p1, p2}, penW, color, alpha);
-    DrawPolylineAlphaPx(hdc, {ph1, p2}, penW, color, alpha);
-    DrawPolylineAlphaPx(hdc, {ph2, p2}, penW, color, alpha);
-    if (arrowHead == ArrowHead::Double) {
-        POINT start1{ static_cast<LONG>(std::lround(static_cast<double>(p1.x) + ux * headLen + (-uy) * headW)),
-                      static_cast<LONG>(std::lround(static_cast<double>(p1.y) + uy * headLen + (ux) * headW)) };
-        POINT start2{ static_cast<LONG>(std::lround(static_cast<double>(p1.x) + ux * headLen - (-uy) * headW)),
-                      static_cast<LONG>(std::lround(static_cast<double>(p1.y) + uy * headLen - (ux) * headW)) };
-        DrawPolylineAlphaPx(hdc, {start1, p1}, penW, color, alpha);
-        DrawPolylineAlphaPx(hdc, {start2, p1}, penW, color, alpha);
-    }
-}
-
-static void DrawWaveAlphaPx(HDC hdc, const POINT& p1, const POINT& p2, int penW, COLORREF color, BYTE alpha) {
-    double amplitude = std::max(1.0, static_cast<double>(penW) * 0.45);
-    double wavelength = std::max(8.0, static_cast<double>(penW) * 6.0);
-    auto pts = BuildWavePointsPx(p1, p2, amplitude, wavelength);
-    if (pts.size() < 2) return;
-    DrawPolylineAlphaPx(hdc, pts, penW, color, alpha);
-}
-
 static void DrawShapeOutlineAlphaPx(HDC hdc, const RECT& rc, const std::vector<POINT>& polygon,
                                     int penW, COLORREF color, BYTE alpha) {
     if (penW <= 0 || alpha == 0) return;
@@ -2483,27 +2454,20 @@ static bool DrawAnnotationsToBuffer(const std::vector<Annotation>& annots, int p
             if (ann.type == Annotation::Type::Arrow) {
                 POINT p1{ PtToPxX(ann.x1), PtToPxY(ann.y1) };
                 POINT p2{ PtToPxX(ann.x2), PtToPxY(ann.y2) };
-                DrawArrowAlphaPx(hdc, p1, p2, penW, col, a, ann.arrowHead);
-            } else if (ann.type == Annotation::Type::Wave) {
+                gdi_alpha::DrawDashedArrowLinePx(hdc, p1, p2, penW, col, a, ann.dash, scale,
+                                                 ann.arrowHead == ArrowHead::Double);
+            } else if (ann.type == Annotation::Type::Line || ann.type == Annotation::Type::Wave) {
                 POINT p1{ PtToPxX(ann.x1), PtToPxY(ann.y1) };
                 POINT p2{ PtToPxX(ann.x2), PtToPxY(ann.y2) };
-                DrawWaveAlphaPx(hdc, p1, p2, penW, col, a);
+                gdi_alpha::DrawDashedLinePx(hdc, p1, p2, penW, col, a, ann.dash, scale,
+                                            ann.type == Annotation::Type::Wave);
             } else {
+                if (ann.path.size() < 2) break;
                 std::vector<POINT> pts;
-                if (ann.type == Annotation::Type::Line) {
-                    POINT p1{ PtToPxX(ann.x1), PtToPxY(ann.y1) };
-                    POINT p2{ PtToPxX(ann.x2), PtToPxY(ann.y2) };
-                    pts = { p1, p2 };
-                } else {
-                    if (ann.path.size() < 2) break;
-                    pts.reserve(ann.path.size());
-                    for (const auto& p : ann.path) {
-                        pts.push_back(POINT{ PtToPxX(p.x), PtToPxY(p.y) });
-                    }
-                }
-                if (pts.size() >= 2) {
-                    DrawPolylineAlphaPx(hdc, pts, penW, col, a);
-                }
+                pts.reserve(ann.path.size());
+                for (const auto& p : ann.path)
+                    pts.push_back(POINT{PtToPxX(p.x), PtToPxY(p.y)});
+                DrawPolylineAlphaPx(hdc, pts, penW, col, a);
             }
             break;
         }
@@ -2558,17 +2522,22 @@ static bool DrawAnnotationsToBuffer(const std::vector<Annotation>& annots, int p
             TEXTMETRICW tm{};
             GetTextMetricsW(localDc, &tm);
             int lineHeight = std::max(1, static_cast<int>(tm.tmHeight));
+            const int gridEm = ann.textGrid ? std::abs(lf.lfHeight) : 0;
             if (ann.writingMode == TextWritingMode::VerticalRl) {
-                vertical_text::Draw(localDc, tr, ann.text, lineHeight);
+                vertical_text::Draw(localDc, tr, ann.text, text_grid::RowPitch(lineHeight, gridEm),
+                                    text_grid::LinePitch(lineHeight, gridEm));
             } else if (!ann.textLines.empty()) {
                 int y = tr.top;
                 int bottomLimit = tr.bottom;
                 for (const auto& line : ann.textLines) {
                     if (y >= bottomLimit) break;
-                    if (!line.empty()) {
+                    if (gridEm > 0) {
+                        annotation_text::DrawLine(localDc, tr.left, y + text_grid::GlyphTopInLine(lineHeight, gridEm),
+                            line, annotation_text::IdeographicWidth(localDc), tr.right - tr.left, gridEm);
+                    } else if (!line.empty()) {
                         TextOutW(localDc, tr.left, y, line.c_str(), static_cast<int>(line.size()));
                     }
-                    y += lineHeight;
+                    y += text_grid::LinePitch(lineHeight, gridEm);
                 }
             } else {
                 DrawTextW(localDc, ann.text.c_str(), static_cast<int>(ann.text.size()), &tr,
@@ -3327,15 +3296,6 @@ static std::vector<PdfPageSpec> BuildAllPdfPageSpecs(bool includeAnnotations) {
     return pages;
 }
 
-std::shared_ptr<const ReservedPdfSource> CaptureReservedPdfSource() {
-    if (!CurrentLogicalPdfDocument() || CurrentLogicalPdfPath().empty()) return {};
-    auto source = std::make_shared<ReservedPdfSource>();
-    if (!GetFileInformationByHandle(g_pdf.fileHandle, &source->identity)) return {};
-    source->path = CurrentLogicalPdfPath();
-    if (const auto* annotations = CurrentLogicalPdfAnnotations()) source->annotations = *annotations;
-    return source;
-}
-
 [[nodiscard]] static bool SamePdfVersion(const BY_HANDLE_FILE_INFORMATION& a,
                                          const BY_HANDLE_FILE_INFORMATION& b) {
     return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
@@ -3347,6 +3307,7 @@ std::shared_ptr<const ReservedPdfSource> CaptureReservedPdfSource() {
 struct OpenedReservedPdf {
     document_source_protection::Source file;
     FPDF_DOCUMENT doc = nullptr;
+    std::optional<std::vector<Annotation>> integratedAnnotations;
 
     ~OpenedReservedPdf() {
         if (!doc) return;
@@ -3483,6 +3444,104 @@ bool StreamPdfWithClrop(const std::filesystem::path& pdf, const std::filesystem:
     return saved;
 }
 
+std::shared_ptr<const ReservedPdfSource> CaptureReservedPdfFile(const std::filesystem::path& pdf,
+                                                                 int& pageCount, std::wstring& error) {
+    pageCount = 0;
+    error.clear();
+    // Adding to the merge list fixes the PDF identity, never a pre-save annotation list.
+    if (!CurrentLogicalPdfPath().empty() && IsSamePath(pdf, CurrentLogicalPdfPath())) {
+        auto current = std::make_shared<ReservedPdfSource>();
+        if (!CurrentLogicalPdfDocument() || !GetFileInformationByHandle(g_pdf.fileHandle, &current->identity)) {
+            error = localization::Text(L"export.pdf_merge.open_failed");
+            return {};
+        }
+        current->path = CurrentLogicalPdfPath();
+        std::lock_guard<std::recursive_mutex> lock(g_pdfiumMutex);
+        pageCount = FPDF_GetPageCount(CurrentLogicalPdfDocument());
+        if (pageCount <= 0) {
+            error = localization::Text(L"export.pdf_merge.open_failed");
+            return {};
+        }
+        return current;
+    }
+
+    OpenedReservedPdf opened;
+    DWORD openError = 0;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const auto key = document_source_protection::Key(pdf.wstring());
+    if (key.empty() || !opened.file.Open(key, false, &openError) ||
+        !GetFileInformationByHandle(opened.file.handle, &info) ||
+        info.nFileSizeHigh != 0 || info.nFileSizeLow == 0) {
+        error = localization::Text(L"export.pdf_merge.open_failed");
+        return {};
+    }
+    const auto loadError = opened.Load(info.nFileSizeLow, nullptr);
+    if (loadError != FPDF_ERR_SUCCESS) {
+        error = localization::Text(loadError == FPDF_ERR_PASSWORD ? L"pdf.permissions.encrypted_pdf"
+                                                                  : L"export.pdf_merge.open_failed");
+        return {};
+    }
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_pdfiumMutex);
+        if (const auto* restriction = PdfExportRestriction(opened.doc, pdf_permissions::Operation::ExportPdf)) {
+            error = localization::Text(restriction);
+            return {};
+        }
+        pageCount = FPDF_GetPageCount(opened.doc);
+    }
+    if (pageCount <= 0) {
+        error = localization::Text(L"export.pdf_merge.open_failed");
+        return {};
+    }
+
+    auto source = std::make_shared<ReservedPdfSource>();
+    source->path = pdf.wstring();
+    source->identity = info;
+    return source;
+}
+
+// The original is already open and version checked. Repeated ranges share
+// this one resolved list for the lifetime of the output, never across exports.
+[[nodiscard]] static bool LoadIntegratedMergeAnnotations(OpenedReservedPdf& opened,
+                                                         const std::wstring& pdf, std::wstring& error) {
+    if (opened.integratedAnnotations) return true;
+    int pageCount = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_pdfiumMutex);
+        pageCount = FPDF_GetPageCount(opened.doc);
+    }
+    std::vector<Annotation> annotations;
+    // A missing sidecar means no saved annotations. One that exists must load
+    // and match, so a damaged file never silently drops annotations.
+    const std::filesystem::path sidecar(clrop_bridge::ClropPathForPdf(pdf));
+    const auto path = ToExtendedWin32PathIfAbsoluteLocal(sidecar);
+    const bool sidecarExists = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    const DWORD sidecarError = sidecarExists ? ERROR_SUCCESS : GetLastError();
+    const auto* live = CurrentLogicalPdfAnnotations();
+    const bool missingLiveAnnotations = !sidecarExists && live && !live->empty() &&
+                                        IsSamePath(pdf, CurrentLogicalPdfPath());
+    if (pageCount <= 0 || sidecar.empty() || missingLiveAnnotations ||
+        (!sidecarExists && sidecarError != ERROR_FILE_NOT_FOUND)) {
+        error = localization::Text(L"export.zip.annotation_mismatch");
+        return false;
+    }
+    if (sidecarExists) {
+        bool mismatch = false;
+        if (!clrop_bridge::LoadAnnotations(sidecar.wstring(), pdf, annotations, mismatch, nullptr,
+                error, clrop_bridge::LoadAnnotationsValidation::Strong, nullptr,
+                clrop_bridge::CorruptFileHandling::KeepOriginal) ||
+            mismatch || std::any_of(annotations.begin(), annotations.end(),
+                                    [&](const Annotation& annotation) {
+                                        return annotation.pageIndex < 0 || annotation.pageIndex >= pageCount;
+                                    })) {
+            if (error.empty()) error = localization::Text(L"export.zip.annotation_mismatch");
+            return false;
+        }
+    }
+    opened.integratedAnnotations.emplace(std::move(annotations));
+    return true;
+}
+
 bool ExportPdfParts(HWND owner, const std::vector<PdfExportPart>& parts,
                     const std::wstring& outPath) {
     if (parts.empty() || outPath.empty()) return false;
@@ -3513,6 +3572,7 @@ bool ExportPdfParts(HWND owner, const std::vector<PdfExportPart>& parts,
         current.annotations = CurrentLogicalPdfAnnotations();
     }
     std::vector<std::unique_ptr<OpenedReservedPdf>> opened(parts.size());
+    const std::vector<Annotation> noAnnotations;
     std::vector<PdfExportDocument> documents;
     documents.reserve(parts.size());
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -3530,7 +3590,19 @@ bool ExportPdfParts(HWND owner, const std::vector<PdfExportPart>& parts,
             opened[i] = OpenReservedPdf(owner, *source, title, pdf_permissions::Operation::ExportPdf);
             if (!opened[i]) return false;
         }
-        documents.push_back({opened[match]->doc, &source->annotations});
+        auto& original = *opened[match];
+        const auto* annotations = &noAnnotations;
+        if (std::any_of(parts[i].pages.begin(), parts[i].pages.end(),
+                        [](const auto& page) { return page.withAnnotations; })) {
+            std::wstring error;
+            if (!LoadIntegratedMergeAnnotations(original, source->path, error)) {
+                ShowSilentMessageDialog(FileOutputNoticeOwner(owner), title, error, SoftNoticeKind::Warning,
+                                        {{localization::Text(L"export.source_label"), source->path}});
+                return false;
+            }
+            annotations = &*original.integratedAnnotations;
+        }
+        documents.push_back({original.doc, annotations});
     }
     // Keep every original open for reading until the single destination save
     // finishes. Failed source validation never reaches the destination writer.
@@ -3551,6 +3623,21 @@ static bool ExportPdfPagesImpl(HWND owner, const std::vector<PdfPageSpec>& pages
     return ExportPdfParts(owner, {{pages, standardTextAnnots, exportScale, matchPdfPaneTextLayout, textColor, embedEditableData}}, outPath);
 }
 
+// These pickers run after integration and pump messages. Recheck the
+// revision here for every format whose writer owns the destination prompt.
+template <size_t N>
+static std::optional<std::wstring> PickIntegratedExportPath(
+    HWND owner, const std::wstring& title, const std::wstring& defaultName,
+    const std::wstring& initialDir, const COMDLG_FILTERSPEC (&filters)[N], const wchar_t* extension) {
+    const auto revision = CurrentEditRevision();
+    auto target = PickSavePath(owner, title.c_str(), defaultName, initialDir, filters, N, extension);
+    if (target && !IsExportStateStable(revision)) {
+        ShowSoftNotice(owner, localization::Text(L"export.unstable"), SoftNoticeKind::Warning);
+        return std::nullopt;
+    }
+    return target;
+}
+
 bool ExportPdfWithAnnotations(HWND owner, bool includeAnnotations, bool standardTextAnnots, double exportScale,
                               bool matchPdfPaneTextLayout, std::wstring* outSavedPath,
                               const pdf_annotation_export::TextColorOptions& textColor, bool embedEditableData) {
@@ -3565,8 +3652,7 @@ bool ExportPdfWithAnnotations(HWND owner, bool includeAnnotations, bool standard
         { L"All Files (*.*)", L"*.*" }
     };
     // PickSavePath(owner, GetUiText().menuExportPdf.c_str(), ...) remains the explicit output-path gate.
-    auto target = PickSavePath(owner, dialogTitle.c_str(),
-                               defName, initialDir, filters, 2, L"pdf");
+    auto target = PickIntegratedExportPath(owner, dialogTitle, defName, initialDir, filters, L"pdf");
     if (!target) return false;
     const bool ok = ExportPdfPagesImpl(owner, pages, *target,
                                        standardTextAnnots, exportScale, matchPdfPaneTextLayout, textColor, embedEditableData);
@@ -3618,8 +3704,7 @@ bool ExportPdfPages(HWND owner, const std::vector<PdfPageSpec>& pages, bool stan
         { L"PDF (*.pdf)", L"*.pdf" },
         { L"All Files (*.*)", L"*.*" }
     };
-    auto target = PickSavePath(owner, dialogTitle.c_str(),
-                               defName, initialDir, filters, 2, L"pdf");
+    auto target = PickIntegratedExportPath(owner, dialogTitle, defName, initialDir, filters, L"pdf");
     if (!target) return false;
     const bool ok = ExportPdfPages(owner, pages, *target, standardTextAnnots, exportScale, matchPdfPaneTextLayout, textColor, embedEditableData);
     if (ok && outSavedPath) *outSavedPath = *target;
@@ -3659,8 +3744,7 @@ bool ExportPdfPagePng(HWND owner, int pageIndex, PdfPngStyle style, bool include
         { L"PNG (*.png)", L"*.png" },
         { L"All Files (*.*)", L"*.*" }
     };
-    auto target = PickSavePath(owner, dialogTitle.c_str(),
-                               defName, initialDir, filters, 2, L"png");
+    auto target = PickIntegratedExportPath(owner, dialogTitle, defName, initialDir, filters, L"png");
     if (!target) return false;
     const bool ok = ExportPdfPagePng(owner, pageIndex, *target, style, includeAnnotations, outWidthPx, outHeightPx);
     if (ok && outSavedPath) *outSavedPath = *target;
@@ -3781,19 +3865,6 @@ bool ExportPdfPagePng(HWND owner, int pageIndex, const std::wstring& outPath, Pd
                                                   includeAnnotations, outWidthPx, outHeightPx);
 }
 
-bool ExportPdfPagePng(HWND owner, const ReservedPdfSource& source, int pageIndex,
-                      const std::wstring& outPath, PdfPngStyle style,
-                      bool includeAnnotations, int outWidthPx, int outHeightPx) {
-    if (IsSamePath(outPath, source.path)) {
-        WarnExportOverwriteOriginal(owner, /*isPdf=*/true);
-        return false;
-    }
-    auto opened = OpenReservedPdf(owner, source, ExperimentalExportDialogTitle(GetUiText().menuExportPngPage),
-                                 pdf_permissions::Operation::ExportImage);
-    return opened && ExportPdfPagePngFromDocument(owner, opened->doc, source.annotations, pageIndex,
-                                                  outPath, style, includeAnnotations, outWidthPx, outHeightPx);
-}
-
 bool ExportNotePlainText(HWND owner, const TextExportOptions& options, std::wstring* outSavedPath) {
     if (outSavedPath) outSavedPath->clear();
     if (g_currentNotePath.empty()) return false;
@@ -3804,8 +3875,7 @@ bool ExportNotePlainText(HWND owner, const TextExportOptions& options, std::wstr
         { L"Text (*.txt)", L"*.txt" },
         { L"All Files (*.*)", L"*.*" }
     };
-    auto target = PickSavePath(owner, dialogTitle.c_str(),
-                               defName, initialDir, filters, 2, L"txt");
+    auto target = PickIntegratedExportPath(owner, dialogTitle, defName, initialDir, filters, L"txt");
     if (!target) return false;
     if (IsSamePath(std::filesystem::path(*target), std::filesystem::path(g_currentNotePath))) {
         WarnExportOverwriteOriginal(owner, /*isPdf=*/false);
@@ -3828,8 +3898,7 @@ bool ExportNoteMarkup(HWND owner, const NoteMarkupExportOptions& options, std::w
         { html ? L"HTML (*.html)" : L"Markdown (*.md)", html ? L"*.html" : L"*.md" },
         { L"All Files (*.*)", L"*.*" }
     };
-    auto target = PickSavePath(owner, dialogTitle.c_str(),
-                               defName, initialDir, filters, 2, html ? L"html" : L"md");
+    auto target = PickIntegratedExportPath(owner, dialogTitle, defName, initialDir, filters, html ? L"html" : L"md");
     if (!target) return false;
     if (IsSamePath(std::filesystem::path(*target), std::filesystem::path(g_currentNotePath))) {
         WarnExportOverwriteOriginal(owner, /*isPdf=*/false);
@@ -3854,7 +3923,7 @@ bool ExportNoteHtml(HWND owner, const NoteMarkupExportOptions& options) {
         { L"HTML (*.html)", L"*.html" },
         { L"All Files (*.*)", L"*.*" }
     };
-    auto target = PickSavePath(owner, dialogTitle.c_str(), defName, initialDir, filters, 2, L"html");
+    auto target = PickIntegratedExportPath(owner, dialogTitle, defName, initialDir, filters, L"html");
     if (!target) return false;
     if (IsSamePath(std::filesystem::path(*target), std::filesystem::path(g_currentNotePath))) {
         WarnExportOverwriteOriginal(owner, /*isPdf=*/false);

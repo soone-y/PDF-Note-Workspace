@@ -3,13 +3,16 @@
 #include <commctrl.h>
 #include <uxtheme.h>
 #include <algorithm>
+#include <chrono>
 #include <richedit.h>
 #include <new>
 
 namespace reader_next {
 void SearchOverview::Clear() {
     active_ = false; next_ = 0; totalLines_ = 1;
-    query_.clear(); pendingLines_.clear(); lines_.clear();
+    query_.clear(); lines_.clear();
+    complete_ = false; count_ = pendingCount_ = 0;
+    pendingStarts_.clear(); starts_.clear();
 }
 bool SearchOverview::Reset(HWND editor, const std::wstring& query, int overviewHeight) {
     Clear();
@@ -17,21 +20,37 @@ bool SearchOverview::Reset(HWND editor, const std::wstring& query, int overviewH
     if (!active_) return true;
     overviewHeight_ = std::max(1, overviewHeight);
     totalLines_ = std::max(1, static_cast<int>(SendMessageW(editor, EM_GETLINECOUNT, 0, 0)));
+    GETTEXTLENGTHEX length{GTL_NUMCHARS | GTL_PRECISE, 1200};
+    textLength_ = std::max<LONG>(0, static_cast<LONG>(SendMessageW(editor, EM_GETTEXTLENGTHEX,
+                                                                    reinterpret_cast<WPARAM>(&length), 0)));
     try { query_ = query; }
     catch (const std::bad_alloc&) { return false; }
     return true;
 }
 SearchOverview::Result SearchOverview::Step(HWND editor) {
-    if (!active_ || query_.empty()) return Result::Complete;
+    if (!active_ || query_.empty() || complete_) return Result::Complete;
     // Bound each UI turn; a dense document must still allow painting/input.
-    const ULONGLONG started = GetTickCount64();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(8);
     try {
-        for (int count = 0; count < 256; ++count) {
+        do {
             FINDTEXTEXW find{};
             find.lpstrText = const_cast<wchar_t*>(query_.c_str());
-            find.chrg = {next_, -1};
+            // Search a bounded window: RichEdit can spend milliseconds per call when
+            // asked to search to the end, which made dense queries take many seconds.
+            // Windows overlap by more than one match, so none is missed at an edge;
+            // the matching itself stays RichEdit's, like navigation.
+            const LONG overlap = static_cast<LONG>(std::min<size_t>(query_.size() * 2 + 2, kScanWindow / 2));
+            const LONG windowEnd = next_ >= textLength_ - kScanWindow ? -1 : next_ + kScanWindow;
+            find.chrg = {next_, windowEnd};
             if (SendMessageW(editor, EM_FINDTEXTEXW, FR_DOWN, reinterpret_cast<LPARAM>(&find)) < 0) {
-                lines_.swap(pendingLines_); pendingLines_.clear();
+                if (windowEnd >= 0) {
+                    next_ = windowEnd - overlap;
+                    continue;
+                }
+                starts_.swap(pendingStarts_); pendingStarts_.clear();
+                if (pendingCount_ > kMaxStarts) starts_.clear();
+                count_ = pendingCount_;
+                complete_ = true;
                 return Result::Complete;
             }
             if (find.chrgText.cpMax <= next_) return Result::Failed;
@@ -42,12 +61,13 @@ SearchOverview::Result SearchOverview::Step(HWND editor) {
             // by the band height even when millions of lines match.
             const auto row = [this](int line) { return static_cast<long long>(line) * overviewHeight_ / totalLines_; };
             for (int line = first; line <= last; ++line)
-                if (pendingLines_.empty() || row(pendingLines_.back()) != row(line)) pendingLines_.push_back(line);
+                if (lines_.empty() || row(lines_.back()) != row(line)) lines_.push_back(line);
+            if (++pendingCount_ <= kMaxStarts) pendingStarts_.push_back(find.chrgText.cpMin);
+            else if (!pendingStarts_.empty()) { pendingStarts_.clear(); pendingStarts_.shrink_to_fit(); }
             next_ = find.chrgText.cpMax;
-            if (GetTickCount64() - started >= 8) break;
-        }
+        } while (std::chrono::steady_clock::now() < deadline);
     } catch (const std::bad_alloc&) {
-        pendingLines_.clear(); lines_.clear(); return Result::Failed;
+        return Result::Failed;
     }
     return Result::Pending;
 }

@@ -16,6 +16,57 @@ std::size_t NextLine(const std::string& json, std::size_t pos) {
     return newline == std::string::npos ? json.size() : newline + 1;
 }
 
+// Where reading resumes after a field whose value could not be read.  An
+// object or array value may span lines: resuming on the next line would read
+// its inner keys as settings of their own, so its lines are skipped up to the
+// bracket that closes it, or up to a line that starts a key no further
+// indented than the damaged field (its closing bracket is missing).
+std::size_t SkipDamagedValue(const std::string& json, std::size_t fieldStart, std::size_t valueStart) {
+    if (valueStart >= json.size() || (json[valueStart] != '{' && json[valueStart] != '[')) {
+        return NextLine(json, fieldStart);
+    }
+    const std::size_t lineStart = json.rfind('\n', fieldStart);
+    const std::size_t fieldIndent = fieldStart - (lineStart == std::string::npos ? 0 : lineStart + 1);
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    for (std::size_t pos = valueStart; pos < json.size(); ++pos) {
+        const char ch = json[pos];
+        if (ch == '\n') {
+            // A JSON string never holds a raw line break: a damaged one ends here.
+            inString = false;
+            escaped = false;
+            std::size_t next = pos + 1;
+            while (next < json.size() && (json[next] == ' ' || json[next] == '\t')) ++next;
+            if (next < json.size() && json[next] == '"' && next - (pos + 1) <= fieldIndent) return next;
+            continue;
+        }
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                inString = false;
+            }
+            continue;
+        }
+        if (ch == '"') {
+            inString = true;
+        } else if (ch == '{' || ch == '[') {
+            ++depth;
+        } else if ((ch == '}' || ch == ']') && --depth == 0) {
+            // A value whose own closing bracket is missing takes the file's
+            // last brace instead: then it closed nothing, and skipping to it
+            // would lose every field that follows.  Read on line by line.
+            std::size_t rest = pos + 1;
+            json_fields::SkipJsonWhitespace(json, &rest);
+            return rest < json.size() ? pos + 1 : NextLine(json, fieldStart);
+        }
+    }
+    return json.size();  // the file ends inside the damaged value
+}
+
 class LineIndex {
 public:
     explicit LineIndex(const std::string& text) {
@@ -104,17 +155,21 @@ Result SalvageTopLevelObject(const std::string& rawJson) {
             continue;
         }
         json_fields::SkipJsonWhitespace(json, &cursor);
-        if (cursor >= json.size() || json[cursor] != ':') {
+        const auto skipDamaged = [&](std::size_t valueStart) {
             report(IssueKind::UnreadableValue, fieldStart, key);
-            pos = NextLine(json, fieldStart);
+            pos = SkipDamagedValue(json, fieldStart, valueStart);
+            json_fields::SkipJsonWhitespace(json, &pos);
+            if (pos < json.size() && json[pos] == ',') ++pos;
+        };
+        if (cursor >= json.size() || json[cursor] != ':') {
+            skipDamaged(cursor);
             continue;
         }
         ++cursor;
         json_fields::SkipJsonWhitespace(json, &cursor);
         const std::size_t valueStart = cursor;
         if (!json_fields::ParseJsonValueLite(json, &cursor, 0)) {
-            report(IssueKind::UnreadableValue, fieldStart, key);
-            pos = NextLine(json, fieldStart);
+            skipDamaged(valueStart);
             continue;
         }
         const std::size_t valueEnd = cursor;

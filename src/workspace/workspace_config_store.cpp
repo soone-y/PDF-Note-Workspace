@@ -269,6 +269,10 @@ bool workspace_config_store::SaveToFile(const std::filesystem::path& path, const
     return saved;
 }
 
+bool workspace_config_store::IsSavingHeld(const std::filesystem::path& root) {
+    return IsWorkspaceConfigAutoPersistBlockedForRoot(root);
+}
+
 bool workspace_config_store::Save(const std::filesystem::path& root, const WorkspaceConfig& cfg,
                                  const std::wstring& activeRoot) {
     if (IsWorkspaceConfigAutoPersistBlockedForRoot(root)) return false;

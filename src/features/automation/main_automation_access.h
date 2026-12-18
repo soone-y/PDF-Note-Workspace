@@ -10,6 +10,7 @@
 // `using namespace main_automation;` without being rewritten.
 
 #include "core/annot_tool_definition.h"
+#include "core/annot_tool_shortcuts.h"
 #include "ui/lists/empty_clro_delete_result.h"
 
 #include <windows.h>
@@ -45,6 +46,7 @@ void DismissNoteInputAssistNotice(HWND owner);
 // Annotation tools and toolbar.
 bool SelectAnnotToolMode(HWND hWnd, ToolMode mode, bool cycleOption, bool reverse, bool direct = false);
 [[nodiscard]] bool SelectLastShapeToolInGroup(HWND hWnd, ToolMode group);
+void DispatchAnnotToolShortcutBinding(HWND owner, const AnnotToolShortcutBinding& binding);
 bool ToolModeEnabledForCurrentPdfView(ToolMode mode);
 bool EnsureToolbarPaletteButtons();
 

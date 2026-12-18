@@ -2,6 +2,7 @@
 #include "app/main_escape_backup.h"
 #include "core/localization.h"
 #include "core/app_core.h"
+#include "core/text_font_sizes.h"
 #include "core/line_tool_styles.h"
 #include "core/json_string.h"
 #include "core/json_fields.h"
@@ -85,8 +86,8 @@ void ApplyConfigToUI(HWND hWnd) {
     if (g_textFontName.empty()) g_textFontName = GetDefaultFontFaceName();
     g_textFontName = ResolveFontFaceName(g_textFontName);
     g_textFontActiveSizeSlot = std::clamp(g_config.textFontActiveSizeSlot, 0, 1);
-    g_textFontPtSlotA = std::clamp(g_config.textFontPtSlotA, 6.0, 96.0);
-    g_textFontPtSlotB = std::clamp(g_config.textFontPtSlotB, 6.0, 96.0);
+    g_textFontPtSlotA = std::clamp(g_config.textFontPtSlotA, text_font_sizes::kMinPt, text_font_sizes::kMaxPt);
+    g_textFontPtSlotB = std::clamp(g_config.textFontPtSlotB, text_font_sizes::kMinPt, text_font_sizes::kMaxPt);
     g_textFontUseA4ScaleSlotA = g_config.textFontUseA4ScaleSlotA;
     g_textFontUseA4ScaleSlotB = g_config.textFontUseA4ScaleSlotB;
     if (g_config.textFontPt > 0.0) g_textFontPt = g_config.textFontPt;
@@ -102,6 +103,7 @@ void ApplyConfigToUI(HWND hWnd) {
     g_textBoxReadableBackgroundInverted = g_config.textBoxReadableBackgroundInverted;
     g_textBoxAutoWrap = g_config.textBoxAutoWrap;
     g_textBoxVertical = g_config.textBoxVertical;
+    g_textBoxGrid = g_config.textBoxGrid;
     if (!g_config.noteFontName.empty()) g_noteFontName = g_config.noteFontName;
     if (g_noteFontName.empty()) g_noteFontName = GetDefaultFontFaceName();
     g_noteFontName = ResolveFontFaceName(g_noteFontName);
@@ -263,7 +265,7 @@ void ApplyConfigToUI(HWND hWnd) {
         SendMessageW(g_hChkTextAutoWrap, BM_SETCHECK,
                      g_textBoxAutoWrap ? BST_CHECKED : BST_UNCHECKED, 0);
     }
-    SyncToolbarTextWritingMode();
+    SyncToolbarTextLayoutOptions();
     if (g_hChkPanMouseWheelZoom) {
         SendMessageW(g_hChkPanMouseWheelZoom, BM_SETCHECK,
                      g_config.panMouseWheelZoom ? BST_CHECKED : BST_UNCHECKED, 0);

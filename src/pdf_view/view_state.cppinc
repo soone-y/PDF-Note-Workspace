@@ -510,8 +510,14 @@ double LayoutToClientScale() {
     return (kDpi * scale) / kTextBoxLayoutDpi;
 }
 
-int LayoutPadPx() {
-    return std::max(1, static_cast<int>(std::lround(kTextPadPx * kTextBoxLayoutDpi / kDpi)));
+int LayoutPadPx(double fontPt) {
+    // Layout px equal raster px, so the editor pads exactly like the reader.
+    static_assert(kTextBoxLayoutDpi == annotation_text::kRasterDpi);
+    return annotation_text::PadForFontPt(fontPt);
+}
+
+int EditLayoutPadPx() {
+    return LayoutPadPx(g_pdf.editFontPt > 0.0 ? g_pdf.editFontPt : g_textFontPt);
 }
 
 double ComputePdfRenderScale(double displayScale) {
@@ -654,6 +660,30 @@ static double ResolveTextToolBaseFontPt(double preferredPt) {
     return (preferredPt > 0.0) ? preferredPt : kFallbackTextFontPt;
 }
 
+namespace {
+constexpr double kA4WidthPt = 595.0;
+constexpr double kA4HeightPt = 842.0;
+constexpr double kAdaptivePageScaleMax = 6.0;
+// Small sizes chosen on the toolbar must reach the box as chosen.
+constexpr double kAdaptiveFontPtMin = text_font_sizes::kMinPt;
+constexpr double kAdaptiveFontPtMax = 192.0;
+
+// How much an A4-relative size grows on the page: pages larger than A4 scale
+// with the square root of their area; smaller pages keep the size.
+double A4PageScale(int pageIndex) {
+    if (pageIndex < 0 || pageIndex >= static_cast<int>(g_pdf.pages.size())) return 1.0;
+    const auto& page = g_pdf.pages[static_cast<size_t>(pageIndex)];
+    const double pageAreaPt = std::max(1.0, page.widthPt * page.heightPt);
+    return std::clamp(std::sqrt(pageAreaPt / (kA4WidthPt * kA4HeightPt)), 1.0, kAdaptivePageScaleMax);
+}
+} // namespace
+
+double TextFontPtForPage(int pageIndex, double basePt, bool useA4Scale) {
+    const double baseFontPt = ResolveTextToolBaseFontPt(basePt);
+    if (!useA4Scale || pageIndex < 0 || pageIndex >= static_cast<int>(g_pdf.pages.size())) return baseFontPt;
+    return std::clamp(baseFontPt * A4PageScale(pageIndex), kAdaptiveFontPtMin, kAdaptiveFontPtMax);
+}
+
 AdaptiveTextPreset ComputeAdaptiveTextPresetForPage(int pageIndex, double preferredBasePt) {
     AdaptiveTextPreset preset;
     const double baseFontPt = ResolveTextToolBaseFontPt(preferredBasePt);
@@ -666,18 +696,7 @@ AdaptiveTextPreset ComputeAdaptiveTextPresetForPage(int pageIndex, double prefer
     }
 
     const auto& page = g_pdf.pages[static_cast<size_t>(pageIndex)];
-    constexpr double kA4WidthPt = 595.0;
-    constexpr double kA4HeightPt = 842.0;
-    constexpr double kAdaptivePageScaleMax = 6.0;
-    constexpr double kAdaptiveFontPtMin = 8.0;
-    constexpr double kAdaptiveFontPtMax = 192.0;
-
-    const double refAreaPt = kA4WidthPt * kA4HeightPt;
-    const double pageAreaPt = std::max(1.0, page.widthPt * page.heightPt);
-    double pageScale = std::sqrt(pageAreaPt / refAreaPt);
-    pageScale = std::clamp(pageScale, 1.0, kAdaptivePageScaleMax);
-
-    preset.fontPt = std::clamp(baseFontPt * pageScale, kAdaptiveFontPtMin, kAdaptiveFontPtMax);
+    preset.fontPt = TextFontPtForPage(pageIndex, baseFontPt, true);
 
     double boxScale = preset.fontPt / std::max(1.0, baseFontPt);
     double maxWidthPt = std::max(kDefaultTextWidthPt, page.widthPt - 8.0);
@@ -704,7 +723,12 @@ double NewTextBoxTopFromClickY(double clickYpt, double fontPt, const std::wstrin
         int fallbackPx = std::max(1, static_cast<int>(std::round(fontPt * kDpi / 72.0 * scale)));
         lineHeightPx = fallbackPx;
     }
-    int padPx = std::max(1, static_cast<int>(std::round(kTextPadPx * scale)));
+    if (g_textBoxGrid) {
+        // On the grid the first line's glyphs are centred in a taller line.
+        const int em = std::max(1, static_cast<int>(std::round(fontPt * kDpi / 72.0 * scale)));
+        lineHeightPx += text_grid::GlyphTopInLine(lineHeightPx, em);
+    }
+    int padPx = std::max(1, static_cast<int>(std::round(annotation_text::PadPtForFontPt(fontPt) * kDpi / 72.0 * scale)));
     // PDF Y increases upward; reduce the offset to start input slightly lower.
     constexpr int kTextClickDownOffsetPx = 2;
     int offsetPx = padPx + lineHeightPx - kTextClickDownOffsetPx - kTextInputDownBiasPx;
@@ -724,9 +748,14 @@ double NewTextBoxTopFromClickY(double clickYpt, double fontPt, const std::wstrin
         Annotation metric;
         metric.fontPt = result.preset.fontPt;
         metric.fontName = g_textFontName;
-        const double pad = kTextPadPx * 72.0 / kDpi;
+        const double pad = annotation_text::PadPtForFontPt(result.preset.fontPt);
         const double cell = TextBoxReeditLineHeightPt(metric);
         result.preset.widthPt = result.preset.heightPt = cell + pad * 2;
+        if (g_textBoxGrid) {
+            const int em = TextBoxFontHeightPx(result.preset.fontPt);
+            result.preset.widthPt = LayoutPxToPt(text_grid::GridLinePitch(em)) + pad * 2;
+            result.preset.heightPt = LayoutPxToPt(em) + pad * 2;
+        }
         result.left = x - pad;
         result.top = y + pad - kTextInputDownBiasPx * 72.0 / kDpi / scale;
     }

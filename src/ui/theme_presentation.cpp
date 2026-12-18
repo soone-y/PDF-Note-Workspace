@@ -266,6 +266,7 @@ static bool ButtonIsKnownCheckbox(HWND hWnd) {
            hWnd == g_hChkTextReadableBackground ||
            hWnd == g_hChkTextAutoWrap ||
            hWnd == g_hChkTextVertical ||
+           hWnd == g_hChkTextGrid ||
            hWnd == g_hChkPanMouseWheelZoom ||
            hWnd == g_hChkShortcutHeading1 ||
            hWnd == g_hChkShortcutBack ||

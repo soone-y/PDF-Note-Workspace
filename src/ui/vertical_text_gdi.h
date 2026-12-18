@@ -14,10 +14,13 @@ inline wchar_t Presentation(wchar_t ch) {
     default: return ch;
     }
 }
-inline RECT Cell(const RECT& inner, int pitch, Position p) {
-    const int right = inner.right - p.column * pitch;
-    return {right - pitch, inner.top + p.row * pitch, right, inner.top + (p.row + 1) * pitch};
+// rowPitch runs down a column; columnPitch is the distance between columns
+// (wider than a row on the manuscript-paper grid, the same otherwise).
+inline RECT Cell(const RECT& inner, int rowPitch, int columnPitch, Position p) {
+    const int right = inner.right - p.column * columnPitch;
+    return {right - columnPitch, inner.top + p.row * rowPitch, right, inner.top + (p.row + 1) * rowPitch};
 }
+inline RECT Cell(const RECT& inner, int pitch, Position p) { return Cell(inner, pitch, pitch, p); }
 // Full-width characters take the font's vertical alternates (the OpenType vert feature GDI applies
 // to "@" faces): punctuation sits at the upper right, brackets, the prolonged sound mark, wave dash
 // and ellipsis turn, and small kana shift toward the upper right. Half-width Latin, digits and
@@ -49,9 +52,15 @@ inline HFONT CreateVerticalFace(HDC dc) {
     return vertical;
 }
 // Uses the caller's selected font/color and preserves its clipping state.
-inline void Draw(HDC dc, const RECT& inner, std::wstring_view text, int pitch) {
+inline void Draw(HDC dc, const RECT& inner, std::wstring_view text, int pitch, int columnPitch = 0) {
     pitch = std::max(1, pitch);
-    const auto layout = Build(text, std::max(1, static_cast<int>((inner.bottom - inner.top) / pitch)));
+    columnPitch = columnPitch > 0 ? columnPitch : pitch;
+    const int capacity = std::max(1, static_cast<int>((inner.bottom - inner.top) / pitch));
+    auto layout = Build(text, capacity);
+    // A box sized before the hanging cell was reserved may be a column short for
+    // the current breaks; fill every cell instead so none of its text is clipped.
+    const int columnsFit = std::max(1, static_cast<int>((inner.right - inner.left + 1) / columnPitch));
+    if (static_cast<int>(layout.columns.size()) > columnsFit) layout = Build(text, capacity, false);
     const int saved = SaveDC(dc);
     if (!saved) return;
     IntersectClipRect(dc, inner.left, inner.top, inner.right, inner.bottom);
@@ -64,8 +73,10 @@ inline void Draw(HDC dc, const RECT& inner, std::wstring_view text, int pitch) {
         SelectObject(dc, upright);
     }
     bool verticalSelected = false;
+    TEXTMETRICW uprightMetrics{};
+    GetTextMetricsW(dc, &uprightMetrics);
     for (const auto& glyph : layout.glyphs) {
-        const auto cell = Cell(inner, pitch, glyph.position);
+        const auto cell = Cell(inner, pitch, columnPitch, glyph.position);
         if (cell.right <= inner.left) break;
         std::wstring display(text.substr(glyph.start, glyph.length));
         const bool turn = vertical && UsesVerticalFace(display);
@@ -84,10 +95,10 @@ inline void Draw(HDC dc, const RECT& inner, std::wstring_view text, int pitch) {
         // A downward run's reference point is its upper right corner: centre the em box across the
         // column and the advance along it.
         if (turn)
-            TextOutW(dc, cell.left + (pitch + verticalMetrics.tmHeight) / 2, cell.top + (pitch - size.cx) / 2,
+            TextOutW(dc, cell.left + (columnPitch + verticalMetrics.tmHeight) / 2, cell.top + (pitch - size.cx) / 2,
                      display.data(), static_cast<int>(display.size()));
         else
-            TextOutW(dc, cell.left + (pitch - size.cx) / 2, cell.top,
+            TextOutW(dc, cell.left + (columnPitch - size.cx) / 2, cell.top + (pitch - uprightMetrics.tmHeight) / 2,
                      display.data(), static_cast<int>(display.size()));
     }
     if (verticalSelected) SelectObject(dc, upright);

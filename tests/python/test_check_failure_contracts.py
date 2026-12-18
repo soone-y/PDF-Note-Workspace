@@ -221,8 +221,13 @@ $functionsFile = Join-Path (Split-Path -Parent $env:PDF_NOTE_FAKE_CHECK_HOST) 'f
 . $functionsFile
 function Get-Process { param($Id, $ErrorAction) [pscustomobject]@{ Path = $env:PDF_NOTE_FAKE_CHECK_HOST } }
 function Write-Info { param($Message) Write-Host $Message }
+function Write-Warn { param($Message) Write-Host $Message }
+function Assert-SessionUnlocked { param($When) }
+function Test-SessionLocked { $false }
 $fullMarker = Join-Path (Split-Path -Parent $env:PDF_NOTE_FAKE_CHECK_HOST) 'full_called.txt'
-foreach ($case in @(@('PASS', 0), @('PASS', 7), @('FAIL', 0), @('MISSING', 0))) {
+foreach ($case in @(@('PASS', 0, 'PASS'), @('PASS', 7, 'PASS'), @('FAIL', 0, 'PASS'), @('MISSING', 0, 'PASS'),
+    @('PASS', 0, 'PARTIAL'), @('PASS', 0, 'MISSING'), @('PASS', 0, 'NOT_RUN'), @('PASS', 0, 'BUILD_ONLY'))) {
+    $env:PDF_NOTE_FAKE_FULL_STATUS = $case[2]
     $env:PDF_NOTE_FAKE_FAST_STATUS = $case[0]
     $env:PDF_NOTE_FAKE_CHECK_EXIT = [string]$case[1]
     Remove-Item -LiteralPath $fullMarker -ErrorAction SilentlyContinue
@@ -232,7 +237,7 @@ foreach ($case in @(@('PASS', 0), @('PASS', 7), @('FAIL', 0), @('MISSING', 0))) 
         if ($_.Exception.Message -notlike '*final confirmation word will not be issued*') { throw }
         $failed = $true
     }
-    $expectFailure = $case[0] -ne 'PASS' -or $case[1] -ne 0
+    $expectFailure = $case[0] -ne 'PASS' -or $case[1] -ne 0 -or $case[2] -ne 'PASS'
     if ($failed -ne $expectFailure) { throw 'Publish accepted failed checks or rejected success' }
     if ((Test-Path -LiteralPath $fullMarker) -ne ($case[0] -eq 'PASS')) { throw 'Full checks ran after failed fast gates, or were skipped after passing ones' }
 }
@@ -271,6 +276,24 @@ if ($args -contains '-Command') {
 if ($args -notcontains '-ContinueOnFailure') { throw 'Aggregate mode missing' }
 if (@($args | Where-Object { $_ -like '-Skip*' -or $_ -eq '-OnlyStep' }).Count) { throw 'Publish requested partial checks' }
 Set-Content -LiteralPath (Join-Path $PSScriptRoot 'full_called.txt') -Value 'called'
+if ($args -notcontains '-LogDir') { throw 'Full summary path missing' }
+$dir = $args[[array]::IndexOf($args, '-LogDir') + 1]
+if ($env:PDF_NOTE_FAKE_FULL_STATUS -ne 'MISSING') {
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $status = if ($env:PDF_NOTE_FAKE_FULL_STATUS -eq 'NOT_RUN') { 'NOT_RUN' } else { 'PASS' }
+    $steps = @(@{name = 'Build'; status = $status})
+    if ($env:PDF_NOTE_FAKE_FULL_STATUS -ne 'BUILD_ONLY') {
+        foreach ($name in @('Text Integrity Gate', 'Dependency Security Gate', 'Codebase Validation',
+                            'Repository Script and Text Gate', 'Safety Scans')) {
+            $steps += @{name = $name; status = 'PASS'}
+        }
+    }
+    @{ format = 'repo-check-summary-v1'; status = 'PASS'; continue_on_failure = $true
+       partial_run = $env:PDF_NOTE_FAKE_FULL_STATUS -eq 'PARTIAL'; build_failed = $false; run_error = ''
+       counts = @{ selected = $steps.Count; pass = $steps.Count; fail = 0; not_run = 0 }
+       steps = $steps
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $dir 'summary.json') -Encoding UTF8
+}
 Write-Output 'fixture summary emitted'
 $global:LASTEXITCODE = [int]$env:PDF_NOTE_FAKE_CHECK_EXIT
 """, encoding="utf-8")

@@ -20,6 +20,9 @@ struct ReaderMathSet {
     std::vector<std::shared_ptr<const mathrender::Formula>> formulas; // Parallel to spans.
     std::map<std::tuple<size_t, bool, int, int>, std::string> pictures;
     std::map<std::tuple<size_t, bool, int, int>, int> descents; // Twips below the text baseline.
+    // Notes only: the main application's inline render plan, sorted by source
+    // position. Empty when the plan cannot be built; the reader then falls back.
+    std::vector<ReaderInlineRun> inlineRuns;
 };
 
 enum class ReaderMathSource { Note, TeX };

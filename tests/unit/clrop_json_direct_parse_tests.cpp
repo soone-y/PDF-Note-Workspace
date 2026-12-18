@@ -278,12 +278,15 @@ void RunReadableSerializationTests() {
 
     doc.pages[0].items[0].writingMode = "vertical_rl";
     doc.pages[0].items[0].backgroundAssistMode = "off";
+    doc.pages[0].items[0].textLayout = "grid";
     doc.pages[0].items[0].alpha = 0;
     doc.pages[0].items[1].arrowHead = "double";
     Expect(clrop::SerializeClrop(doc, json, error) && clrop::ParseClropFromJson(json, loaded, error) &&
         loaded.pages.size() == 1 && loaded.pages[0].items.size() == 2 &&
         loaded.pages[0].items[0].writingMode == "vertical_rl" &&
         loaded.pages[0].items[0].backgroundAssistMode == "off" &&
+        loaded.pages[0].items[0].textLayout == "grid" &&
+        json.find("\"text_layout\":\"grid\"") != std::string::npos &&
         loaded.pages[0].items[0].alpha == 0 && loaded.pages[0].items[1].arrowHead == "double",
         "non-default modes, transparent opacity and arrow heads remain explicit");
 

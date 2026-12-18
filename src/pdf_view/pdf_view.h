@@ -25,6 +25,22 @@ void ClearPdfState();
 // UI-thread only; remains dismissed until the next application start.
 void DismissPdfStartupGuide();
 [[nodiscard]] bool ApplyPdfTextBoxWritingMode(HWND pdfWnd, TextWritingMode mode);
+// Manuscript-paper grid of the edited or selected TextBox, else the creation default.
+[[nodiscard]] bool GetToolbarTextBoxGrid();
+[[nodiscard]] bool ApplyPdfTextBoxGrid(HWND pdfWnd, bool grid);
+// True while a TextBox is edited or selected: toolbar TextBox options then
+// apply to that box only and leave the creation defaults unchanged.
+bool HasPdfTextBoxOptionTarget();
+// Page of the TextBox being edited or selected, else -1.
+[[nodiscard]] int PdfTextBoxOptionTargetPage();
+// Actual size of a toolbar size choice on a page (A4-relative choices grow on larger pages).
+[[nodiscard]] double TextFontPtForPage(int pageIndex, double basePt, bool useA4Scale);
+// Sizes the edited or selected TextBox only; the A/B creation sizes stay unchanged.
+[[nodiscard]] bool ApplyPdfTextBoxFontSize(HWND pdfWnd, double basePt, bool useA4Scale);
+[[nodiscard]] bool ApplyPdfTextBoxBackgroundAssist(HWND pdfWnd, bool enabled, bool inverted);
+// Background assist shown on the toolbar: the target box's, else the defaults.
+void GetToolbarTextBoxBackgroundAssist(bool* enabled, bool* inverted);
+void SyncToolbarTextReadableBackground();
 void BuildPageCaches(HWND pdfWnd);
 bool LoadPdfDocument(HWND pdfWnd, const std::wstring& path);
 [[nodiscard]] bool LoadImageDocument(HWND pdfWnd, const std::wstring& path);
@@ -44,13 +60,22 @@ bool LoadPdfDocument(HWND pdfWnd, const std::wstring& path);
                                          std::wstring* trace, std::wstring* outError);
 #endif
 void SetPdfScale(HWND pdfWnd, double newScale, POINT focusInClient);
-void ResizePdfOrSelectedTextBox(HWND pdfWnd, bool enlarge);
+// Ctrl+Alt+Plus/Minus. While editing a text box it zooms the PDF; otherwise
+// it steps the font size of the text box the user is looking at (see
+// ResolveTextBoxFontShortcutTarget). Every refusal shows a quiet notice.
+enum class TextBoxFontStepResult { Changed, AtLimit, NoTarget, Busy, PdfZoomed };
+TextBoxFontStepResult ResizePdfOrSelectedTextBox(HWND pdfWnd, bool enlarge);
+// The annotation-list row while the list has focus, else the selected box the
+// toolbar shows. Returns -1 unless it is a text box.
+[[nodiscard]] int ResolveTextBoxFontShortcutTarget(HWND focus);
 // UI-thread view-only action. Keeps the current page/rotation; refuses active
 // editing/dragging and invalid viewport geometry without changing the view.
 [[nodiscard]] bool FitCurrentPdfPageToView(HWND pdfWnd);
 int  PageAtCurrentView();
 void SetPdfFlowMode(HWND pdfWnd, const std::wstring& mode);
 void ApplyPdfDisplayMode(HWND pdfWnd);
+// Toggles g_config.pdfFillPageGaps and relayouts while keeping the view anchor.
+void SetPdfFillPageGaps(HWND pdfWnd, bool fill);
 void TickScroll(HWND hwnd);
 void JumpToPage(HWND pdfWnd, int index);
 void JumpToPdfPoint(HWND pdfWnd, int pageIndex, double xPt, double yPt);
@@ -83,6 +108,7 @@ bool DuplicateAnnotationAtIndex(HWND owner, int index);
 bool ReorderAnnotationAtIndex(HWND owner, int index, bool bringToFront);
 bool UpdateAnnotationAtIndex(HWND owner, int index, const Annotation& after);
 #if PDF_NOTE_ENABLE_UI_AUTOMATION
+[[nodiscard]] bool RunPdfTextBoxFontShortcutProbe(HWND owner, std::wstring* trace, std::wstring* error);
 [[nodiscard]] bool RunAnnotationPageTargetProbe(HWND owner, const std::wstring& outputDirectory,
                                                std::wstring* trace, std::wstring* outError);
 #endif

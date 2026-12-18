@@ -79,4 +79,5 @@
 #include <imm.h>
 #include <wincodec.h>
 
+#include "core/text_font_sizes.h"
 #include "pdf_view/view_state.cppinc"

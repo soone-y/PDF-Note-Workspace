@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "core/annot_stage_replay.h"
+#include "core/annot_pending_link.h"
 #include "clrop/json.h"
 
 #define PDF_NOTE_ANNOT_COMMAND_CODEC_ONLY
@@ -218,7 +219,92 @@ void RunFollowupCases() {
     Check(!journalCoordinates.Apply(&annots, forged), "journal coordinates lose checkpoint bbox allowance");
 }
 
+void CheckCanceledLinkHistory() {
+    using List = std::vector<Annotation>;
+    using Stack = std::vector<AnnotCommand>;
+    auto first = Text(L"first");
+    first.pageIndex = 0;
+    const auto second = Text(L"second");
+    Annotation marker;
+    marker.id = L"point";
+    marker.type = Annotation::Type::LinkMarker;
+    marker.pageIndex = 0;
+    marker.linkId = L"draft";
+    auto duplicate = marker;
+    duplicate.id = L"copy";
+    auto other = marker;
+    other.linkId = L"completed";
+
+    const auto add = [](int index, const Annotation& a) {
+        AnnotCommand cmd;
+        cmd.afterIndex = index;
+        cmd.after = a;
+        return cmd;
+    };
+    AnnotCommand moveMarker;
+    moveMarker.kind = AnnotCommandKind::Reorder;
+    moveMarker.snapshot = {first, marker, second};
+    moveMarker.afterSnapshot = {marker, first, second};
+    auto moveText = Update(second);
+    moveText.beforeIndex = 2;
+    moveText.afterIndex = 0;
+    moveText.after.pageIndex = 0;
+    const auto& edited = moveText.after;
+    AnnotCommand reorder;
+    reorder.kind = AnnotCommandKind::Reorder;
+    reorder.snapshot = {edited, marker, duplicate, first};
+    reorder.afterSnapshot = {first, marker, edited, duplicate};
+    AnnotCommand remove;
+    remove.kind = AnnotCommandKind::Remove;
+    remove.beforeIndex = 3;
+    remove.before = duplicate;
+    AnnotCommand retarget;
+    retarget.kind = AnnotCommandKind::Update;
+    retarget.beforeIndex = retarget.afterIndex = 1;
+    retarget.before = marker;
+    retarget.after = other;
+    auto restore = retarget;
+    std::swap(restore.before, restore.after);
+    AnnotCommand clear;
+    clear.kind = AnnotCommandKind::ClearAll;
+    clear.snapshot = {first, marker, edited};
+
+    // Cancel at every boundary, including after undoing the placement and
+    // after Clear All. Expected rows omit only the unfinished link.
+    const Stack history{add(0, first), add(1, marker), add(2, second), moveMarker,
+                        moveText, add(2, duplicate), reorder, remove, retarget, restore, clear};
+    const std::vector<List> expected{
+        {}, {first}, {first}, {first, second}, {first, second}, {edited, first},
+        {edited, first}, {first, edited}, {first, edited}, {first, other, edited},
+        {first, edited}, {}};
+    List live;
+    for (size_t cut = 0; cut <= history.size(); ++cut) {
+        if (cut) Check(TryApplyAnnotCommandForward(&live, history[cut - 1]), "valid link history fixture");
+        Stack undo(history.begin(), history.begin() + cut);
+        Stack redo(history.begin() + cut, history.end());
+        std::reverse(redo.begin(), redo.end());
+        Check(!annot_pending_link::PruneHistory(live, undo, redo, L"unrelated"), "unrelated cancellation");
+        Check(annot_pending_link::PruneHistory(live, undo, redo, L"draft"), "pending history detected");
+        List backward = expected.at(cut), forward = backward;
+        Check(!annot_pending_link::PruneHistory(backward, undo, redo, L"draft"), "repeat cancellation is inert");
+        for (size_t i = cut; i > 0; --i) {
+            if (AnnotationListsMatchExactly(expected[i], expected[i - 1])) continue;
+            Check(!undo.empty() && TryApplyAnnotCommandReverse(&backward, undo.back()) &&
+                  AnnotationListsMatchExactly(backward, expected[i - 1]), "undo keeps only surviving edits");
+            if (!undo.empty()) undo.pop_back();
+        }
+        for (size_t i = cut; i < history.size(); ++i) {
+            if (AnnotationListsMatchExactly(expected[i], expected[i + 1])) continue;
+            Check(!redo.empty() && TryApplyAnnotCommandForward(&forward, redo.back()) &&
+                  AnnotationListsMatchExactly(forward, expected[i + 1]), "redo keeps only surviving edits");
+            if (!redo.empty()) redo.pop_back();
+        }
+        Check(undo.empty() && redo.empty(), "no stale marker or empty steps remain");
+    }
+}
+
 void Run() {
+    CheckCanceledLinkHistory();
     const auto original = Text();
     auto legacy = RoundTrip(Update(original), true);
     Check(legacy.numericPrecision == AnnotNumericPrecision::Legacy6, "absent precision means legacy six");

@@ -7,6 +7,7 @@ import argparse
 import base64
 import ctypes
 from ctypes import wintypes as w
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,13 +30,26 @@ class DesktopApp(OwnedProcess):
         super().__init__([str(executable), *arguments], root, current_station() + "\\" + desktop_name)
 
 
+def annotation_marker(pdf, pdf_bytes, page_size, marker):
+    return json.dumps({
+        "version": 2,
+        "pdf_id": {"path": pdf.name, "size": len(pdf_bytes), "page_count": 1,
+                   "page_sizes_pt": [page_size], "sha256": hashlib.sha256(pdf_bytes).hexdigest()},
+        "pages": [{"page": 0, "items": [{
+            "type": "shape", "id": marker, "created": "2026-11-06T00:00:00Z",
+            "updated": "2026-11-06T00:00:00Z", "bbox": [150, 550, 200, 150],
+            "color": "#00FF00", "alpha": 1, "shape_kind": "rectangle", "shape_draw_mode": "fill",
+        }]}],
+    }).encode("utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", action="store_true")
     parser.add_argument("--file-operations", action="store_true", help="Check full-name validation and rename byte preservation")
-    parser.add_argument("--export-workflow", action="store_true", help="Check reservations, TXT defaults and page order with independent PDF engines")
+    parser.add_argument("--export-workflow", action="store_true", help="Check direct exports, TXT defaults and page order with independent PDF engines")
     parser.add_argument("--zip-export", action="store_true", help="Check ZIP scopes, annotation integration and failed replacement")
-    parser.add_argument("--clro-markup-export", action="store_true", help="Check CLRO normalization defaults, queued ON/OFF and HTML/cancel/source preservation")
+    parser.add_argument("--clro-markup-export", action="store_true", help="Check CLRO normalization defaults, direct ON/OFF and HTML/cancel/source preservation")
     parser.add_argument("--executable", default="pdf_note_workspace", help="Built executable name in out/bin, without extension")
     parser.add_argument("--isolated-desktop", action="store_true", help="Use an additional owned desktop (all runs already use desktop protection); no visible UI validation")
     args = parser.parse_args()
@@ -68,8 +82,7 @@ def main():
     if args.export_workflow:
         destination_alias = root / "destination-alias"
         source_alias = root / "source-alias"
-        # Owned local junction: alternate spellings must not reserve two jobs
-        # that would successively overwrite the same output file.
+        # Exercise source protection and output replacement through local aliases.
         def powershell_literal(value):
             return "'" + str(value).replace("'", "''") + "'"
 
@@ -99,7 +112,6 @@ def main():
             second.new_page().insert_text((72, 72), "Page from a different original PDF")
             second.save(second_pdf)
     if args.zip_export:
-        import hashlib
         import fitz
 
         with fitz.open() as document:
@@ -108,17 +120,8 @@ def main():
             document.save(pdf)
         pdf_bytes = pdf.read_bytes()
         clrop = pdf.with_suffix(".clrop")
-        clrop.write_text(json.dumps({
-            "version": 2,
-            "pdf_id": {"path": pdf.name, "size": len(pdf_bytes), "page_count": 1,
-                       "page_sizes_pt": [[600, 800]], "sha256": hashlib.sha256(pdf_bytes).hexdigest()},
-            "pages": [{"page": 0, "items": [{
-                "type": "shape", "id": "zip-marker", "created": "2026-11-06T00:00:00Z",
-                "updated": "2026-11-06T00:00:00Z", "bbox": [150, 550, 200, 150],
-                "color": "#00FF00", "alpha": 1, "shape_kind": "rectangle", "shape_draw_mode": "fill",
-            }]}],
-        }), encoding="utf-8")
-        clrop_bytes = clrop.read_bytes()
+        clrop_bytes = annotation_marker(pdf, pdf_bytes, [600, 800], "zip-marker")
+        clrop.write_bytes(clrop_bytes)
         (session / "資料.txt").write_bytes(b"Another file in the session")
         (session.parent / "授業メモ.txt").write_bytes(b"A direct lecture file")
         internal = session / "__pdf_note_workspace__"
@@ -450,29 +453,21 @@ def main():
                     send(normalize, 0xF5)
                 set_text(u.GetDlgItem(export, 4111), str(destination))
                 set_text(u.GetDlgItem(export, 4113), name)
-                send(u.GetDlgItem(export, 4201), 0xF5)
-            if send(u.GetDlgItem(export, 4210), 0x18B) != 2:
-                raise RuntimeError("ON/OFF normalization reservations were not both retained")
-            for index, expected_check in ((0, 1), (1, 0)):
-                reservations = u.GetDlgItem(export, 4210)
-                send(reservations, 0x186, index)
-                send(export, 0x111, 4210 | (1 << 16), reservations)
-                if send(normalize, 0xF0) != expected_check:
-                    raise RuntimeError("Selecting a reservation did not display its normalization choice")
-            post(export, 0x111, 4213)
-            results = wait(lambda: find("ExportResultsDialog"))
-            wait(lambda: u.IsWindowVisible(results) and u.GetDlgItem(results, 4901))
-            if send(u.GetDlgItem(results, 4901), 0x18B) != 2:
-                raise RuntimeError("Normalization queue did not export both jobs")
+                post(export, 0x111, 1)
+                results = wait(lambda: find("ExportResultsDialog"))
+                wait(lambda: u.IsWindowVisible(results) and u.GetDlgItem(results, 4901))
+                if send(u.GetDlgItem(results, 4901), 0x18B) != 1 or not (destination / name).is_file():
+                    raise RuntimeError("Markdown export did not create its single output")
+                post(results, 0x10)
+                wait(lambda: not find("ExportResultsDialog"))
+                if enabled:
+                    export = open_markup()
+                    normalize = u.GetDlgItem(export, 4060)
             expected = '<c=赤>文字</>\n＃Heading\n\n＊＊bold＊＊ ＡＢ１２！\n［link］（local（１）.txt）\n$ a＊b $\n\n｀｀｀\n＊＊literal＊＊\n｀｀｀\n'
             if (destination / "normalized.md").read_text(encoding="utf-8-sig") != expected:
                 raise RuntimeError("Default normalization did not preserve prose, link targets and math")
             if (destination / "preserved.md").read_text(encoding="utf-8-sig") != original_bytes.decode().replace('\r\n', '\n'):
-                raise RuntimeError("Queued OFF option did not preserve the CLRO source spelling")
-            post(results, 0x10)
-            wait(lambda: not find("ExportResultsDialog"))
-            post(export, 0x10)
-            wait(lambda: not find("UnifiedExportDialog"))
+                raise RuntimeError("The OFF option did not preserve the CLRO source spelling")
             export = open_markup()
             if send(u.GetDlgItem(export, 4060), 0xF0) != 0:
                 raise RuntimeError("Reopening export lost the user's last normalization choice")
@@ -520,7 +515,7 @@ def main():
             app.wait(timeout=15)
             if app.returncode != 0 or original.read_bytes() != original_bytes:
                 raise RuntimeError("Default preference restart changed source data or failed to exit")
-            print("CLRO Markdown export smoke passed: default ON; HTML visibility; cancel; queued ON/OFF; last choice; explicit default failure/retry/restart; source/code/math/path preservation", flush=True)
+            print("CLRO Markdown export smoke passed: default ON; HTML visibility; cancel; direct ON/OFF; last choice; explicit default failure/retry/restart; source/code/math/path preservation", flush=True)
             return
         if args.export_workflow:
             import fitz
@@ -550,14 +545,16 @@ def main():
             send(main_window, 0x111, 1132)
             quick_pdf("quick-default-on.pdf", [90]*5)
             send(main_window, 0x111, 1133)
-            # Select through the real PDF list; the owned fixture has five pages.
-            post(main_window, 0x111, 1012)
-            export = wait(lambda: find("UnifiedExportDialog"))
-            wait(lambda: u.IsWindowVisible(export) and u.GetDlgItem(export, 4210))
-            reservations = u.GetDlgItem(export, 4210)
 
-            def count():
-                return send(reservations, 0x18B) if u.IsWindowEnabled(reservations) else 0
+            def open_export(command=1005):
+                post(main_window, 0x111, command)
+                dialog = wait(lambda: find("UnifiedExportDialog"))
+                wait(lambda: u.IsWindowVisible(dialog) and u.GetDlgItem(dialog, 4214))
+                if any(u.GetDlgItem(dialog, i) for i in (4201, 4208, 4210, 4212, 4213, 4215)):
+                    raise RuntimeError("Obsolete reservation controls remain in the output dialog")
+                return dialog
+
+            export = open_export(1012)
 
             def click(control_id):
                 send(u.GetDlgItem(export, control_id), 0xF5)  # BM_CLICK
@@ -668,13 +665,13 @@ def main():
                         raise RuntimeError(f"Missing export section control {control_id}")
                     return rect
 
-                sequence = [bounds(i) for i in (4216, 4001, option_id, 4217, 4111, 4113, 1, 4215, 4210)]
+                sequence = [bounds(i) for i in (4216, 4001, option_id, 4217, 4111, 4113, 1)]
                 if any(upper.bottom > lower.top for upper, lower in zip(sequence, sequence[1:])):
-                    raise RuntimeError("Export does not read in order from content through destination, action and queue")
-                if bounds(1).right != bounds(4113).right or bounds(4201).right >= bounds(1).left:
-                    raise RuntimeError("The current export action is not aligned after the destination fields")
+                    raise RuntimeError("Expected content, destination and one action row")
+                if bounds(2).right != bounds(4113).right or bounds(1).right >= bounds(2).left:
+                    raise RuntimeError("Export and Close are not aligned with the destination")
 
-            action_rows = ((4214, 4201, 1), (4215,), (4208, 4212, 4213, 2))
+            action_rows = ((4214, 1, 2),)
             assert_action_layout(export, action_rows)
             assert_export_sections(4031)
             if any(u.GetDlgItem(export, command) for command in (4202, 4203, 4204, 4205, 4206, 4207, 4209, 4211)):
@@ -711,6 +708,30 @@ def main():
                 if actual != expected:
                     raise RuntimeError(f"Unexpected output destination: {ascii(actual)} != {ascii(expected)}")
 
+            def verify_result(path, viewer):
+                results = wait(lambda: find("ExportResultsDialog"))
+                result_list = wait(lambda: u.IsWindowVisible(results) and u.GetDlgItem(results, 4901))
+                if send(result_list, 0x18B) != 1 or find("UnifiedExportDialog"):
+                    raise RuntimeError("Direct export must close its dialog and report one output")
+                buffer = ctypes.create_unicode_buffer(send(result_list, 0x18A, 0) + 1)
+                send(result_list, 0x189, 0, ctypes.addressof(buffer))
+                if Path(buffer.value) != path or not path.is_file():
+                    raise RuntimeError(f"Unexpected result path: {ascii(buffer.value)}")
+                action = u.GetDlgItem(results, 4902)
+                default_app = u.GetDlgItem(results, 4905)
+                if not action or not default_app or u.IsWindowVisible(default_app):
+                    raise RuntimeError("Default-app handoff must stay hidden")
+                if bool(u.IsWindowVisible(action)) != viewer or bool(u.IsWindowEnabled(action)) != viewer:
+                    raise RuntimeError("Unexpected read-only viewer action for this output type")
+                assert_action_layout(results, ((4902, 4903, 4904),) if viewer else ((4903, 4904),))
+                post(results, 0x10)
+                wait(lambda: not find("ExportResultsDialog"))
+
+            def export_now(path):
+                target(path.parent, path.name)
+                post(export, 0x111, 1)
+                verify_result(path, path.suffix == ".pdf")
+
             u.IsWindowEnabled.argtypes = [w.HWND]
             u.IsWindowEnabled.restype = w.BOOL
             color_mode = u.GetDlgItem(export, 4120)
@@ -724,9 +745,10 @@ def main():
             if not u.IsWindowEnabled(color_background):
                 raise RuntimeError("Specified color output does not enable the color field")
             set_text(color_background, "#GGHHII")
-            click(4201)
-            if count():
-                raise RuntimeError("Invalid text-overlay background was reserved")
+            target(destination, "invalid-color.pdf")
+            click(1)
+            if not u.IsWindow(export) or (destination / "invalid-color.pdf").exists():
+                raise RuntimeError("Invalid text-overlay background was accepted")
             set_text(color_background, "#508CC8")
             click(4001)
             click(4011)
@@ -739,39 +761,23 @@ def main():
             click(4011)
             set_text(u.GetDlgItem(export, 4031), "1n")
             target(source_alias, "SAMPLE.PDF")
-            click(4201)
-            if count() or pdf.read_bytes() != source_pdf_bytes:
+            click(1)
+            if not u.IsWindow(export) or pdf.read_bytes() != source_pdf_bytes:
                 raise RuntimeError("A junction/case alias of the original PDF was accepted")
-            # Invalid input must neither reserve a different page nor close UI.
+            # Invalid input must leave the dialog open for correction.
             for invalid in ("", "1xyz", "1-2xyz", "1-2147483647", "4294967297", "0", "6", "3-1"):
                 set_text(u.GetDlgItem(export, 4031), invalid)
                 target(destination, "invalid.pdf")
-                click(4201)
-                if not u.IsWindow(export) or count() or (destination / "invalid.pdf").exists():
+                click(1)
+                if not u.IsWindow(export) or (destination / "invalid.pdf").exists():
                     raise RuntimeError(f"Invalid page specification accepted: {invalid}")
-            set_text(u.GetDlgItem(export, 4031), "3a,1n,3a")
-            target(destination, "reordered.pdf")
-            click(4201)
-            if u.IsWindowEnabled(u.GetDlgItem(export, 4212)):
-                raise RuntimeError("PDF merge is enabled with only one reservation")
-            if (send(u.GetDlgItem(export, 4001), 0xF0) != 1 or not u.IsWindowVisible(page_spec) or
-                    text(page_spec) != "3a,1n,3a" or ctypes.c_ssize_t(send(reservations, 0x188)).value != -1):
-                raise RuntimeError("Adding a PDF reservation changed its source, format, page range, or selection")
-            expect_target(destination, "reordered.pdf")
-            open_and_cancel_menu(4215)
-            if count() != 1:
-                raise RuntimeError("Closing the queue actions menu changed the reservations")
-            target(destination_alias, "REORDERED.PDF")
-            click(4201)
-            if count() != 1:
-                raise RuntimeError("A junction/case alias reserved the same output destination twice")
+            paths = [destination / "reordered.pdf", destination / "crop.pdf"]
+            set_text(page_spec, "3a,1n,3a")
+            export_now(paths[0])
+            export = open_export()
             set_text(u.GetDlgItem(export, 4031), "2[0:0:200:200]n")
-            target(destination, "crop.pdf")
-            click(4201)
-            if not u.IsWindowEnabled(u.GetDlgItem(export, 4212)):
-                raise RuntimeError("PDF-only queue cannot be merged")
-            # The shared settings window must preserve this export draft and queue.
-            export_before = (count(), send(reservations, 0x188), text(u.GetDlgItem(export, 4111)),
+            target(destination, paths[1].name)
+            export_before = (text(u.GetDlgItem(export, 4111)),
                              text(u.GetDlgItem(export, 4113)), send(u.GetDlgItem(export, 4099), 0xF0),
                              text(u.GetDlgItem(export, 4031)), text(u.GetDlgItem(export, 4121)))
             post(export, 0x111, 4211)
@@ -792,13 +798,15 @@ def main():
             set_text(quick_fields[0], "#010203")
             post(settings, 0x111, 1)
             wait(lambda: not find("UnifiedSettingsShellClass") and u.IsWindowEnabled(export))
-            export_after = (count(), send(reservations, 0x188), text(u.GetDlgItem(export, 4111)),
+            export_after = (text(u.GetDlgItem(export, 4111)),
                             text(u.GetDlgItem(export, 4113)), send(u.GetDlgItem(export, 4099), 0xF0),
                             text(u.GetDlgItem(export, 4031)), text(u.GetDlgItem(export, 4121)))
             if export_after != export_before:
-                raise RuntimeError("Quick settings changed the active export draft or reservations")
+                raise RuntimeError("Quick settings changed the active export draft")
             if json.loads((workspace / "workspace.json").read_text(encoding="utf-8-sig"))["quickPdfTextColorBackground"] != 0x030201:
                 raise RuntimeError("Shared quick-PDF settings did not use the existing persistent defaults")
+            export_now(paths[1])
+            export = open_export(1014)
             click(4002)
             click(4021)
             assert_action_layout(export, action_rows)
@@ -835,8 +843,8 @@ def main():
                 raise ctypes.WinError(ctypes.get_last_error())
             try:
                 tip = wait(lambda: find("tooltips_class32", export))
-                if send(tip, 0x40D) != 2:  # TTM_GETTOOLCOUNT
-                    raise RuntimeError("Both output path tooltips must be registered")
+                if send(tip, 0x40D) != 3:  # TTM_GETTOOLCOUNT
+                    raise RuntimeError("Expected the two destination tooltips and the PDF merge source tooltip")
                 for folder, name in ((long_destination, "raw.txt"), (long_destination, "長い出力名_" * 20 + ".txt"),
                                      (destination, "changed.txt"), (long_destination, "raw.txt")):
                     target(folder, name)
@@ -858,57 +866,10 @@ def main():
             finally:
                 kernel.VirtualFreeEx(process_handle, remote, 0, 0x8000)
                 kernel.CloseHandle(process_handle)
-            click(4201)
-            if count() != 3:
-                raise RuntimeError("Reservation additions did not retain all three jobs")
-            if (send(u.GetDlgItem(export, 4002), 0xF0) != 1 or not u.IsWindowVisible(u.GetDlgItem(export, 4054)) or
-                    send(u.GetDlgItem(export, 4054), 0xF0) != 0 or ctypes.c_ssize_t(send(reservations, 0x188)).value != -1):
-                raise RuntimeError("Adding a TXT reservation changed its source, format, markup setting, or selection")
-            expect_target(long_destination, "raw.txt")
-            if u.IsWindowEnabled(u.GetDlgItem(export, 4212)):
-                raise RuntimeError("PDF merge is enabled for a mixed TXT queue")
-            send(export, 0x111, 4212)
-            if find("LocalPathBrowserDlg") or count() != 3:
-                raise RuntimeError("Mixed queue accepted the merge command")
-            # Reorder jobs, update a selected destination, then batch execute.
-            send(reservations, 0x186, 2)
-            send(export, 0x111, 4210 | (1 << 16), reservations)
-            menu_command(4205)
-            if send(reservations, 0x188) != 1:
-                raise RuntimeError("Moving a reservation up did not keep it selected")
-            menu_command(4206)
-            if send(reservations, 0x188) != 2:
-                raise RuntimeError("Moving a reservation down did not keep it selected")
-            send(export, 0x111, 4210 | (1 << 16), reservations)
-            target(long_destination, "updated-raw.txt")
-            click(4208)
             if text(u.GetDlgItem(export, 1)) != current_caption:
-                raise RuntimeError("Adding reservations changed the current-output button")
-            post(export, 0x111, 4213)
-            results = wait(lambda: find("ExportResultsDialog"))
-            wait(lambda: u.IsWindowVisible(results) and u.GetDlgItem(results, 4901))
-            result_list = u.GetDlgItem(results, 4901)
-            if send(result_list, 0x18B) != 3 or not find("UnifiedExportDialog") or count():
-                raise RuntimeError("Batch output did not finish with one complete result list")
-            assert_action_layout(results, ((4902, 4903, 4904),))
-            pdf_open = text(u.GetDlgItem(results, 4902))
-            send(result_list, 0x186, 2)
-            send(results, 0x111, 4901 | (1 << 16), result_list)
-            if pdf_open == text(u.GetDlgItem(results, 4902)):
-                raise RuntimeError("Results did not offer the appropriate open action for TXT")
-            assert_action_layout(results, ((4902, 4903, 4904),))
-            paths = []
-            for i in range(3):
-                buffer = ctypes.create_unicode_buffer(send(result_list, 0x18A, i) + 1)
-                send(result_list, 0x189, i, ctypes.addressof(buffer))
-                paths.append(Path(buffer.value))
-            expected_paths = [destination / "reordered.pdf", destination / "crop.pdf", long_destination / "updated-raw.txt"]
-            if paths != expected_paths or (long_destination / "raw.txt").exists():
-                raise RuntimeError(f"Reservation order/update changed destination: {ascii(paths)} != {ascii(expected_paths)}")
-            post(results, 0x10)
-            wait(lambda: not find("ExportResultsDialog"))
-            post(export, 0x10)
-            wait(lambda: not find("UnifiedExportDialog"))
+                raise RuntimeError("Changing formats changed the export button caption")
+            paths.append(long_destination / "updated-raw.txt")
+            export_now(paths[2])
             with fitz.open(pdf) as source, fitz.open(paths[0]) as output:
                 if len(output) != 3 or [p.get_text() for p in output] != [source[i].get_text() for i in (2, 0, 2)]:
                     raise RuntimeError("Reordered/repeated PDF pages changed order or content")
@@ -923,174 +884,38 @@ def main():
             if "**bold**" not in exported or "[link](local.txt)" not in exported or "# Heading" not in exported:
                 raise RuntimeError("TXT default removed markup")
             if original.read_bytes() != original_bytes or pdf.read_bytes() != source_pdf_bytes:
-                raise RuntimeError("Batch export changed a source document")
-            # Merge preserves page order/crop/scale/rotation independently for each reservation.
-            # Mix a page-zero adjustment with a batch turn before freezing the checked page angles.
+                raise RuntimeError("Direct export changed a source document")
+
+            # Check scale, crop and view rotation on the regular PDF page.
             send(main_window, 0x111, 1129)
-            send(main_window, 0x111, 1132)  # Batch adds a turn, retaining page zero's individual adjustment.
-            post(main_window, 0x111, 1014)
-            export = wait(lambda: find("UnifiedExportDialog"))
-            wait(lambda: u.IsWindowVisible(export) and u.GetDlgItem(export, 4212))
-            reservations = u.GetDlgItem(export, 4210)
-            click(4001)
-            click(4011)
-            click(4082)  # Full size.
-            preserve_rotation(False)  # OFF ignores all temporary view angles.
-            set_text(u.GetDlgItem(export, 4031), "3a,1n,3a")
-            target(destination, "merge-segment-a.pdf")
-            click(4201)
-            click(4001)
-            click(4011)
-            click(4081)  # Half size for this crop segment only.
-            preserve_rotation(True)  # This crop keeps page two's batch turn.
-            set_text(u.GetDlgItem(export, 4031), "2[0:0:200:200]n")
-            target(destination, "merge-segment-b.pdf")
-            click(4201)
-            click(4001)
-            click(4011)
-            set_text(u.GetDlgItem(export, 4031), "1-5")  # Include the first/last page.
-            click(4083)  # Double size for this segment only.
-            preserve_rotation(True)  # Freeze batch angles plus page zero's individual adjustment.
-            target(destination, "merge-segment-all.pdf")
-            click(4201)
-            click(4001)
-            click(4011)
-            preserve_rotation(False)  # Already queued angles must remain frozen.
-            # PNG is not a PDF reservation even though it is a PDF-pane output.
-            click(4001)
-            click(4013)
-            target(destination, "merge-mixed.png")
-            click(4201)
-            if u.IsWindowEnabled(u.GetDlgItem(export, 4212)):
-                raise RuntimeError("PDF merge is enabled for a mixed PNG queue")
-            send(reservations, 0x186, 3)
-            send(export, 0x111, 4210 | (1 << 16), reservations)
-            menu_command(4207)
-            if count() != 3 or not u.IsWindowEnabled(u.GetDlgItem(export, 4212)):
-                raise RuntimeError("Removing the non-PDF reservation did not restore merge")
-            expect_target(destination, "merge-segment-all.pdf")
-            send(reservations, 0x186, 2)
-            send(export, 0x111, 4210 | (1 << 16), reservations)
-            menu_command(4205)
-            menu_command(4205)
-            menu_command(4206)  # Final order: A, all pages, B.
-            if send(reservations, 0x188) != 1:
-                raise RuntimeError("Merge reservation move did not keep the new selection")
-            target(destination, "ignored-current-name.txt")
-            post(export, 0x111, 4212)
-            dialog = picker()
-            post(dialog, 0x111, 2)
-            wait(lambda: not find("LocalPathBrowserDlg") and u.IsWindowEnabled(export))
-            if count() != 3:
-                raise RuntimeError("Merge destination cancellation discarded reservations")
-            target(session, pdf.name)
-            post(export, 0x111, 4212)
-            dialog = picker()
-            set_text(u.GetDlgItem(dialog, 103), pdf.name)
-            post(dialog, 0x111, 1)
-            wait(lambda: not find("LocalPathBrowserDlg") and u.IsWindowEnabled(export))
-            if count() != 3 or pdf.read_bytes() != source_pdf_bytes or find("SilentDialogClass"):
-                raise RuntimeError("Merged output accepted the open original or lost its queue")
-            target(destination, "ignored-current-name.txt")
-
-            merged_path = destination / "merged-output.pdf"
-            sentinel = b"existing merged output must survive cancellation/failure"
-            merged_path.write_bytes(sentinel)
-
-            def choose_merge():
-                post(export, 0x111, 4212)
-                dialog = picker()
-                set_text(u.GetDlgItem(dialog, 103), merged_path.name)
-                post(dialog, 0x111, 1)
-                wait(lambda: not find("LocalPathBrowserDlg"))
-                confirmation = wait(lambda: find("SilentDialogClass"))
-                wait(lambda: u.IsWindowVisible(confirmation) and u.GetDlgItem(confirmation, 5103))
-                if merged_path.name not in text(u.GetDlgItem(confirmation, 5101)):
-                    raise RuntimeError("Merge overwrite confirmation has an unexpected target")
-                return confirmation
-
-            confirmation = choose_merge()
-            post(confirmation, 0x10)
-            wait(lambda: not find("SilentDialogClass") and u.IsWindowEnabled(export))
-            if count() != 3 or merged_path.read_bytes() != sentinel:
-                raise RuntimeError("Merge overwrite cancellation changed output or queue")
-            # An exclusive read handle blocks final replacement while allowing
-            # the existing-path check and explicit overwrite confirmation.
-            kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
-            kernel.CreateFileW.restype = w.HANDLE
-            locked = kernel.CreateFileW(str(merged_path), 0x80000000, 0, None, 3, 0, None)
-            if locked == ctypes.c_void_p(-1).value:
-                raise ctypes.WinError(ctypes.get_last_error())
-            try:
-                confirmation = choose_merge()
-                overwrite_title = text(confirmation)
-                post(confirmation, 0x111, 5102)  # Explicit overwrite.
-                def merge_failure():
-                    dialog = find("SilentDialogClass")
-                    if not dialog:
-                        return None
-                    try:
-                        return dialog if text(dialog) != overwrite_title else None
-                    except RuntimeError:
-                        # The prior confirmation can close between enumeration
-                        # and reading its title. Retry only a destroyed HWND.
-                        if ctypes.get_last_error() == 1400 and not u.IsWindow(dialog):
-                            return None
-                        raise
-                failure = wait(merge_failure)
-                wait(lambda: u.IsWindowVisible(failure) and u.GetDlgItem(failure, 5101))
-                post(failure, 0x10)
-                wait(lambda: not find("SilentDialogClass") and u.IsWindowEnabled(export))
-                if count() != 3:
-                    raise RuntimeError("Failed merged output discarded reservations")
-            finally:
-                kernel.CloseHandle(locked)
-            if merged_path.read_bytes() != sentinel:
-                raise RuntimeError("Failed merged output damaged its existing destination")
-            confirmation = choose_merge()
-            post(confirmation, 0x111, 5102)
-            results = wait(lambda: find("ExportResultsDialog"))
-            wait(lambda: u.IsWindowVisible(results) and u.GetDlgItem(results, 4901))
-            if send(u.GetDlgItem(results, 4901), 0x18B) != 1 or count() != 0:
-                raise RuntimeError("Merged output did not produce one result and clear the completed queue")
-            post(results, 0x10)
-            wait(lambda: not find("ExportResultsDialog") and u.IsWindowEnabled(export))
-            if count() != 0:
-                raise RuntimeError("Completed merged reservations remain queued")
-            with fitz.open(pdf) as source, fitz.open(merged_path) as merged:
-                order = (2, 0, 2, 0, 1, 2, 3, 4)
-                if len(merged) != 9 or [merged[i].get_text() for i in range(8)] != [source[i].get_text() for i in order]:
-                    raise RuntimeError("Merged page order/content differs from the visible reservation order")
-                for output_index, source_index, scale in ((0, 2, 1), (3, 0, 2), (7, 4, 2)):
-                    source_page = source[source_index]
-                    original_angle = source_page.rotation
-                    source_page.set_rotation(original_angle + {0:0, 3:180, 7:90}[output_index])
-                    expected = source_page.get_pixmap(matrix=fitz.Matrix(0.5, 0.5), alpha=False)
-                    source_page.set_rotation(original_angle)
-                    actual = merged[output_index].get_pixmap(matrix=fitz.Matrix(0.5 / scale, 0.5 / scale), alpha=False)
+            send(main_window, 0x111, 1132)
+            for size_id, keep, spec, name, angles in (
+                    (4082, False, "3a,1n,3a", "original-angle.pdf", [0, 0, 0]),
+                    (4081, True, "2[0:0:200:200]n", "half-crop.pdf", [90]),
+                    (4083, True, "1-5", "double-size.pdf", [180, 90, 90, 90, 90])):
+                export = open_export()
+                click(size_id)
+                preserve_rotation(keep)
+                set_text(u.GetDlgItem(export, 4031), spec)
+                export_now(destination / name)
+                if [p.rotation for p in PdfReader(destination / name).pages] != angles:
+                    raise RuntimeError("Direct PDF did not honor its view rotation choice")
+            if list(PdfReader(destination / "half-crop.pdf").pages[0].cropbox) != [0, 0, 100, 100]:
+                raise RuntimeError("Half-scale crop geometry changed")
+            with fitz.open(pdf) as source, fitz.open(destination / "double-size.pdf") as scaled:
+                for index in (0, 4):
+                    page = source[index]
+                    page.set_rotation(180 if index == 0 else 90)
+                    expected = page.get_pixmap(matrix=fitz.Matrix(0.5, 0.5), alpha=False)
+                    actual = scaled[index].get_pixmap(matrix=fitz.Matrix(0.25, 0.25), alpha=False)
                     if (expected.width, expected.height, expected.samples) != (actual.width, actual.height, actual.samples):
-                        raise RuntimeError("Merged page rendering changed beyond its requested scale")
-            merged_reader = PdfReader(merged_path)
-            if [page.rotation for page in merged_reader.pages] != [0,0,0,180,90,90,90,90,90]:
-                raise RuntimeError("OFF/original and ON/view rotation were not frozen per reservation and page")
-            # pypdf infers additional spaces from scaled glyph positions.
-            # Check every non-whitespace character independently; PyMuPDF above
-            # additionally requires exact text and identical normalized pixels.
-            if len(merged_reader.pages) != 9 or ["".join(p.extract_text().split()) for p in merged_reader.pages[:8]] != ["".join(source_reader.pages[i].extract_text().split()) for i in order]:
-                raise RuntimeError("Independent merged PDF page order verification failed")
-            if list(merged_reader.pages[-1].cropbox) != [0, 0, 100, 100]:
-                raise RuntimeError("Merged crop segment lost its own half-scale geometry")
-            for output_index, source_index, scale in ((0, 2, 1), (3, 0, 2), (7, 4, 2)):
-                source_box = source_reader.pages[source_index].mediabox
-                box = merged_reader.pages[output_index].mediabox
-                if abs(float(box.width) - float(source_box.width) * scale) > 0.01 or abs(float(box.height) - float(source_box.height) * scale) > 0.01:
-                    raise RuntimeError("Merged segment scale was not retained")
-            if any((destination / name).exists() for name in ("merge-segment-a.pdf", "merge-segment-b.pdf", "merge-segment-all.pdf", "merge-mixed.png", "ignored-current-name.txt")):
-                raise RuntimeError("Merge also wrote individual reservation destinations")
-            if original.read_bytes() != original_bytes or pdf.read_bytes() != source_pdf_bytes:
-                raise RuntimeError("Merged export changed a source document")
-            post(export, 0x10)
-            wait(lambda: not find("UnifiedExportDialog"))
+                        raise RuntimeError("Double-size PDF page rendering differs from the rotated source")
+            export = open_export()
+            click(4013)
+            set_text(u.GetDlgItem(export, 4032), "1")
+            export_now(destination / "single.png")
+            if not (destination / "single.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError("Single-page PNG was not written")
             # Type into the owned note before individual output, requiring the
             # asynchronous pre-export integration to publish this edit first.
             editors = []
@@ -1114,181 +939,199 @@ def main():
                 raise RuntimeError("Owned note input was not accepted")
             stage_dir = workspace / "__pdf_note_workspace__/__unsaved__/note"
             wait(lambda: stage_dir.exists() and any(stage_dir.iterdir()))
-            # Individual output must preserve the remaining queue. Cancel an
-            # overwrite and inject an inaccessible destination without losing it.
-            post(main_window, 0x111, 1014)
-            export = wait(lambda: find("UnifiedExportDialog"))
-            wait(lambda: u.IsWindowVisible(export) and u.GetDlgItem(export, 4210))
-            reservations = u.GetDlgItem(export, 4210)
-            target(destination, "single-raw.txt")
-            click(4201)
-            click(4002)
-            click(4021)
-            send(u.GetDlgItem(export, 4054), 0xF1, 1)  # BM_SETCHECK
-            target(destination, "single-stripped.txt")
-            click(4201)
-            if count() != 2:
-                raise RuntimeError("Individual output fixture reservations missing")
-            send(reservations, 0x186, 0)
-            send(export, 0x111, 4210 | (1 << 16), reservations)
-            post(export, 0x111, 4209)
-            results = wait(lambda: find("ExportResultsDialog"))
-            wait(lambda: u.IsWindowVisible(results) and u.GetDlgItem(results, 4901))
-            if not u.IsWindow(export) or count() != 1 or send(u.GetDlgItem(results, 4901), 0x18B) != 1:
-                raise RuntimeError("Individual output closed the queue or removed remaining jobs")
-            expect_target(destination, "single-stripped.txt")
-            post(results, 0x10)
-            wait(lambda: not find("ExportResultsDialog"))
+            export = open_export(1014)
+            export_now(destination / "single-raw.txt")
             if "**bold**" not in (destination / "single-raw.txt").read_text(encoding="utf-8-sig"):
                 raise RuntimeError("Individual raw export changed its options")
             expected_note = original_bytes.decode().replace("\r\n", "\n") + token
             if original.read_text(encoding="utf-8-sig") != expected_note or token not in (destination / "single-raw.txt").read_text(encoding="utf-8-sig"):
                 raise RuntimeError("Individual export did not integrate the current edit before output")
             original_bytes = original.read_bytes()  # Explicit test edit, now safely integrated.
-            blocked = destination / "single-stripped.txt"
-            sentinel = b"existing output must survive cancellation"
+            # An unusable destination must leave the form open and preserve the blocking file.
+            export = open_export(1014)
+            send(u.GetDlgItem(export, 4054), 0xF1, 1)
+            blocked = destination / "not-a-folder"
+            sentinel = b"not a directory"
             blocked.write_bytes(sentinel)
-            send(reservations, 0x186, 0)
-            post(export, 0x111, 4209)
-            overwrite = wait(lambda: find("SilentDialogClass"))
-            wait(lambda: u.IsWindowVisible(overwrite) and u.GetDlgItem(overwrite, 5103))
-            if "single-stripped.txt" not in text(u.GetDlgItem(overwrite, 5101)):
-                raise RuntimeError("Unexpected confirmation instead of the owned output overwrite")
-            post(overwrite, 0x10)  # Safe No/escape result, without pointer/focus.
-            try:
-                wait(lambda: not find("SilentDialogClass") and u.IsWindowEnabled(export))
-            except RuntimeError as error:
-                remaining = find("SilentDialogClass")
-                raise RuntimeError(f"Overwrite cancel incomplete: original={overwrite}, remaining={remaining}, queue_enabled={bool(u.IsWindowEnabled(export))}, title={ascii(text(remaining)) if remaining else ''}, message={ascii(text(u.GetDlgItem(remaining, 5101))) if remaining else ''}") from error
-            if count() != 1 or blocked.read_bytes() != sentinel:
-                raise RuntimeError("Overwrite cancellation lost a reservation or changed output")
-            # Replace the validated folder with an owned regular file, so the
-            # normal writer cannot create a parent directory or retry elsewhere.
-            vanished = destination / "removed-after-reservation"
-            vanished.mkdir()
-            target(vanished, "retry.txt")
-            click(4208)
-            vanished.rmdir()
-            vanished.write_bytes(sentinel)
-            send(export, 0x111, 4209)
-            wait(lambda: u.IsWindowEnabled(export))
-            if count() != 1 or vanished.read_bytes() != sentinel:
-                raise RuntimeError("Failed output lost its reservation")
-            target(destination, "retry-stripped.txt")
-            click(4208)
-            post(export, 0x111, 4209)
-            results = wait(lambda: find("ExportResultsDialog"))
-            post(results, 0x10)
-            wait(lambda: not find("ExportResultsDialog"))
+            target(blocked, "retry.txt")
+            click(1)
+            if not u.IsWindow(export) or blocked.read_bytes() != sentinel:
+                raise RuntimeError("Invalid destination closed the form or changed the blocking file")
+            export_now(destination / "retry-stripped.txt")
             stripped = (destination / "retry-stripped.txt").read_text(encoding="utf-8-sig")
-            if count() or "**bold**" in stripped or "bold" not in stripped:
+            if "**bold**" in stripped or "bold" not in stripped:
                 raise RuntimeError("Retry failed or explicit markup removal was ignored")
-            click(4002)
-            click(4021)
-            target(destination, "retained-on-close.txt")
-            click(4201)
-            post(export, 0x10)
-            wait(lambda: not find("UnifiedExportDialog"))
-            post(main_window, 0x111, 1014)
-            export = wait(lambda: find("UnifiedExportDialog"))
-            wait(lambda: u.IsWindowVisible(export) and u.GetDlgItem(export, 4210))
-            reservations = u.GetDlgItem(export, 4210)
-            if count() != 1 or (destination / "retained-on-close.txt").exists():
-                raise RuntimeError("Closing the dialog did not retain the unexecuted reservation")
-            menu_command(4204)
-            click(4001)
-            click(4011)
-            click(4082)
-            preserve_rotation(False)
-            set_text(u.GetDlgItem(export, 4031), "2n")
-            target(destination, "cross-source-a.pdf")
-            click(4201)
-            post(export, 0x10)
-            wait(lambda: not find("UnifiedExportDialog"))
+
+            # Collect two files across visits and move the second one above the first.
             send(lists[2], 0x186, 1)
             send(main_window, 0x111, 1 << 16, lists[2])
-            post(main_window, 0x111, 1005)
-            export = wait(lambda: find("UnifiedExportDialog"))
-            page_spec = wait(lambda: u.IsWindowVisible(export) and u.GetDlgItem(export, 4031))
-            reservations = u.GetDlgItem(export, 4210)
-            if count() != 1 or text(page_spec) != "1":
-                raise RuntimeError("Switching PDF lost the prior reservation or opened the wrong source")
-            set_text(page_spec, "1n")
-            target(destination, "cross-source-b.pdf")
-            click(4201)
-            if count() != 2 or not u.IsWindowEnabled(u.GetDlgItem(export, 4212)):
-                raise RuntimeError("PDF-only reservations from both sources did not enable merge")
-            for index, name in enumerate((pdf.name, second_pdf.name)):
-                item = ctypes.create_unicode_buffer(send(reservations, 0x18A, index) + 1)
-                send(reservations, 0x189, index, ctypes.addressof(item))
-                if name not in item.value:
-                    raise RuntimeError("Reservation does not identify its PDF source")
-
-            # Export the second PDF directly while both jobs are still queued.
-            click(4001)
-            click(4011)
-            target(destination, "cross-source-current.pdf")
-            post(export, 0x111, 1)
-            results = wait(lambda: find("ExportResultsDialog"))
-            wait(lambda: u.IsWindowVisible(results) and u.GetDlgItem(results, 4901))
-            if send(u.GetDlgItem(results, 4901), 0x18B) != 1:
-                raise RuntimeError("Current output executed queued jobs")
-            post(results, 0x10)
-            wait(lambda: not find("ExportResultsDialog"))
-            post(main_window, 0x111, 1005)
-            export = wait(lambda: find("UnifiedExportDialog"))
-            wait(lambda: u.IsWindowVisible(export) and u.GetDlgItem(export, 4210))
-            reservations = u.GetDlgItem(export, 4210)
-            if count() != 2:
-                raise RuntimeError("Current output consumed queued jobs")
-            target(session, pdf.name)
-            post(export, 0x111, 4212)
-            dialog = picker()
-            set_text(u.GetDlgItem(dialog, 103), pdf.name)
-            post(dialog, 0x111, 1)
-            wait(lambda: not find("LocalPathBrowserDlg") and u.IsWindowEnabled(export))
-            if count() != 2 or find("SilentDialogClass") or pdf.read_bytes() != source_pdf_bytes:
-                raise RuntimeError("Merge accepted a queued original that was no longer open")
-
-            def cross_merge():
-                target(destination, "cross-source.pdf")
-                post(export, 0x111, 4212)
-                dialog = picker()
-                set_text(u.GetDlgItem(dialog, 103), "cross-source.pdf")
-                post(dialog, 0x111, 1)
-
-            moved_source = pdf.with_suffix(".hold")
-            pdf.rename(moved_source)
-            try:
-                cross_merge()
-                error = wait(lambda: find("SilentDialogClass"))
-                wait(lambda: u.IsWindowVisible(error) and pdf.name in text(u.GetDlgItem(error, 5101)))
-                post(error, 0x10)
-                wait(lambda: u.IsWindowEnabled(export))
-                if count() != 2 or (destination / "cross-source.pdf").exists():
-                    raise RuntimeError("Missing merge source changed the output or queue")
-            finally:
-                moved_source.rename(pdf)
-            cross_merge()
-            results = wait(lambda: find("ExportResultsDialog"))
-            wait(lambda: u.IsWindowVisible(results) and u.GetDlgItem(results, 4901))
-            post(results, 0x10)
-            wait(lambda: not find("ExportResultsDialog"))
-            expected = [PdfReader(pdf).pages[1].extract_text(), PdfReader(second_pdf).pages[0].extract_text()]
-            actual = [page.extract_text() for page in PdfReader(destination / "cross-source.pdf").pages]
-            with fitz.open(pdf) as first, fitz.open(second_pdf) as second, fitz.open(destination / "cross-source.pdf") as merged:
-                if [p.get_text() for p in merged] != [first[1].get_text(), second[0].get_text()]:
-                    raise RuntimeError("Independent engine found the wrong cross-source merge pages")
-            if actual != expected or count() or any((destination / f"cross-source-{part}.pdf").exists() for part in ("a", "b")):
-                raise RuntimeError("Cross-source merge changed order, queue, or per-job destinations")
-            target(destination, "discard-on-exit.pdf")
-            click(4201)
-            if count() != 1:
-                raise RuntimeError("Restart fixture reservation was not added")
+            export = open_export()
+            click(4004)
+            click(4313)
+            if text(u.GetDlgItem(export, 4318)) != "1":
+                raise RuntimeError("Single-page merge source was not selected in full")
             post(export, 0x10)
             wait(lambda: not find("UnifiedExportDialog"))
             send(lists[2], 0x186, 0)
             send(main_window, 0x111, 1 << 16, lists[2])
+            post(main_window, 0x111, 1005)
+            export = wait(lambda: find("UnifiedExportDialog"))
+            wait(lambda: u.IsWindowVisible(export) and u.GetDlgItem(export, 4318))
+            click(4004)
+            click(4313)
+            merge_list = u.GetDlgItem(export, 4311)
+            ranges = u.GetDlgItem(export, 4318)
+            if not u.IsWindowVisible(ranges) or send(merge_list, 0x18B) != 2 or text(ranges) != "1-5":
+                raise RuntimeError("Direct merge did not default to the full second source")
+            set_text(ranges, "2～4,1")
+            click(4314)  # Move the five-page source above the single-page one.
+            send(merge_list, 0x186, 1)
+            send(export, 0x111, 4311 | (1 << 16), merge_list)
+            if text(ranges) != "1":
+                raise RuntimeError("Reordering changed the single-page source selection")
+            set_text(ranges, "1-2")
+            send(merge_list, 0x186, 0)
+            send(export, 0x111, 4311 | (1 << 16), merge_list)
+            if text(ranges) != "2～4,1":
+                raise RuntimeError("Reordering lost the range on the five-page source")
+            direct = destination / "direct-ranges.pdf"
+            target(destination, direct.name)
+            send(export, 0x111, 1)
+            if send(merge_list, 0x188) != 1 or text(ranges) != "1-2" or direct.exists():
+                raise RuntimeError("Out-of-bounds range did not stop export and select the failing row")
+            expect_target(destination, direct.name)
+            set_text(ranges, "1")
+            # Protect the non-current source too, including aliases.
+            target(source_alias, second_pdf.name.upper())
+            click(1)
+            if not u.IsWindow(export) or second_pdf.read_bytes() != second_pdf_bytes:
+                raise RuntimeError("Merge accepted another input as destination")
+            moved_source = second_pdf.with_suffix(".hold")
+            second_pdf.rename(moved_source)
+            try:
+                target(destination, direct.name)
+                post(export, 0x111, 1)
+                error = wait(lambda: find("SilentDialogClass"))
+                wait(lambda: u.IsWindowVisible(error) and second_pdf.name in text(u.GetDlgItem(error, 5101)))
+                post(error, 0x10)
+                wait(lambda: not find("SilentDialogClass"))
+                if direct.exists():
+                    raise RuntimeError("Missing merge source produced a partial output")
+            finally:
+                moved_source.rename(second_pdf)
+
+            def choose_merge():
+                nonlocal export
+                export = open_export()
+                click(4004)
+                if (send(u.GetDlgItem(export, 4311), 0x18B) != 2 or text(u.GetDlgItem(export, 4318)) != "2～4,1"
+                        or u.IsWindowVisible(u.GetDlgItem(export, 4214))):
+                    raise RuntimeError("Merge failed to retain its sources and ranges or exposed quick settings")
+                target(destination_alias, direct.name)
+                post(export, 0x111, 1)
+                confirmation = wait(lambda: find("SilentDialogClass"))
+                wait(lambda: u.IsWindowVisible(confirmation) and u.GetDlgItem(confirmation, 5103))
+                message = text(u.GetDlgItem(confirmation, 5101))
+                if direct.name not in message:
+                    raise RuntimeError(f"Unexpected merge overwrite prompt: {ascii(message)}")
+                return confirmation
+
+            sentinel = b"existing merged output must survive cancellation/failure"
+            direct.write_bytes(sentinel)
+            confirmation = choose_merge()
+            post(confirmation, 0x10)
+            wait(lambda: not find("SilentDialogClass"))
+            if direct.read_bytes() != sentinel:
+                raise RuntimeError("Merge overwrite cancellation changed the destination")
+            # An exclusive read handle blocks final replacement while allowing
+            # the existing-path check and explicit overwrite confirmation.
+            kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
+            kernel.CreateFileW.restype = w.HANDLE
+            locked = kernel.CreateFileW(str(direct), 0x80000000, 0, None, 3, 0, None)
+            if locked == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                confirmation = choose_merge()
+                overwrite_title = text(confirmation)
+                post(confirmation, 0x111, 5102)  # Explicit overwrite.
+                def merge_failure():
+                    dialog = find("SilentDialogClass")
+                    if not dialog:
+                        return None
+                    try:
+                        return dialog if text(dialog) != overwrite_title else None
+                    except RuntimeError:
+                        # The prior confirmation can close between enumeration
+                        # and reading its title. Retry only a destroyed HWND.
+                        if ctypes.get_last_error() == 1400 and not u.IsWindow(dialog):
+                            return None
+                        raise
+                failure = wait(merge_failure)
+                wait(lambda: u.IsWindowVisible(failure) and u.GetDlgItem(failure, 5101))
+                post(failure, 0x10)
+                wait(lambda: not find("SilentDialogClass"))
+            finally:
+                kernel.CloseHandle(locked)
+            if direct.read_bytes() != sentinel:
+                raise RuntimeError("Failed merged output damaged its existing destination")
+            # A checkpoint appearing while the overwrite prompt pumps messages
+            # must stop the write, even before its metadata becomes available.
+            confirmation = choose_merge()
+            stages = workspace / "__pdf_note_workspace__" / "__unsaved__" / "clrop"
+            stages.mkdir(parents=True, exist_ok=True)
+            stage = stages / "clrop_1234567890abcdef_r1.clrop.stage"
+            marker = annotation_marker(second_pdf, second_pdf_bytes, [595, 842], "merge-after-save")
+            stage.write_bytes(marker)
+            post(confirmation, 0x111, 5102)
+            wait(lambda: not find("SilentDialogClass"))
+            send(main_window, 0)  # Wait until the UI thread handles messages again.
+            if direct.read_bytes() != sentinel or stage.read_bytes() != marker:
+                raise RuntimeError("Unstable merge changed the destination or the incomplete checkpoint")
+
+            # Finish the checkpoint for the PDF that is no longer open. The
+            # retained list must see the sidecar produced by this very export.
+            sidecar = second_pdf.with_suffix(".pdf.clrop")
+            meta = stage.with_suffix(".stage.meta.txt")
+            if sidecar.exists():
+                raise RuntimeError("Expected no previously integrated annotations on the second PDF")
+            meta.write_text(f"kind=clrop\ntarget={second_pdf}\ndest={sidecar}\nrev=1\n"
+                            "dest_existed=0\ndest_fingerprint=0\n"
+                            f"annotation_numeric_precision=17\nstage={stage}\n", encoding="utf-8", newline="\n")
+            confirmation = choose_merge()
+            post(confirmation, 0x111, 5102)
+            verify_result(destination_alias / direct.name, True)
+            if stage.exists() or meta.exists() or b"merge-after-save" not in sidecar.read_bytes():
+                raise RuntimeError("Merge did not integrate the non-current source checkpoint")
+            with fitz.open(pdf) as first, fitz.open(second_pdf) as second, fitz.open(direct) as merged:
+                expected = [first[i].get_text() for i in (1, 2, 3, 0)] + [second[0].get_text()]
+                if [page.get_text() for page in merged] != expected:
+                    raise RuntimeError("Direct merge exported the wrong page range or source order")
+                if merged[-1].first_annot is None:
+                    raise RuntimeError("Merge omitted annotations saved after adding a source")
+            # Reusing the list must not reuse the prior annotation snapshot.
+            integrated = sidecar.read_bytes()
+            completed_merge = direct.read_bytes()
+            broken = b'{"version":2,"pages":['
+            sidecar.write_bytes(broken)
+            try:
+                confirmation = choose_merge()
+                post(confirmation, 0x111, 5102)
+                failure = wait(merge_failure)
+                wait(lambda: u.IsWindowVisible(failure) and second_pdf.name in text(u.GetDlgItem(failure, 5101)))
+                post(failure, 0x10)
+                wait(lambda: not find("SilentDialogClass"))
+                if direct.read_bytes() != completed_merge or sidecar.read_bytes() != broken:
+                    raise RuntimeError("Damaged annotations changed the destination or the source sidecar")
+                export = open_export()
+                click(4004)
+                click(4317)  # Explicitly exclude app annotations.
+                plain = destination / "merge-without-annotations.pdf"
+                export_now(plain)
+                with fitz.open(plain) as merged:
+                    if merged[-1].first_annot is not None or [page.get_text() for page in merged] != expected:
+                        raise RuntimeError("Excluding annotations changed the selected pages or retained a marker")
+            finally:
+                sidecar.write_bytes(integrated)
             if (original.read_bytes() != original_bytes or pdf.read_bytes() != source_pdf_bytes or
                     second_pdf.read_bytes() != second_pdf_bytes):
                 raise RuntimeError("Export workflow changed a source document")
@@ -1358,9 +1201,8 @@ def main():
             post(main_window, 0x111, 1014)
             export = wait(lambda: find("UnifiedExportDialog"))
             wait(lambda: u.IsWindowVisible(export) and u.GetDlgItem(export, 4214))
-            reservations = u.GetDlgItem(export, 4210)
-            if count() or (destination / "discard-on-exit.pdf").exists():
-                raise RuntimeError("A reservation survived an application restart")
+            if send(u.GetDlgItem(export, 4311), 0x18B) != 0:
+                raise RuntimeError("Merge list survived an application restart")
             post(export, 0x111, 4211)
             summary = wait(lambda: find("UnifiedSettingsShellClass"))
             wait(lambda: "出力" in text(u.GetDlgItem(summary, 7103)))
@@ -1394,7 +1236,7 @@ def main():
             app.wait(timeout=15)
             if app.returncode != 0 or pdf.read_bytes() != source_pdf_bytes or original.read_bytes() != original_bytes:
                 raise RuntimeError("Restarted color-preset fixture failed or changed originals")
-            print("Export workflow passed: action layout, current and batch outputs, destination aliases, page validation, PDF-only merge options and cross-source order, missing-source recovery, original protection, overwrite cancellation, reservation retention on close and clearing on restart, quick PDF settings, and note integration", flush=True)
+            print("Export workflow passed: direct PDF, PNG and TXT; quick settings; merge ranges, source order, missing source, overwrite cancellation, locked destination, retry and original protection; note integration", flush=True)
             return
         if args.file_operations:
             current = original

@@ -547,225 +547,6 @@ bool PtRectToClientRect(int pageIndex, double x1, double y1, double x2, double y
     return true;
 }
 
-static double DistPointToSegment2(double px, double py, double x1, double y1, double x2, double y2) {
-    double vx = x2 - x1;
-    double vy = y2 - y1;
-    double wx = px - x1;
-    double wy = py - y1;
-    double c1 = vx * wx + vy * wy;
-    if (c1 <= 0.0) return wx * wx + wy * wy;
-    double c2 = vx * vx + vy * vy;
-    if (c2 <= c1) {
-        double dx = px - x2;
-        double dy = py - y2;
-        return dx * dx + dy * dy;
-    }
-    double b = c1 / c2;
-    double bx = x1 + b * vx;
-    double by = y1 + b * vy;
-    double dx = px - bx;
-    double dy = py - by;
-    return dx * dx + dy * dy;
-}
-
-static double ComputeArrowHeadLengthPx(double lineLenPx, int penW) {
-    constexpr double kArrowHeadLengthRatio = 0.35;
-    double maxHeadLenPx = std::max(8.0, static_cast<double>(penW) * 3.0);
-    return std::min(lineLenPx * kArrowHeadLengthRatio, maxHeadLenPx);
-}
-
-static void DrawArrowLinePx(HDC hdc, const POINT& p1, const POINT& p2, int penW, COLORREF color, BYTE alpha,
-                            ArrowHead arrowHead) {
-    double dx = static_cast<double>(p2.x - p1.x);
-    double dy = static_cast<double>(p2.y - p1.y);
-    double len = std::hypot(dx, dy);
-    if (len < 1e-3) return;
-    double ux = dx / len;
-    double uy = dy / len;
-    double headLen = ComputeArrowHeadLengthPx(len, penW);
-    double headW = headLen * 0.5;
-    double hx1 = static_cast<double>(p2.x) - ux * headLen + (-uy) * headW;
-    double hy1 = static_cast<double>(p2.y) - uy * headLen + (ux) * headW;
-    double hx2 = static_cast<double>(p2.x) - ux * headLen - (-uy) * headW;
-    double hy2 = static_cast<double>(p2.y) - uy * headLen - (ux) * headW;
-
-    POINT ph1{ static_cast<LONG>(std::lround(hx1)), static_cast<LONG>(std::lround(hy1)) };
-    POINT ph2{ static_cast<LONG>(std::lround(hx2)), static_cast<LONG>(std::lround(hy2)) };
-
-    DrawPolylineAlphaPx(hdc, { p1, p2 }, penW, color, alpha);
-    DrawPolylineAlphaPx(hdc, { ph1, p2 }, penW, color, alpha);
-    DrawPolylineAlphaPx(hdc, { ph2, p2 }, penW, color, alpha);
-    if (arrowHead == ArrowHead::Double) {
-        POINT start1{ static_cast<LONG>(std::lround(static_cast<double>(p1.x) + ux * headLen + (-uy) * headW)),
-                      static_cast<LONG>(std::lround(static_cast<double>(p1.y) + uy * headLen + (ux) * headW)) };
-        POINT start2{ static_cast<LONG>(std::lround(static_cast<double>(p1.x) + ux * headLen - (-uy) * headW)),
-                      static_cast<LONG>(std::lround(static_cast<double>(p1.y) + uy * headLen - (ux) * headW)) };
-        DrawPolylineAlphaPx(hdc, { start1, p1 }, penW, color, alpha);
-        DrawPolylineAlphaPx(hdc, { start2, p1 }, penW, color, alpha);
-    }
-}
-
-
-static bool HasDashPattern(const std::vector<double>& dash) {
-    return !dash.empty();
-}
-
-static void DrawDashedLinePx(HDC hdc,
-                             const POINT& p1,
-                             const POINT& p2,
-                             int penW,
-                             COLORREF color,
-                             BYTE alpha,
-                             const std::vector<double>& dashPt,
-                             double ptToPx) {
-    if (!HasDashPattern(dashPt) || ptToPx <= 0.0) {
-        DrawPolylineAlphaPx(hdc, { p1, p2 }, penW, color, alpha);
-        return;
-    }
-    double dx = static_cast<double>(p2.x - p1.x);
-    double dy = static_cast<double>(p2.y - p1.y);
-    double len = std::hypot(dx, dy);
-    if (len < 1e-3) return;
-    std::vector<double> pattern;
-    pattern.reserve(dashPt.size() == 1 ? 2 : dashPt.size());
-    for (double partPt : dashPt) {
-        if (std::isfinite(partPt) && partPt > 0.0) {
-            pattern.push_back(std::max(1.0, partPt * ptToPx));
-        }
-    }
-    if (pattern.empty()) {
-        DrawPolylineAlphaPx(hdc, { p1, p2 }, penW, color, alpha);
-        return;
-    }
-    if (pattern.size() == 1) pattern.push_back(pattern.front());
-    double ux = dx / len;
-    double uy = dy / len;
-    double pos = 0.0;
-    size_t pat = 0;
-    bool draw = true;
-    int guard = 0;
-    while (pos < len - 1e-3 && guard++ < 4096) {
-        double step = pattern[pat % pattern.size()];
-        double next = std::min(len, pos + step);
-        if (draw && next > pos + 0.25) {
-            POINT a{ static_cast<LONG>(std::lround(static_cast<double>(p1.x) + ux * pos)),
-                     static_cast<LONG>(std::lround(static_cast<double>(p1.y) + uy * pos)) };
-            POINT b{ static_cast<LONG>(std::lround(static_cast<double>(p1.x) + ux * next)),
-                     static_cast<LONG>(std::lround(static_cast<double>(p1.y) + uy * next)) };
-            DrawPolylineAlphaPx(hdc, { a, b }, penW, color, alpha);
-        }
-        pos = next;
-        ++pat;
-        draw = !draw;
-    }
-}
-
-static void DrawDashedArrowLinePx(HDC hdc,
-                                  const POINT& p1,
-                                  const POINT& p2,
-                                  int penW,
-                                  COLORREF color,
-                                  BYTE alpha,
-                                  const std::vector<double>& dashPt,
-                                  double ptToPx,
-                                  ArrowHead arrowHead) {
-    double dx = static_cast<double>(p2.x - p1.x);
-    double dy = static_cast<double>(p2.y - p1.y);
-    double len = std::hypot(dx, dy);
-    if (len < 1e-3) return;
-    double ux = dx / len;
-    double uy = dy / len;
-    double headLen = ComputeArrowHeadLengthPx(len, penW);
-    double headW = headLen * 0.5;
-    double hx1 = static_cast<double>(p2.x) - ux * headLen + (-uy) * headW;
-    double hy1 = static_cast<double>(p2.y) - uy * headLen + (ux) * headW;
-    double hx2 = static_cast<double>(p2.x) - ux * headLen - (-uy) * headW;
-    double hy2 = static_cast<double>(p2.y) - uy * headLen - (ux) * headW;
-    POINT ph1{ static_cast<LONG>(std::lround(hx1)), static_cast<LONG>(std::lround(hy1)) };
-    POINT ph2{ static_cast<LONG>(std::lround(hx2)), static_cast<LONG>(std::lround(hy2)) };
-    DrawDashedLinePx(hdc, p1, p2, penW, color, alpha, dashPt, ptToPx);
-    DrawPolylineAlphaPx(hdc, { ph1, p2 }, penW, color, alpha);
-    DrawPolylineAlphaPx(hdc, { ph2, p2 }, penW, color, alpha);
-    if (arrowHead == ArrowHead::Double) {
-        POINT start1{ static_cast<LONG>(std::lround(static_cast<double>(p1.x) + ux * headLen + (-uy) * headW)),
-                      static_cast<LONG>(std::lround(static_cast<double>(p1.y) + uy * headLen + (ux) * headW)) };
-        POINT start2{ static_cast<LONG>(std::lround(static_cast<double>(p1.x) + ux * headLen - (-uy) * headW)),
-                      static_cast<LONG>(std::lround(static_cast<double>(p1.y) + uy * headLen - (ux) * headW)) };
-        DrawPolylineAlphaPx(hdc, { start1, p1 }, penW, color, alpha);
-        DrawPolylineAlphaPx(hdc, { start2, p1 }, penW, color, alpha);
-    }
-}
-static void DrawWaveLinePx(HDC hdc, const POINT& p1, const POINT& p2, int penW, COLORREF color, BYTE alpha) {
-    double amplitude = std::max(1.0, static_cast<double>(penW) * 0.45);
-    double wavelength = std::max(8.0, static_cast<double>(penW) * 6.0);
-    auto pts = BuildWavePointsPx(p1, p2, amplitude, wavelength);
-    if (pts.size() < 2) return;
-    DrawPolylineAlphaPx(hdc, pts, penW, color, alpha);
-}
-
-static void DrawDashedWaveLinePx(HDC hdc,
-                                 const POINT& p1,
-                                 const POINT& p2,
-                                 int penW,
-                                 COLORREF color,
-                                 BYTE alpha,
-                                 const std::vector<double>& dashPt,
-                                 double ptToPx) {
-    double amplitude = std::max(1.0, static_cast<double>(penW) * 0.45);
-    double wavelength = std::max(8.0, static_cast<double>(penW) * 6.0);
-    auto pts = BuildWavePointsPx(p1, p2, amplitude, wavelength);
-    if (pts.size() < 2) return;
-    if (!HasDashPattern(dashPt) || ptToPx <= 0.0) {
-        DrawPolylineAlphaPx(hdc, pts, penW, color, alpha);
-        return;
-    }
-    std::vector<double> pattern;
-    pattern.reserve(dashPt.size() == 1 ? 2 : dashPt.size());
-    for (double partPt : dashPt) {
-        if (std::isfinite(partPt) && partPt > 0.0) {
-            pattern.push_back(std::max(1.0, partPt * ptToPx));
-        }
-    }
-    if (pattern.empty()) {
-        DrawPolylineAlphaPx(hdc, pts, penW, color, alpha);
-        return;
-    }
-    if (pattern.size() == 1) pattern.push_back(pattern.front());
-
-    size_t pat = 0;
-    bool draw = true;
-    double remaining = pattern[pat % pattern.size()];
-    for (size_t i = 1; i < pts.size(); ++i) {
-        POINT a = pts[i - 1];
-        POINT b = pts[i];
-        double dx = static_cast<double>(b.x - a.x);
-        double dy = static_cast<double>(b.y - a.y);
-        double len = std::hypot(dx, dy);
-        if (len < 1e-3) continue;
-        double ux = dx / len;
-        double uy = dy / len;
-        double pos = 0.0;
-        while (pos < len - 1e-3) {
-            double step = std::min(remaining, len - pos);
-            if (draw && step > 0.25) {
-                POINT s{ static_cast<LONG>(std::lround(static_cast<double>(a.x) + ux * pos)),
-                         static_cast<LONG>(std::lround(static_cast<double>(a.y) + uy * pos)) };
-                POINT e{ static_cast<LONG>(std::lround(static_cast<double>(a.x) + ux * (pos + step))),
-                         static_cast<LONG>(std::lround(static_cast<double>(a.y) + uy * (pos + step))) };
-                DrawPolylineAlphaPx(hdc, { s, e }, penW, color, alpha);
-            }
-            pos += step;
-            remaining -= step;
-            if (remaining <= 1e-3) {
-                ++pat;
-                draw = !draw;
-                remaining = pattern[pat % pattern.size()];
-            }
-        }
-    }
-}
-
-
 // Painting only records display failures. The notice is shown after EndPaint,
 // once per failure episode, so WM_PAINT never creates or moves windows and a
 // persistent failure does not re-announce itself on every scroll frame.
@@ -997,7 +778,6 @@ static bool HitTestEraserTargetAtPoint(const POINT& pt, int& outIndex, int& outP
     double px = 0.0, py = 0.0, pageTop = 0.0;
     if (!HitTestPagePoint(pt, pageIndex, px, py, pageTop)) return false;
     const double tolPt = std::clamp(annot_tool_styles::Current().eraserWidthPt, 1.0, 80.0);
-    const double tol2 = tolPt * tolPt;
 
     for (int i = static_cast<int>(g_annots.size()) - 1; i >= 0; --i) {
         Annotation projection;
@@ -1026,22 +806,12 @@ static bool HitTestEraserTargetAtPoint(const POINT& pt, int& outIndex, int& outP
         }
         case Annotation::Type::Line:
         case Annotation::Type::Arrow:
-        case Annotation::Type::Wave: {
-            hit = DistPointToSegment2(px, py, ann.x1, ann.y1, ann.x2, ann.y2) <= tol2;
-            break;
-        }
+        case Annotation::Type::Wave:
         case Annotation::Type::MarkerFree:
-        case Annotation::Type::Freehand: {
-            if (ann.path.size() >= 2) {
-                for (size_t pi = 0; pi + 1 < ann.path.size(); ++pi) {
-                    if (DistPointToSegment2(px, py, ann.path[pi].x, ann.path[pi].y, ann.path[pi + 1].x, ann.path[pi + 1].y) <= tol2) {
-                        hit = true;
-                        break;
-                    }
-                }
-            }
+        case Annotation::Type::Freehand:
+            hit = annotation_stroke_hit::Hit(ann, px, py, tolPt, kDpi / 72.0 * g_pdf.scale,
+                                             g_pdf.pages[static_cast<size_t>(pageIndex)].heightPt);
             break;
-        }
         case Annotation::Type::TextBox: {
             double minX = std::min(ann.x1, ann.x2);
             double maxX = std::max(ann.x1, ann.x2);
@@ -1197,11 +967,22 @@ void DrawEraserHitVisualization(HDC hdc, const RECT& client) {
                 POINT p1{}, p2{};
                 if (PdfPtToClientPoint(ann.pageIndex, ann.x1, ann.y1, p1) &&
                     PdfPtToClientPoint(ann.pageIndex, ann.x2, ann.y2, p2)) {
-                    HPEN pen = CreatePen(PS_SOLID, thick, hitColor);
-                    SelectObject(hdc, pen);
-                    MoveToEx(hdc, p1.x, p1.y, nullptr);
-                    LineTo(hdc, p2.x, p2.y);
-                    DeleteObject(pen);
+                    const double scale = kDpi / 72.0 * g_pdf.scale;
+                    const int width = static_cast<int>(std::round(std::max(1.0, ann.width * scale)));
+                    ui::ScopedPen pen(CreatePen(PS_SOLID, std::max(thick, width), hitColor));
+                    ui::ScopedSelectObject selected(hdc, pen.get());
+                    if (ann.type == Annotation::Type::Wave) {
+                        const auto wave = gdi_alpha::WaveStrokePx(p1, p2, width);
+                        Polyline(hdc, wave.data(), static_cast<int>(wave.size()));
+                    } else {
+                        const auto stroke = [&](POINT a, POINT b) {
+                            const POINT segment[]{a,b};
+                            Polyline(hdc, segment, 2);
+                        };
+                        stroke(p1, p2);
+                        if (ann.type == Annotation::Type::Arrow)
+                            gdi_alpha::ForEachArrowWing(p1, p2, width, ann.arrowHead == ArrowHead::Double, stroke);
+                    }
                 }
                 break;
             }
@@ -1217,10 +998,10 @@ void DrawEraserHitVisualization(HDC hdc, const RECT& client) {
                         }
                     }
                     if (pts.size() >= 2) {
-                        HPEN pen = CreatePen(PS_SOLID, thick, hitColor);
-                        SelectObject(hdc, pen);
+                        const int width = static_cast<int>(std::round(ann.width * kDpi / 72.0 * g_pdf.scale));
+                        ui::ScopedPen pen(CreatePen(PS_SOLID, std::max(thick, width), hitColor));
+                        ui::ScopedSelectObject selected(hdc, pen.get());
                         Polyline(hdc, pts.data(), static_cast<int>(pts.size()));
-                        DeleteObject(pen);
                     }
                 }
                 break;
@@ -1322,7 +1103,6 @@ bool HitTestAnnotationForMove(const POINT& pt, Annotation::Type preferred, int& 
     double px = 0.0, py = 0.0, pageTop = 0.0;
     if (!HitTestPagePoint(pt, pageIndex, px, py, pageTop)) return false;
     const double tolPt = 4.0;
-    const double tol2 = tolPt * tolPt;
     auto match = [&](const Annotation& ann) {
         if (ann.pageIndex != pageIndex) return false;
         if (ann.type == Annotation::Type::MarkerText || ann.type == Annotation::Type::TextColor) return false;
@@ -1330,14 +1110,10 @@ bool HitTestAnnotationForMove(const POINT& pt, Annotation::Type preferred, int& 
         case Annotation::Type::Line:
         case Annotation::Type::Arrow:
         case Annotation::Type::Wave:
-            return DistPointToSegment2(px, py, ann.x1, ann.y1, ann.x2, ann.y2) <= tol2;
         case Annotation::Type::MarkerFree:
         case Annotation::Type::Freehand:
-            if (ann.path.size() < 2) return false;
-            for (size_t i = 0; i + 1 < ann.path.size(); ++i) {
-                if (DistPointToSegment2(px, py, ann.path[i].x, ann.path[i].y, ann.path[i + 1].x, ann.path[i + 1].y) <= tol2) return true;
-            }
-            return false;
+            return annotation_stroke_hit::Hit(ann, px, py, tolPt, kDpi / 72.0 * g_pdf.scale,
+                                              g_pdf.pages[static_cast<size_t>(pageIndex)].heightPt);
         case Annotation::Type::TextBox: {
             double minX = std::min(ann.x1, ann.x2);
             double maxX = std::max(ann.x1, ann.x2);
@@ -1509,21 +1285,16 @@ static void CommitPendingTextBoxEdit(HWND hwnd) {
     // Keep the toolbar base/slots intact when opening an existing annotation.
     StoreToolColorForMode(ToolMode::TextBox, ann.color);
     g_activeColor = ann.color;
-    if (ann.backgroundAssistMode == TextBackgroundAssistMode::Off) {
-        g_textBoxReadableBackground = false;
-    } else if (ann.backgroundAssistMode == TextBackgroundAssistMode::Auto) {
-        g_textBoxReadableBackground = true;
-        g_textBoxReadableBackgroundInverted = false;
-    } else if (ann.backgroundAssistMode == TextBackgroundAssistMode::Inverted) {
-        g_textBoxReadableBackground = true;
-        g_textBoxReadableBackgroundInverted = true;
-    }
     const double editFontPt = (ann.fontPt > 0.0) ? ann.fontPt
         : ResolveAdaptiveTextFontPtForPage(ann.pageIndex, g_textFontPt);
     const auto origin = annotation_rotation::ContentOrigin(ann);
     const auto extent = annotation_rotation::ContentExtent(ann);
     BeginTextEdit(hwnd, ann.pageIndex, origin.x, origin.y, extent.width, extent.height,
                   ann.text, ann.fontName, editFontPt, ann.contentRotation, ann.writingMode, &downPt);
+    // The box keeps its own background assist; the creation default stays untouched.
+    g_pdf.editBackgroundAssistMode = ann.backgroundAssistMode;
+    g_pdf.editTextGrid = ann.textGrid;
+    g_pdf.editLayoutDirty = true;
     // Publish the edit before syncing the toolbar. With the original removed
     // from g_annots, syncing earlier rebuilt the size choices for creation
     // defaults, only to rebuild them for the same box again in BeginTextEdit.
@@ -1554,6 +1325,7 @@ static bool VerifyTextBoxReeditHoverCaret(std::wstring* outError) {
         std::abs(g_pdf.editX2 - g_pdf.editX1), std::abs(g_pdf.editY2 - g_pdf.editY1));
     box.text = g_pdf.editText; box.fontName = g_pdf.editFontName; box.fontPt = g_pdf.editFontPt;
     box.writingMode = g_pdf.editWritingMode;
+    box.textGrid = g_pdf.editTextGrid;
     RECT actual{};
     if (!EditingBoxClientRect(actual)) return false;
     for (int row = 0; row < 3; ++row) for (int col = 0; col < 3; ++col) {
@@ -1711,26 +1483,39 @@ static bool VerifyTextBoxFontPresetCommands(HWND owner, std::wstring* trace, std
                 const double left = g_pdf.editX1, top = g_pdf.editY1;
                 SetFocus(g_hChkTextVertical);
                 if (!g_pdf.editingText) return fail(L"Writing-mode control ended the edit on focus change.");
-                SendMessageW(g_hChkTextVertical, BM_CLICK, 0, 0);
+                // Toggling while a box is edited changes only that box: neither the live
+                // creation default nor the saved one may move.
                 const bool creationDefault = g_textBoxVertical;
-                g_textBoxVertical = false; // Prove the reader uses disk rather than live defaults.
-                const auto saved = LoadWorkspaceConfigFromFile(std::filesystem::path(g_workspaceRoot) / L"workspace.json");
-                g_textBoxVertical = creationDefault;
+                const auto workspaceJson = std::filesystem::path(g_workspaceRoot) / L"workspace.json";
+                const auto savedBefore = LoadWorkspaceConfigFromFile(workspaceJson);
+                SendMessageW(g_hChkTextVertical, BM_CLICK, 0, 0);
+                const auto saved = LoadWorkspaceConfigFromFile(workspaceJson);
                 if (!g_pdf.editingText || g_pdf.editWritingMode != TextWritingMode::VerticalRl ||
-                    !g_textBoxVertical || !saved || !saved->textBoxVertical ||
+                    g_textBoxVertical != creationDefault || !savedBefore || !saved ||
+                    saved->textBoxVertical != savedBefore->textBoxVertical ||
                     GetFocus() != g_hPdfView || g_pdf.editText != text || g_pdf.editCaret != caret)
-                    return fail(L"Toolbar vertical toggle lost editing state, focus or its saved creation default.");
+                    return fail(L"Toolbar vertical toggle lost editing state or focus, or changed the creation default.");
                 if (!UndoTextEdit(g_hPdfView) || g_pdf.editWritingMode != TextWritingMode::Horizontal ||
-                    !g_textBoxVertical || SendMessageW(g_hChkTextVertical, BM_GETCHECK, 0, 0) != BST_UNCHECKED ||
+                    g_textBoxVertical != creationDefault || SendMessageW(g_hChkTextVertical, BM_GETCHECK, 0, 0) != BST_UNCHECKED ||
                     std::abs(g_pdf.editX1 - left) > 1e-6 || std::abs(g_pdf.editY1 - top) > 1e-6 ||
                     !RedoTextEdit(g_hPdfView) || g_pdf.editWritingMode != TextWritingMode::VerticalRl)
                     return fail(L"Writing-mode undo/redo lost the document direction, bounds or creation default.");
                 const auto placement = NewTextBoxPlacement(0, 100, 400);
-                if (placement.mode != TextWritingMode::VerticalRl)
-                    return fail(L"Vertical toolbar default did not reach new TextBox placement.");
+                if ((placement.mode == TextWritingMode::VerticalRl) != creationDefault)
+                    return fail(L"Direction chosen for the edited box leaked into new TextBox placement.");
                 SendMessageW(g_hChkTextVertical, BM_CLICK, 0, 0);
-                if (g_pdf.editWritingMode != TextWritingMode::Horizontal || g_textBoxVertical)
+                if (g_pdf.editWritingMode != TextWritingMode::Horizontal || g_textBoxVertical != creationDefault)
                     return fail(L"Toolbar could not return to horizontal writing.");
+                const bool backgroundDefault = g_textBoxReadableBackground;
+                const auto backgroundBefore = g_pdf.editBackgroundAssistMode;
+                SendMessageW(g_hChkTextReadableBackground, BM_CLICK, 0, 0);
+                bool shownBackground = false;
+                GetToolbarTextBoxBackgroundAssist(&shownBackground, nullptr);
+                if (g_pdf.editBackgroundAssistMode == backgroundBefore ||
+                    g_textBoxReadableBackground != backgroundDefault ||
+                    (SendMessageW(g_hChkTextReadableBackground, BM_GETCHECK, 0, 0) == BST_CHECKED) != shownBackground ||
+                    !UndoTextEdit(g_hPdfView) || g_pdf.editBackgroundAssistMode != backgroundBefore)
+                    return fail(L"Toolbar background assist did not stay with the edited box.");
                 ++writingCases;
             }
             EndInlineTextEditing(g_hPdfView, false);
@@ -1746,6 +1531,8 @@ static bool VerifyTextBoxFontPresetCommands(HWND owner, std::wstring* trace, std
                     SendMessageW(g_hChkTextVertical, BM_GETCHECK, 0, 0) != BST_UNCHECKED)
                     return fail(L"Selecting a horizontal box applied or replaced the vertical creation default.");
                 SendMessageW(g_hChkTextVertical, BM_CLICK, 0, 0);
+                if (!g_textBoxVertical)
+                    return fail(L"Changing the selected box's direction changed the creation default.");
                 if (g_pdf.editingText || g_annots[static_cast<size_t>(selected)].writingMode != TextWritingMode::VerticalRl ||
                     !UndoAnnotCommand(owner) || g_annots[static_cast<size_t>(selected)].writingMode != TextWritingMode::Horizontal)
                     return fail(L"Toolbar did not apply direction to the explicitly selected box.");
@@ -2156,97 +1943,15 @@ bool RunPdfLinePlacementProbe(HWND owner, std::wstring* trace, std::wstring* out
 #endif
 
 static bool EraseAnnotationAtPoint(const POINT& pt) {
-    int pageIndex = -1;
-    double px = 0.0, py = 0.0, pageTop = 0.0;
-    if (!HitTestPagePoint(pt, pageIndex, px, py, pageTop)) return false;
-    const double tolPt = 4.0;
-    const double tol2 = tolPt * tolPt;
-    for (int idx = static_cast<int>(g_annots.size()) - 1; idx >= 0; --idx) {
-        Annotation projection;
-        const auto& ann = AnnotationForView(g_annots[static_cast<size_t>(idx)], projection);
-        if (ann.pageIndex != pageIndex) continue;
-        bool hit = false;
-        switch (ann.type) {
-        case Annotation::Type::MarkerText:
-        case Annotation::Type::TextColor: {
-            if (!ann.quads.empty()) {
-                for (size_t qi = 0; qi + 7 < ann.quads.size() && !hit; qi += 8) {
-                    double minX = std::min(std::min(ann.quads[qi + 0], ann.quads[qi + 2]), std::min(ann.quads[qi + 4], ann.quads[qi + 6]));
-                    double maxX = std::max(std::max(ann.quads[qi + 0], ann.quads[qi + 2]), std::max(ann.quads[qi + 4], ann.quads[qi + 6]));
-                    double minY = std::min(std::min(ann.quads[qi + 1], ann.quads[qi + 3]), std::min(ann.quads[qi + 5], ann.quads[qi + 7]));
-                    double maxY = std::max(std::max(ann.quads[qi + 1], ann.quads[qi + 3]), std::max(ann.quads[qi + 5], ann.quads[qi + 7]));
-                    if (px >= minX - tolPt && px <= maxX + tolPt && py >= minY - tolPt && py <= maxY + tolPt) hit = true;
-                }
-            } else {
-                double minX = std::min(ann.x1, ann.x2);
-                double maxX = std::max(ann.x1, ann.x2);
-                double minY = std::min(ann.y1, ann.y2);
-                double maxY = std::max(ann.y1, ann.y2);
-                if (px >= minX - tolPt && px <= maxX + tolPt && py >= minY - tolPt && py <= maxY + tolPt) hit = true;
-            }
-            break;
-        }
-        case Annotation::Type::Line:
-        case Annotation::Type::Arrow:
-        case Annotation::Type::Wave: {
-            hit = DistPointToSegment2(px, py, ann.x1, ann.y1, ann.x2, ann.y2) <= tol2;
-            break;
-        }
-        case Annotation::Type::MarkerFree:
-        case Annotation::Type::Freehand: {
-            if (ann.path.size() >= 2) {
-                for (size_t i = 0; i + 1 < ann.path.size(); ++i) {
-                    if (DistPointToSegment2(px, py, ann.path[i].x, ann.path[i].y, ann.path[i + 1].x, ann.path[i + 1].y) <= tol2) {
-                        hit = true;
-                        break;
-                    }
-                }
-            }
-            break;
-        }
-        case Annotation::Type::TextBox: {
-            double minX = std::min(ann.x1, ann.x2);
-            double maxX = std::max(ann.x1, ann.x2);
-            double minY = std::min(ann.y1, ann.y2);
-            double maxY = std::max(ann.y1, ann.y2);
-            if (px >= minX && px <= maxX && py >= minY && py <= maxY) hit = true;
-            break;
-        }
-        case Annotation::Type::MathBox: {
-            double minX = std::min(ann.x1, ann.x2);
-            double maxX = std::max(ann.x1, ann.x2);
-            double minY = std::min(ann.y1, ann.y2);
-            double maxY = std::max(ann.y1, ann.y2);
-            if (px >= minX - tolPt && px <= maxX + tolPt && py >= minY - tolPt && py <= maxY + tolPt) hit = true;
-            break;
-        }
-        case Annotation::Type::Shape: {
-            double minX = std::min(ann.x1, ann.x2);
-            double maxX = std::max(ann.x1, ann.x2);
-            double minY = std::min(ann.y1, ann.y2);
-            double maxY = std::max(ann.y1, ann.y2);
-            if(ShapeKindIsOpen(ann.shapeKind)) {hit=shape_outline::HitOpenStroke(ann,px,py,std::max(tolPt,ann.width*0.5));break;}
-            if (shape_rotation::HitBox(px,py,minX,minY,maxX,maxY,ann.shapeAngle)) hit = true;
-            break;
-        }
-        case Annotation::Type::LinkMarker: {
-            double radius = (ann.width > 0.0) ? ann.width : 6.0;
-            double dx = px - ann.x1;
-            double dy = py - ann.y1;
-            hit = (dx * dx + dy * dy) <= (radius * radius);
-            break;
-        }
-        }
-        if (hit) {
-            Annotation removed = ann;
-            g_annots.erase(g_annots.begin() + idx);
-            RecordAnnotRemove(idx, removed);
-            MarkAnnotsDirty(GetParent(g_hPdfView));
-            InvalidateRect(g_hPdfView, nullptr, FALSE);
-            return true;
-        }
-    }
-    return false;
+    int index = -1, pageIndex = -1;
+    if (!HitTestEraserTargetAtPoint(pt, index, pageIndex)) return false;
+    // Record the stored original, never a rounded display projection.
+    Annotation removed = g_annots[static_cast<size_t>(index)];
+    g_annots.erase(g_annots.begin() + index);
+    RecordAnnotRemove(index, removed);
+    MarkAnnotsDirty(GetParent(g_hPdfView));
+    InvalidateRect(g_hPdfView, nullptr, FALSE);
+    return true;
 }
 
 static double MarkerTextPadPt() {
@@ -3386,6 +3091,7 @@ void DrawTextBoxHoverCaret(HDC hdc, const RECT& client) {
         box.y1 = placement.top; box.y2 = placement.top - preset.heightPt;
         box.fontName = g_textFontName; box.fontPt = preset.fontPt;
         box.writingMode = placement.mode;
+        box.textGrid = g_textBoxGrid;
         POINT start{}, end{}; RECT outer{}; int lineHeight = 0;
         if (TextBoxReeditHoverCaret(box, g_pdf.textBoxHoverPos, start, end, outer, lineHeight))
             DrawTextBoxHoverCaretSegment(hdc, client, outer, start, end, lineHeight, g_activeColor);
@@ -3408,8 +3114,15 @@ void DrawTextBoxHoverCaret(HDC hdc, const RECT& client) {
     if (lineHeightClient <= 0) {
         lineHeightClient = std::max(1, static_cast<int>(std::lround(fontPt * kDpi / 72.0 * scale)));
     }
-    int padClient = std::max(1, static_cast<int>(std::lround(kTextPadPx * scale)));
-    int minHeightClient = lineHeightClient + padClient * 2;
+    int padClient = std::max(1, static_cast<int>(std::lround(annotation_text::PadPtForFontPt(fontPt) * kDpi / 72.0 * scale)));
+    // On the manuscript-paper grid the first line is taller and its glyphs sit centred in it.
+    int linePitchClient = lineHeightClient, lineTopClient = 0;
+    if (g_textBoxGrid) {
+        const int em = std::max(1, static_cast<int>(std::lround(fontPt * kDpi / 72.0 * scale)));
+        linePitchClient = text_grid::GridLinePitch(em);
+        lineTopClient = text_grid::GlyphTopInLine(lineHeightClient, em);
+    }
+    int minHeightClient = linePitchClient + padClient * 2;
     double minHeightPt = minHeightClient * 72.0 / (kDpi * scale);
     double heightPt = std::max(preset.heightPt, minHeightPt);
     bottom = anchorY - heightPt;
@@ -3417,7 +3130,7 @@ void DrawTextBoxHoverCaret(HDC hdc, const RECT& client) {
     int availHeightClient = std::max<int>(1, static_cast<int>((outer.bottom - outer.top) - padClient * 2));
     lineHeightClient = std::min(lineHeightClient, availHeightClient);
     int caretX = outer.left + padClient;
-    int caretY = outer.top + padClient;
+    int caretY = outer.top + padClient + std::max(0, lineTopClient);
     int y1 = caretY + 2;
     int y2 = caretY + std::max(2, lineHeightClient - 2);
 
@@ -3427,8 +3140,8 @@ void DrawTextBoxHoverCaret(HDC hdc, const RECT& client) {
 
 static void DrawVerticalEditMarkers(HDC dc, const RECT& outer, const TextLayoutResult& layout) {
     const double scale = LayoutToClientScale();
-    const int pitch = std::max(1, static_cast<int>(layout.tm.tmHeight));
-    const int pad = LayoutPadPx();
+    const int pitch = layout.RowPitch(), columnPitch = layout.LinePitch();
+    const int pad = EditLayoutPadPx();
     const RECT inner{pad, pad, PtToLayoutPx(std::abs(g_pdf.editX2 - g_pdf.editX1)) - pad,
                                 PtToLayoutPx(std::abs(g_pdf.editY2 - g_pdf.editY1)) - pad};
     const size_t begin = EditIndexToDisplayIndex(std::min(g_pdf.editSelStart, g_pdf.editSelEnd));
@@ -3438,7 +3151,7 @@ static void DrawVerticalEditMarkers(HDC dc, const RECT& outer, const TextLayoutR
     if (!saved) return;
     IntersectClipRect(dc, outer.left, outer.top, outer.right, outer.bottom);
     for (const auto& glyph : layout.verticalLayout.glyphs) {
-        const auto box = vertical_text::Cell(inner, pitch, glyph.position);
+        const auto box = vertical_text::Cell(inner, pitch, columnPitch, glyph.position);
         RECT r{outer.left + static_cast<LONG>(std::lround(box.left * scale)),
                outer.top + static_cast<LONG>(std::lround(box.top * scale)),
                outer.left + static_cast<LONG>(std::lround(box.right * scale)),
@@ -3457,6 +3170,83 @@ static void DrawVerticalEditMarkers(HDC dc, const RECT& outer, const TextLayoutR
         FillRectAlpha(dc, r, g_activeColor, 255);
     }
     RestoreDC(dc, saved);
+}
+
+static std::optional<std::vector<Annotation>> BuildContinuousInk();
+
+static void DrawPageInk(HDC hdc, const Annotation& ann, const PdfPagePaintMap& map,
+                        double widthPx, double heightPx) {
+    const int saved = SaveDC(hdc);
+    if (!saved) return;
+    struct Restore {
+        HDC dc;
+        int state;
+        ~Restore() { RestoreDC(dc, state); }
+    } restore{hdc, saved};
+    const int clip = IntersectClipRect(hdc, static_cast<int>(map.left), static_cast<int>(map.top),
+        static_cast<int>(map.left + std::lround(widthPx)), static_cast<int>(map.top + std::lround(heightPx)));
+    if (clip == ERROR || clip == NULLREGION) return;
+    const RECT r = map.Rect(ann.x1, ann.y1, ann.x2, ann.y2);
+    if (ann.type == Annotation::Type::Line ||
+        ann.type == Annotation::Type::Arrow ||
+        ann.type == Annotation::Type::Wave) {
+        int penW = static_cast<int>(std::round(std::max(1.0, map.Length(ann.width))));
+        const POINT p1 = map.Point(ann.x1, ann.y1);
+        const POINT p2 = map.Point(ann.x2, ann.y2);
+        double aNorm = ann.alpha;
+        if (aNorm <= 0.0) aNorm = 1.0;
+        BYTE aUse = gdi_alpha::StrokeAlpha(aNorm);
+        const double ptToPx = map.pxPerPt;
+        if (ann.type == Annotation::Type::Arrow) {
+            gdi_alpha::DrawDashedArrowLinePx(hdc, p1, p2, penW, ann.color, aUse, ann.dash, ptToPx,
+                                             ann.arrowHead == ArrowHead::Double);
+        } else {
+            gdi_alpha::DrawDashedLinePx(hdc, p1, p2, penW, ann.color, aUse, ann.dash, ptToPx,
+                                        ann.type == Annotation::Type::Wave);
+        }
+    } else if (ann.type == Annotation::Type::Shape) {
+        const BYTE alpha = static_cast<BYTE>(std::clamp(ann.alpha > 0 ? ann.alpha : 0.35, 0.0, 1.0) * 255.0);
+        const double scale = map.pxPerPt;
+        const int penW = std::max(1, static_cast<int>(std::lround((ann.width > 0 ? ann.width : 2.5) * scale)));
+        const auto drawBoundary = [&]() {
+            ui::DrawDashedShapeOutline(hdc,ann.shapeKind,r,ann.shapeRotation,penW,ShapeBoundaryColor(ann.shapeBoundary),
+                alpha,ann.dash,scale,ann.contentRotation,ann.shapeAngle,ann.shapeDrawMode);
+        };
+        if (ShapeDrawModeForKind(ann.shapeKind,ann.shapeDrawMode) != ShapeDrawMode::Fill && ann.shapeBoundary != ShapeBoundary::None) {
+            drawBoundary();
+        } else if (ann.blendMode == AnnotationBlendMode::Multiply) {
+            DrawMultiplyShape(hdc,ann.shapeKind,ann.shapeDrawMode,r,penW,ann.color,alpha,ann.dash,scale,
+                ann.shapeRotation,ann.contentRotation,ann.shapeAngle);
+        } else if (ShapeDrawModeForKind(ann.shapeKind,ann.shapeDrawMode) != ShapeDrawMode::Fill && (ShapeKindIsOpen(ann.shapeKind) || !ann.dash.empty() || ann.shapeAngle != 0.0)) {
+            ui::DrawDashedShapeOutline(hdc, ann.shapeKind, r, ann.shapeRotation, penW, ann.color,
+                                       alpha, ann.dash, scale, ann.contentRotation, ann.shapeAngle,ann.shapeDrawMode);
+        } else {
+            std::vector<POINT> points;
+            for (const auto& p : shape_outline::BuildOriented(ann.shapeKind, r.left, r.top, r.right, r.bottom,
+                                                              ann.shapeRotation, ann.contentRotation, ann.shapeAngle,ann.shapeDrawMode))
+                points.push_back({static_cast<LONG>(std::lround(p.x)), static_cast<LONG>(std::lround(p.y))});
+            if (ann.shapeDrawMode != ShapeDrawMode::Fill)
+                DrawShapeOutlineAlphaPx(hdc, ann.shapeKind, r, points, penW, ann.color, alpha);
+            else FillPolygonAlphaPx(hdc, points, ann.color, alpha);
+        }
+        if (ShapeDrawModeForKind(ann.shapeKind,ann.shapeDrawMode) == ShapeDrawMode::Fill && ann.shapeBoundary != ShapeBoundary::None) drawBoundary();
+    } else if (ann.type == Annotation::Type::MarkerFree || ann.type == Annotation::Type::Freehand) {
+        if (ann.path.size() < 2) return;
+        std::vector<POINT> pts;
+        pts.reserve(ann.path.size());
+        for (const auto& p : ann.path) pts.push_back(map.Point(p.x, p.y));
+        if (pts.size() < 2) return;
+        int penW = static_cast<int>(std::round(std::max(1.0, map.Length(ann.width))));
+        double aNorm = ann.alpha;
+        if (aNorm <= 0.0) aNorm = (ann.type == Annotation::Type::MarkerFree) ? kMarkerAlphaDefault : 1.0;
+        const bool marker = ann.type == Annotation::Type::MarkerFree;
+        BYTE aUse = marker ? static_cast<BYTE>(std::clamp(aNorm, 0.0, 1.0) * 255.0)
+                           : gdi_alpha::StrokeAlpha(aNorm);
+        const COLORREF color = marker ? DarkenColor(ann.color, 0.85) : ann.color;
+        if(ann.type == Annotation::Type::MarkerFree && ann.blendMode == AnnotationBlendMode::Multiply)
+            DrawMultiplyStroke(hdc,pts,penW,ann.color,aUse);
+        else DrawPolylineAlphaPx(hdc, pts, penW, color, aUse);
+    }
 }
 
 void DrawInProgress(HDC hdc, const RECT& client) {
@@ -3503,8 +3293,9 @@ void DrawInProgress(HDC hdc, const RECT& client) {
                 tmp.fontName = g_pdf.editFontName.empty() ? g_textFontName : g_pdf.editFontName;
                 tmp.fontPt = g_pdf.editFontPt;
                 tmp.writingMode = g_pdf.editWritingMode;
+                tmp.textGrid = g_pdf.editTextGrid;
                 // Preview the mode the commit will store, so the toolbar toggle applies while typing.
-                tmp.backgroundAssistMode = CurrentTextBoxBackgroundAssistMode();
+                tmp.backgroundAssistMode = g_pdf.editBackgroundAssistMode;
                 tmp.textLines = LayoutResultToLines(g_pdf.editLayout, displayText);
 
                 HDC scratchDc = CreateCompatibleDC(hdc);
@@ -3520,8 +3311,10 @@ void DrawInProgress(HDC hdc, const RECT& client) {
                 IntersectClipRect(hdc, outer.left, outer.top, outer.right, outer.bottom);
 
                 const auto& layout = g_pdf.editLayout;
-                const int padLayout = LayoutPadPx();
-                const int lineHeight = std::max(1, static_cast<int>(layout.tm.tmHeight));
+                const int padLayout = EditLayoutPadPx();
+                // Lines are linePitch apart; their glyphs are lineHeight tall from lineTop.
+                const int lineHeight = layout.GlyphHeight();
+                const int linePitch = layout.LinePitch(), lineTop = layout.GlyphTop();
                 const double scale = LayoutToClientScale();
 
                 auto toClientX = [&](int xLayout) {
@@ -3553,8 +3346,8 @@ void DrawInProgress(HDC hdc, const RECT& client) {
                             if (wEnd <= wStart) continue;
                             int x1 = toClientX(padLayout + wStart);
                             int x2 = toClientX(padLayout + wEnd);
-                            int y1 = toClientY(padLayout + static_cast<int>(i) * lineHeight);
-                            int y2 = toClientY(padLayout + static_cast<int>(i + 1) * lineHeight);
+                            int y1 = toClientY(padLayout + static_cast<int>(i) * linePitch + lineTop);
+                            int y2 = toClientY(padLayout + static_cast<int>(i) * linePitch + lineTop + lineHeight);
                             RECT selR{ x1, y1, x2, y2 };
                             if (selR.right > selR.left && selR.bottom > selR.top) {
                                 FillRectAlpha(hdc, selR, selColor, selAlpha);
@@ -3581,7 +3374,7 @@ void DrawInProgress(HDC hdc, const RECT& client) {
                         int wEnd = ColumnWidthForLine(ln, endCol);
                         if (wEnd > wStart && penU) {
                             if (!oldPenU) oldPenU = SelectObject(hdc, penU);
-                            int yLayout = padLayout + static_cast<int>(i) * lineHeight + std::max(1, lineHeight - 2);
+                            int yLayout = padLayout + static_cast<int>(i) * linePitch + lineTop + std::max(1, lineHeight - 2);
                             MoveToEx(hdc, toClientX(padLayout + wStart), toClientY(yLayout), nullptr);
                             LineTo(hdc, toClientX(padLayout + wEnd), toClientY(yLayout));
                         }
@@ -3598,7 +3391,7 @@ void DrawInProgress(HDC hdc, const RECT& client) {
                     size_t lineEnd = lineStart + line.len;
                     size_t inLine = (caretLogical > lineStart) ? (std::min(caretLogical, lineEnd) - lineStart) : 0;
                     int caretX = ColumnWidthForLine(line, inLine);
-                    int caretYLayout = padLayout + static_cast<int>(lineIndex) * lineHeight;
+                    int caretYLayout = padLayout + static_cast<int>(lineIndex) * linePitch + lineTop;
                     int caretXClient = toClientX(padLayout + caretX);
                     int caretYClient = toClientY(caretYLayout);
                     int lineHeightClient = std::max(1, static_cast<int>(std::lround(lineHeight * scale)));
@@ -3630,6 +3423,15 @@ void DrawInProgress(HDC hdc, const RECT& client) {
     if (!g_pdf.drawingAnnot || g_pdf.drawPageIndex < 0 ||
         g_pdf.drawPageIndex >= static_cast<int>(g_pdf.pages.size()))
         return;
+    if (const auto pieces = BuildContinuousInk()) {
+        for (const auto& ann : *pieces) {
+            const auto& page = g_pdf.pages[static_cast<size_t>(ann.pageIndex)];
+            const auto map = MakePdfPagePaintMap(page, PageClientLeft(ann.pageIndex),
+                                                 PageClientTop(ann.pageIndex), g_pdf.scale);
+            DrawPageInk(hdc, ann, map, page.w, page.h);
+        }
+        return;
+    }
     const auto& page = g_pdf.pages[static_cast<size_t>(g_pdf.drawPageIndex)];
     double pageLeftClient = PageClientLeft(g_pdf.drawPageIndex);
     double pageTopClient = PageClientTop(g_pdf.drawPageIndex);
@@ -3640,19 +3442,19 @@ void DrawInProgress(HDC hdc, const RECT& client) {
         return;
     }
 
-    auto color = (g_toolMode == ToolMode::Shape) ? g_activeColor : DarkenColor(g_activeColor, 0.85);
+    const COLORREF color = g_toolMode == ToolMode::MarkerFree ? DarkenColor(g_activeColor, 0.85) : g_activeColor;
     BYTE alpha = static_cast<BYTE>(std::clamp(annot_tool_styles::Current().markerAlpha, 0.0, 1.0) * 255.0);
     int penW = 2;
     if (IsLineLikeAnnotToolMode(g_toolMode)) {
         double wPt = ToolWidthPtForMode(g_toolMode);
         penW = static_cast<int>(std::round(std::max(1.0, wPt * kDpi / 72.0 * g_pdf.scale)));
-        alpha = static_cast<BYTE>(std::clamp(ToolAlphaForMode(g_toolMode), 0.0, 1.0) * 255.0);
+        alpha = gdi_alpha::StrokeAlpha(ToolAlphaForMode(g_toolMode));
     } else if (g_toolMode == ToolMode::MarkerFree) {
         penW = static_cast<int>(std::round(std::max(1.0, annot_tool_styles::Current().markerFreeWidthPt * kDpi / 72.0 * g_pdf.scale)));
         alpha = static_cast<BYTE>(std::clamp(annot_tool_styles::Current().markerAlpha, 0.0, 1.0) * 255.0);
     } else if (g_toolMode == ToolMode::Freehand) {
         penW = static_cast<int>(std::round(std::max(1.0, annot_tool_styles::Current().freehandWidthPt * kDpi / 72.0 * g_pdf.scale)));
-        alpha = 255;
+        alpha = gdi_alpha::StrokeAlpha(ToolAlphaForMode(g_toolMode));
     } else if (g_toolMode == ToolMode::Shape) {
         alpha = static_cast<BYTE>(std::clamp(ToolAlphaForMode(g_toolMode), 0.0, 1.0) * 255.0);
     }
@@ -3686,14 +3488,11 @@ void DrawInProgress(HDC hdc, const RECT& client) {
             }
             const double ptToPx = kDpi / 72.0 * g_pdf.scale;
             if (IsArrowAnnotToolMode(g_toolMode)) {
-                if (dash.empty()) DrawArrowLinePx(hdc, p1, p2, penW, color, alpha, g_arrowHead);
-                else DrawDashedArrowLinePx(hdc, p1, p2, penW, color, alpha, dash, ptToPx, g_arrowHead);
-            } else if (IsWaveAnnotToolMode(g_toolMode)) {
-                if (dash.empty()) DrawWaveLinePx(hdc, p1, p2, penW, color, alpha);
-                else DrawDashedWaveLinePx(hdc, p1, p2, penW, color, alpha, dash, ptToPx);
+                gdi_alpha::DrawDashedArrowLinePx(hdc, p1, p2, penW, color, alpha, dash, ptToPx,
+                                                 g_arrowHead == ArrowHead::Double);
             } else {
-                if (dash.empty()) DrawPolylineAlphaPx(hdc, { p1, p2 }, penW, color, alpha);
-                else DrawDashedLinePx(hdc, p1, p2, penW, color, alpha, dash, ptToPx);
+                gdi_alpha::DrawDashedLinePx(hdc, p1, p2, penW, color, alpha, dash, ptToPx,
+                                            IsWaveAnnotToolMode(g_toolMode));
             }
         } else if (g_toolMode == ToolMode::Shape) {
             ShapeBounds bounds = NormalizeShapeBounds(g_shapeKind, x1, y1, x2, y2);
@@ -3893,66 +3692,10 @@ void DrawAnnotations(HDC hdc, const RECT& client, const pdf_magnifier::Transform
             ForEachAnnotationTextRect(ann, [&](double minX, double minY, double maxX, double maxY) {
                 FillTextMarker(hdc, textRect(minX, minY, maxX, maxY), ann.color, aUse, displayMode);
             });
-        } else if (ann.type == Annotation::Type::Line ||
-                   ann.type == Annotation::Type::Arrow ||
-                   ann.type == Annotation::Type::Wave) {
-            int penW = static_cast<int>(std::round(std::max(1.0, map.Length(ann.width))));
-            const POINT p1 = map.Point(ann.x1, ann.y1);
-            const POINT p2 = map.Point(ann.x2, ann.y2);
-            double aNorm = ann.alpha;
-            if (aNorm <= 0.0) aNorm = 1.0;
-            BYTE aUse = static_cast<BYTE>(std::clamp(aNorm, 0.0, 1.0) * 255.0);
-            const double ptToPx = map.pxPerPt;
-            if (ann.type == Annotation::Type::Arrow) {
-                if (ann.dash.empty()) DrawArrowLinePx(hdc, p1, p2, penW, ann.color, aUse, ann.arrowHead);
-                else DrawDashedArrowLinePx(hdc, p1, p2, penW, ann.color, aUse, ann.dash, ptToPx, ann.arrowHead);
-            } else if (ann.type == Annotation::Type::Wave) {
-                if (ann.dash.empty()) DrawWaveLinePx(hdc, p1, p2, penW, ann.color, aUse);
-                else DrawDashedWaveLinePx(hdc, p1, p2, penW, ann.color, aUse, ann.dash, ptToPx);
-            } else {
-                if (ann.dash.empty()) DrawPolylineAlphaPx(hdc, { p1, p2 }, penW, ann.color, aUse);
-                else DrawDashedLinePx(hdc, p1, p2, penW, ann.color, aUse, ann.dash, ptToPx);
-            }
-        } else if (ann.type == Annotation::Type::Shape) {
-            const BYTE alpha = static_cast<BYTE>(std::clamp(ann.alpha > 0 ? ann.alpha : 0.35, 0.0, 1.0) * 255.0);
-            const double scale = map.pxPerPt;
-            const int penW = std::max(1, static_cast<int>(std::lround((ann.width > 0 ? ann.width : 2.5) * scale)));
-            const auto drawBoundary = [&]() {
-                ui::DrawDashedShapeOutline(hdc,ann.shapeKind,r,ann.shapeRotation,penW,ShapeBoundaryColor(ann.shapeBoundary),
-                    alpha,ann.dash,scale,ann.contentRotation,ann.shapeAngle,ann.shapeDrawMode);
-            };
-            if (ShapeDrawModeForKind(ann.shapeKind,ann.shapeDrawMode) != ShapeDrawMode::Fill && ann.shapeBoundary != ShapeBoundary::None) {
-                drawBoundary();
-            } else if (ann.blendMode == AnnotationBlendMode::Multiply) {
-                DrawMultiplyShape(hdc,ann.shapeKind,ann.shapeDrawMode,r,penW,ann.color,alpha,ann.dash,scale,
-                    ann.shapeRotation,ann.contentRotation,ann.shapeAngle);
-            } else if (ShapeDrawModeForKind(ann.shapeKind,ann.shapeDrawMode) != ShapeDrawMode::Fill && (ShapeKindIsOpen(ann.shapeKind) || !ann.dash.empty() || ann.shapeAngle != 0.0)) {
-                ui::DrawDashedShapeOutline(hdc, ann.shapeKind, r, ann.shapeRotation, penW, ann.color,
-                                           alpha, ann.dash, scale, ann.contentRotation, ann.shapeAngle,ann.shapeDrawMode);
-            } else {
-                std::vector<POINT> points;
-                for (const auto& p : shape_outline::BuildOriented(ann.shapeKind, r.left, r.top, r.right, r.bottom,
-                                                                  ann.shapeRotation, ann.contentRotation, ann.shapeAngle,ann.shapeDrawMode))
-                    points.push_back({static_cast<LONG>(std::lround(p.x)), static_cast<LONG>(std::lround(p.y))});
-                if (ann.shapeDrawMode != ShapeDrawMode::Fill)
-                    DrawShapeOutlineAlphaPx(hdc, ann.shapeKind, r, points, penW, ann.color, alpha);
-                else FillPolygonAlphaPx(hdc, points, ann.color, alpha);
-            }
-            if (ShapeDrawModeForKind(ann.shapeKind,ann.shapeDrawMode) == ShapeDrawMode::Fill && ann.shapeBoundary != ShapeBoundary::None) drawBoundary();
-        } else if (ann.type == Annotation::Type::MarkerFree || ann.type == Annotation::Type::Freehand) {
-            if (ann.path.size() < 2) continue;
-            std::vector<POINT> pts;
-            pts.reserve(ann.path.size());
-            for (const auto& p : ann.path) pts.push_back(map.Point(p.x, p.y));
-            if (pts.size() < 2) continue;
-            int penW = static_cast<int>(std::round(std::max(1.0, map.Length(ann.width))));
-            double aNorm = ann.alpha;
-            if (aNorm <= 0.0) aNorm = (ann.type == Annotation::Type::MarkerFree) ? kMarkerAlphaDefault : 1.0;
-            BYTE aUse = static_cast<BYTE>(std::clamp(aNorm, 0.0, 1.0) * 255.0);
-            COLORREF dark = DarkenColor(ann.color, 0.85);
-            if(ann.type == Annotation::Type::MarkerFree && ann.blendMode == AnnotationBlendMode::Multiply)
-                DrawMultiplyStroke(hdc,pts,penW,ann.color,aUse);
-            else DrawPolylineAlphaPx(hdc, pts, penW, dark, aUse);
+        } else if (ann.type == Annotation::Type::Line || ann.type == Annotation::Type::Arrow ||
+                   ann.type == Annotation::Type::Wave || ann.type == Annotation::Type::Shape ||
+                   ann.type == Annotation::Type::MarkerFree || ann.type == Annotation::Type::Freehand) {
+            DrawPageInk(hdc, ann, map, page.w * paint.zoom, page.h * paint.zoom);
         } else if (ann.type == Annotation::Type::LinkMarker) {
             const double cx = map.X(ann.x1);
             const double cy = map.Y(ann.y1);

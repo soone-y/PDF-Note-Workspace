@@ -35,7 +35,9 @@ Keep both files together when copying, moving, or sharing them. Save annotations
 - Press `Ctrl+F` to search document text or PDF text. `F3` finds the next result and `Shift+F3` the previous one.
 - Choose **View → Focus Mode** (`Ctrl+B`) to use the full area below the menu bar for reading. Switch documents from **Tab List** and change zoom or display format from **View**. The search field opens when requested and closes when you run a search or press `Esc`. Choose **Focus Mode** again or press `Ctrl+B` to restore the regular layout.
 
-The narrow band to the right of document text normally marks lines containing Japanese characters. While the search field contains a query, it marks only matching lines in the current text view. Clearing the query restores the normal display. Click the band to move to that part of the document.
+As you type a query, matches visible on screen are shaded yellow. Moving to the next or previous result frames that match in orange and shows an arrow in the left margin. The result is placed about a third of the way down the view; if it is already comfortably visible, the view does not move. On long lines the horizontal position is adjusted too, so the match does not sit at the left or right edge, and the view returns to the line start when the match is visible from there. The status bar shows the position, such as "(3 / 17)". In PDFs the match is shaded, framed, and marked with an arrow as well, and when zoomed in the view also scrolls horizontally to a match that is off screen.
+
+The narrow band to the right of document text normally marks lines containing Japanese characters. During a search, marks appear as matching lines are found. The band shows the current result in a darker color and shades the part of the document currently on screen in gray. Clearing the query restores the normal display. Click the band to move to that part of the document.
 
 ## Choose where to read a long file
 
@@ -61,7 +63,7 @@ The main application's `Tools → Find PDF / CLROP candidates` can open a dedica
 
 In Select mode, drag directly across PDF text and press `Ctrl+C` to copy the selected characters. There is no preliminary rectangle. Press `Esc` once to clear the selection. Image-only PDFs have no selectable text; OCR is not provided.
 
-In Select or Pan mode, hover over an embedded PDF link to show its URL. Click the same link three times quickly to copy the full URL. Links attached to text or images are supported. When **Settings > Allow Browser Handoff** is on in the main app in the same folder, right-click an HTTP or HTTPS link and choose **Open in Browser**.
+In Select or Pan mode, hover over an embedded PDF link to show its URL. If the URL is too long to fit, keep the pointer still and use the mouse wheel to scroll through it. Click the same link three times quickly to copy the full URL. Links attached to text or images are supported. When **Settings > Allow Browser Handoff** is on in the main app in the same folder, right-click an HTTP or HTTPS link and choose **Open in Browser**.
 
 PDF copy restrictions apply to both text and URLs. Selection is temporary and never writes to the PDF or annotations. To copy annotation text, click the annotation and press `Ctrl+C`.
 
@@ -73,7 +75,9 @@ While viewing a PDF, use the left or right 90° rotation commands in **View** to
 
 The viewer supports Markdown, `.clro` notes, `.tex` files, plain text, and a byte view. Reading view displays headings, tables, and supported Mermaid diagrams within the document. Switch views when you want to inspect the source.
 
-Math in notes and `.tex` files (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`, and similar) is recognized with the same rules as the main application and rendered as formulas in reading view. In `.tex` files, everything other than math is shown as written, and headings such as `\section` are added to the outline. Formulas that cannot be rendered, and formulas inside tables, stay as source text. Rendered formulas are images, so text search does not match them.
+Math in notes and `.tex` files (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`, and similar) is recognized with the same rules as the main application and rendered as formulas in reading view. In `.tex` files, everything other than math is shown as written, and headings such as `\section` are added to the outline. Formulas that cannot be rendered stay as source text. Rendered formulas are images, so text search does not match them.
+
+Note decorations (tags such as `<char=…>`, `<back=…>`, and `<u>`, tags typed in full-width characters, `.clro` `__underline__`, `~~strikethrough~~`, bold, and italic) are interpreted as in the main application and shown as text color, background color, underline, and strikethrough; the tags themselves are hidden. Decorations and formulas inside tables are handled the same way.
 
 ## View images
 
@@ -113,7 +117,7 @@ Open **Settings → Shortcut reference** to see the viewer's keys.
 | `Ctrl+Shift+Q` / `Ctrl+Alt+Shift+Q` | Close current tab / all tabs |
 | `Ctrl+Shift+A` | Show/hide annotations |
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | Rotate this tab left/right 90 degrees |
-| `Ctrl+Shift+0` | Reset this tab's view rotation |
+| `Ctrl+Shift+Up` | Reset this tab's view rotation |
 | `Ctrl+Alt+E` | Start an annotated PDF export (choose a destination) |
 
 Page navigation, annotation visibility, and rotation apply to a PDF outside the search input field; native text selection takes priority there. Export starts by choosing a destination and leaves the original unchanged. Earlier `Ctrl+R` / `Ctrl+Shift+R` rotation keys remain available. Workspace memo, the unified output dialog, and quick output belong to the main application.

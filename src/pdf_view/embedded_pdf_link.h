@@ -3,6 +3,7 @@
 #include "core/text_encoding.h"
 #include "fpdf_doc.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <string>
@@ -111,5 +112,106 @@ struct ClickSequence {
         return count == points.size();
     }
 };
+
+// The hover preview exists to reveal the actual link target, so it never shortens
+// the URL: a long URL wraps at any character and the box grows to hold all of it.
+constexpr UINT kPreviewTextFormat = DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL;
+
+struct PreviewMetrics {
+    LONG padX, padY, minHeight, gap, preferredWidth;
+    explicit PreviewMetrics(int dpi)
+        : padX(MulDiv(7, dpi, 96)), padY(MulDiv(4, dpi, 96)), minHeight(MulDiv(24, dpi, 96)),
+          gap(MulDiv(18, dpi, 96)), preferredWidth(MulDiv(560, dpi, 96)) {}
+};
+
+struct PreviewScroll {
+    LONG limit = 0;
+    LONG offset = 0;
+    int remainder = 0;
+
+    void Wheel(int delta, LONG step) {
+        const int pixels = remainder - delta * step;
+        offset = (std::clamp)(offset + pixels / WHEEL_DELTA, 0L, limit);
+        remainder = pixels % WHEEL_DELTA;
+        if ((offset == 0 && remainder < 0) || (offset == limit && remainder > 0)) remainder = 0;
+    }
+};
+
+struct Preview {
+    PageView page;
+    POINT anchor{};
+    RECT area{};
+    std::wstring text;
+    PreviewScroll scroll;
+
+    void Scroll(HWND hwnd, int dpi, int delta) {
+        const LONG height = area.bottom - area.top;
+        const LONG step = (std::min)(height / 2, static_cast<LONG>(MulDiv(60, dpi, 96)));
+        scroll.Wheel(delta, step);
+        InvalidateRect(hwnd, &area, FALSE);
+    }
+};
+
+// Client rectangle for the preview of text near anchor; empty if the client cannot show it.
+// font is the one PaintPreview later draws with.
+[[nodiscard]] inline RECT PreviewArea(HWND hwnd, HFONT font, int dpi, const std::wstring& text,
+                                      POINT anchor, PreviewScroll& scroll) {
+    scroll = {};
+    RECT client{};
+    if (text.empty() || !GetClientRect(hwnd, &client)) return {};
+    const PreviewMetrics m(dpi);
+    if (client.right <= 2 * m.padX || client.bottom < m.minHeight) return {};
+    HDC dc = GetDC(hwnd);
+    if (!dc) return {};
+    const int saved = SaveDC(dc);
+    if (font) SelectObject(dc, font);
+    const auto measure = [&](LONG maxWidth) {
+        RECT measured{0, 0, maxWidth - 2 * m.padX, 0};
+        DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &measured,
+                  kPreviewTextFormat | DT_CALCRECT);
+        return SIZE{(std::min)(maxWidth, measured.right + 2 * m.padX),
+                    (std::max)(m.minHeight, measured.bottom + 2 * m.padY)};
+    };
+    SIZE size = measure((std::min)(client.right, m.preferredWidth));
+    // Widen before running out of height, so even a very long URL stays whole.
+    if (size.cy > client.bottom && client.right > m.preferredWidth) size = measure(client.right);
+    if (saved) RestoreDC(dc, saved);
+    ReleaseDC(hwnd, dc);
+    scroll.limit = (std::max)(0L, size.cy - client.bottom);
+    size.cy -= scroll.limit;
+    const LONG left = (std::clamp)(anchor.x, 0L, client.right - size.cx);
+    const LONG below = anchor.y + m.gap;
+    const LONG top = (std::clamp)(below + size.cy <= client.bottom ? below : anchor.y - m.gap - size.cy,
+                                  0L, client.bottom - size.cy);
+    return {left, top, left + size.cx, top + size.cy};
+}
+
+inline void PaintPreview(HDC hdc, HFONT font, int dpi, const RECT& area, const std::wstring& text,
+                         const PreviewScroll& scroll) {
+    if (text.empty() || IsRectEmpty(&area)) return;
+    const int saved = SaveDC(hdc);
+    if (!saved) return;
+    if (font) SelectObject(hdc, font);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, GetSysColor(COLOR_INFOTEXT));
+    FillRect(hdc, &area, GetSysColorBrush(COLOR_INFOBK));
+    FrameRect(hdc, &area, GetSysColorBrush(COLOR_INFOTEXT));
+    const PreviewMetrics m(dpi);
+    RECT box{area.left + m.padX, area.top + m.padY, area.right - m.padX, area.bottom - m.padY};
+    if (box.left < box.right && box.top < box.bottom) {
+        if (scroll.limit > 0) {
+            const LONG height = box.bottom - box.top;
+            const LONG thumb = std::clamp<LONG>(MulDiv(height, height, height + scroll.limit), m.padY, height);
+            const LONG top = box.top + MulDiv(height - thumb, scroll.offset, scroll.limit);
+            const RECT marker{box.right + 1, top, area.right - 2, top + thumb};
+            FillRect(hdc, &marker, GetSysColorBrush(COLOR_INFOTEXT));
+            IntersectClipRect(hdc, box.left, box.top, box.right, box.bottom);
+            box.top -= scroll.offset;
+            box.bottom += scroll.limit - scroll.offset;
+        }
+        DrawTextW(hdc, text.c_str(), static_cast<int>(text.size()), &box, kPreviewTextFormat);
+    }
+    RestoreDC(hdc, saved);
+}
 
 } // namespace embedded_pdf_link

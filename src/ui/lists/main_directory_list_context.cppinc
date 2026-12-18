@@ -418,6 +418,125 @@ static bool ActivateUnlistedSessionRow(HWND list) {
     return ToggleUnlistedSessionFiles(selected) || ShowUnlistedSessionFileContextMenu(list, -1);
 }
 
+// A lecture or session row as the rename command sees it. The context menu
+// and the F2 key both resolve their row through this, so they agree on what
+// can be renamed.
+struct DirectoryListRenameItem {
+    std::filesystem::path root;
+    std::wstring label;
+    std::wstring sourceLecture;
+    bool isLectureList = false;
+    bool isDirectFilesSession = false;
+    bool canRename = false;
+};
+
+static std::optional<DirectoryListRenameItem> DirectoryListRenameItemAt(HWND list, int index) {
+    if (list != g_hLectureList && list != g_hSessionList) return std::nullopt;
+    DirectoryListRenameItem item;
+    item.isLectureList = (list == g_hLectureList);
+    if (item.isLectureList) {
+        if (index < 0 || index >= static_cast<int>(g_lectures.size())) return std::nullopt;
+        item.root = std::filesystem::path(g_lectures[static_cast<size_t>(index)]);
+    } else {
+        if (index < 0 || index >= static_cast<int>(g_sessions.size())) return std::nullopt;
+        item.root = std::filesystem::path(g_sessions[static_cast<size_t>(index)].path);
+    }
+    if (item.root.empty()) return std::nullopt;
+
+    item.label = ListBoxTextAt(list, index);
+    if (item.label.empty()) item.label = DirectoryHierarchyDisplayName(item.root);
+    const auto pinnedLecture = item.isLectureList ? std::wstring{} : PinnedSessionLecturePath(item.root.wstring());
+    item.sourceLecture = pinnedLecture.empty() ? g_currentLecturePath : pinnedLecture;
+    const bool foreignSession = !pinnedLecture.empty() &&
+        NormalizePathKeyForList(pinnedLecture) != NormalizePathKeyForList(g_currentLecturePath);
+    item.isDirectFilesSession =
+        !item.isLectureList && IsDirectFilesSessionPath(item.root.wstring(), item.sourceLecture);
+    item.canRename = item.isLectureList
+        ? (IsWorkspaceManagedDirectoryTarget(item.root) && !IsTempExternalLecturePath(item.root.wstring()))
+        : (IsWorkspaceManagedDirectoryTarget(item.root) && !item.isDirectFilesSession && !foreignSession);
+    return item;
+}
+
+static bool RenameDirectoryListItem(HWND owner, const DirectoryListRenameItem& item) {
+    if (!item.canRename) return false;
+    if (item.isLectureList) return RenameLectureDirectoryFromContext(owner, item.root, item.label);
+    return RenameSessionDirectoryFromContext(owner, item.root, item.sourceLecture, item.label);
+}
+
+// F2 on a focused lecture, session, PDF or note list renames its highlighted
+// row, the same way the context menu's Rename does. Handled ahead of the
+// annotation tool shortcuts so a tool assigned to F2 does not take the key
+// from the list.
+static bool HandleListRenameKeyInLoop(HWND owner, const MSG& msg) {
+    if (msg.message != WM_KEYDOWN || msg.wParam != VK_F2) return false;
+    HWND list = msg.hwnd;
+    const bool directoryList = (list == g_hLectureList || list == g_hSessionList);
+    const bool fileList = (list == g_hPdfList || list == g_hNoteList);
+    if (!list || (!directoryList && !fileList) || GetFocus() != list) return false;
+    if ((GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000) ||
+        (GetKeyState(VK_SHIFT) & 0x8000)) {
+        return false;
+    }
+    if ((msg.lParam & 0x40000000) != 0) return true;  // Holding F2 opens one prompt.
+    if (!owner || !IsWindowEnabled(owner)) return true;
+
+    int index = static_cast<int>(SendMessageW(list, LB_GETCURSEL, 0, 0));
+    if (index < 0) index = CurrentLogicalListIndex(list);
+    if (fileList) {
+        const auto fileItem = PdfListRenameItemAt(list, index);
+        if (!fileItem) {
+            ShowSoftNotice(owner, localization::Text(L"main.directory.rename_no_item"), SoftNoticeKind::Info);
+        } else if (!fileItem->canRename) {
+            ShowSoftNotice(owner, localization::Text(L"main.directory.rename_unavailable"), SoftNoticeKind::Warning);
+        } else {
+            (void)RenamePdfListItem(owner, *fileItem);
+        }
+        return true;
+    }
+    const auto item = DirectoryListRenameItemAt(list, index);
+    if (!item) {
+        // A selected row that is not a lecture or session (the session list's
+        // unlisted-file rows) cannot be renamed; with no row there is nothing to rename.
+        if (index >= 0) {
+            ShowSoftNotice(owner, localization::Text(L"main.directory.rename_unavailable"), SoftNoticeKind::Warning);
+        } else {
+            ShowSoftNotice(owner, localization::Text(L"main.directory.rename_no_item"), SoftNoticeKind::Info);
+        }
+        return true;
+    }
+    if (!item->canRename) {
+        ShowSoftNotice(owner,
+                       localization::Text(item->isDirectFilesSession ? L"main.ui.f723b89b8aca"
+                                                                     : L"main.directory.rename_unavailable"),
+                       SoftNoticeKind::Warning);
+        return true;
+    }
+    (void)RenameDirectoryListItem(owner, *item);
+    return true;
+}
+
+// Edit > Rename > Lecture / Session: renames the open lecture or session,
+// as the menu's PDF and Note items rename the open documents.
+static bool RenameCurrentDirectoryFromMenu(HWND owner, bool lecture) {
+    HWND list = lecture ? g_hLectureList : g_hSessionList;
+    const std::wstring& current = lecture ? g_currentLecturePath : g_currentSessionPath;
+    const int index = current.empty() ? -1
+        : (lecture ? FindLectureIndexByPath(current) : FindSessionIndexByPath(current));
+    const auto item = DirectoryListRenameItemAt(list, index);
+    if (!item) {
+        ShowSoftNotice(owner, localization::Text(L"main.directory.rename_no_item"), SoftNoticeKind::Info);
+        return false;
+    }
+    if (!item->canRename) {
+        ShowSoftNotice(owner,
+                       localization::Text(item->isDirectFilesSession ? L"main.ui.f723b89b8aca"
+                                                                     : L"main.directory.rename_unavailable"),
+                       SoftNoticeKind::Warning);
+        return false;
+    }
+    return RenameDirectoryListItem(owner, *item);
+}
+
 static bool ShowDirectoryListContextMenu(HWND list, LPARAM lParam) {
     if (list != g_hLectureList && list != g_hSessionList) return false;
     HWND owner = list ? GetParent(list) : nullptr;
@@ -463,9 +582,8 @@ static bool ShowDirectoryListContextMenu(HWND list, LPARAM lParam) {
     const bool isDirectFilesSession =
         (!isLectureList && IsDirectFilesSessionPath(root.wstring(),
                                                   pinnedLecture.empty() ? g_currentLecturePath : pinnedLecture));
-    const bool canRename = isLectureList
-        ? (IsWorkspaceManagedDirectoryTarget(root) && !isTempExternalLecture)
-        : (IsWorkspaceManagedDirectoryTarget(root) && !isDirectFilesSession && !foreignSession);
+    const auto renameItem = DirectoryListRenameItemAt(list, index);
+    const bool canRename = renameItem && renameItem->canRename;
     const bool canDelete = isLectureList
         ? (isTempExternalLecture || IsWorkspaceManagedDirectoryTarget(root))
         : (IsWorkspaceManagedDirectoryTarget(root) && !isDirectFilesSession && !foreignSession);
@@ -478,6 +596,10 @@ static bool ShowDirectoryListContextMenu(HWND list, LPARAM lParam) {
     const bool canConvertOffice = !kIsLiteEdition && !foreignSession;
     const bool canCloseLecture = isLectureList && IsCurrentLectureTargetPath(root);
     const bool canCloseSession = !isLectureList && IsCurrentSessionTargetPath(root);
+    // Adding the current lecture/session would only repeat rows already shown.
+    const bool canOpenAdditionally = isLectureList
+        ? (!g_currentLecturePath.empty() && !canCloseLecture)
+        : !canCloseSession;
     const std::wstring deleteLabel = isTempExternalLecture
         ? GetUiText().menuRemoveTempExternalLecture
         : (localization::Text(L"ui.directory_list.8deafb711f09").c_str());
@@ -501,11 +623,16 @@ static bool ShowDirectoryListContextMenu(HWND list, LPARAM lParam) {
     constexpr UINT kCmdCopyName = 21;
     constexpr UINT kCmdPriority = 22;
     constexpr UINT kCmdPinSession = 23;
+    constexpr UINT kCmdOpenAdditionally = 24;
 
     AppendMenuW(menu.get(), MF_STRING, kCmdOpenInApp,
                 localization::Text(L"ui.directory_list.de691a7bc023").c_str());
     AppendMenuW(menu.get(), MF_STRING, kCmdOpenReadOnly,
                 localization::Text(L"ui.directory_list.154ade32c630").c_str());
+    if (canOpenAdditionally) {
+        AppendMenuW(menu.get(), MF_STRING, kCmdOpenAdditionally,
+                    localization::Text(L"workspace.open_additionally.menu").c_str());
+    }
     if (canCloseLecture || canCloseSession) {
         AppendMenuW(menu.get(), MF_STRING,
                     isLectureList ? kCmdCloseLecture : kCmdCloseSession,
@@ -579,6 +706,24 @@ static bool ShowDirectoryListContextMenu(HWND list, LPARAM lParam) {
             succeeded ? SoftNoticeKind::Info : SoftNoticeKind::Warning);
         return true;
     }
+    if (cmd == kCmdOpenAdditionally && canOpenAdditionally) {
+        // The menu is modal: refuse if the workspace changed while it was open.
+        if (NormalizePathKeyForList(sourceWorkspace) != NormalizePathKeyForList(g_workspaceRoot)) return true;
+        const auto added = isLectureList ? PinLectureSessionsForAdditionalOpen(root.wstring())
+                                         : PinSessionFilesForAdditionalOpen(root.wstring());
+        if (added && *added > 0 && isLectureList) {
+            const bool refreshed = RefreshWorkspaceList(g_hSessionList);
+            (void)refreshed;
+        }
+        const wchar_t* key = !added ? L"workspace.open_additionally.failed"
+            : *added == 0 ? (isLectureList ? L"workspace.open_additionally.no_sessions"
+                                           : L"workspace.open_additionally.no_files")
+            : (isLectureList ? L"workspace.open_additionally.sessions_added"
+                             : L"workspace.open_additionally.files_added");
+        ShowSoftNotice(owner, localization::Format(key, {{L"NAME", label}, {L"COUNT", std::to_wstring(added ? *added : 0)}}),
+                       added && *added > 0 ? SoftNoticeKind::Info : SoftNoticeKind::Warning);
+        return true;
+    }
     if (cmd == kCmdPriority && isLectureList) {
         ShowLectureOrderWindow(owner, root.wstring());
         return true;
@@ -645,10 +790,7 @@ static bool ShowDirectoryListContextMenu(HWND list, LPARAM lParam) {
         return CloseSessionDisplayFromContext(owner, root.wstring());
     }
     if (cmd == kCmdRename && canRename) {
-        if (isLectureList) {
-            return RenameLectureDirectoryFromContext(owner, root, label);
-        }
-        return RenameSessionDirectoryFromContext(owner, root, sourceLecture, label);
+        return RenameDirectoryListItem(owner, *renameItem);
     }
     if (cmd == kCmdDelete && canDelete) {
         if (isLectureList) {

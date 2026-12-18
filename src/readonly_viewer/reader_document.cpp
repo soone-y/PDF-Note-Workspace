@@ -6,6 +6,7 @@
 #include <cwctype>
 #include <cstdint>
 #include <sstream>
+#include <map>
 
 std::wstring_view TrimMarkdownLine(std::wstring_view line) {
     while (!line.empty() && iswspace(line.front())) line.remove_prefix(1);
@@ -13,27 +14,54 @@ std::wstring_view TrimMarkdownLine(std::wstring_view line) {
     return line;
 }
 
-void AppendStyledText(RenderedDocument& document, std::wstring_view text, unsigned int style, int headingLevel) {
+void AppendStyledText(RenderedDocument& document, std::wstring_view text, unsigned int style, int headingLevel,
+                      uint32_t textColor, uint32_t backColor) {
     if (text.empty()) return;
     const size_t start = document.text.size();
     document.text.append(text);
     const size_t end = document.text.size();
-    if (style == TextStyleNone && headingLevel == 0) return;
+    if (style == TextStyleNone && headingLevel == 0 && textColor == kReaderNoColor && backColor == kReaderNoColor) return;
     if (!document.styles.empty()) {
         StyleRun& previous = document.styles.back();
-        if (previous.end == start && previous.style == style && previous.headingLevel == headingLevel) {
+        if (previous.end == start && previous.style == style && previous.headingLevel == headingLevel &&
+            previous.textColor == textColor && previous.backColor == backColor) {
             previous.end = end;
             return;
         }
     }
-    document.styles.push_back({start, end, style, headingLevel});
+    document.styles.push_back({start, end, style, headingLevel, textColor, backColor});
 }
 
 namespace {
 struct ReaderMathContext {
     const std::wstring* source = nullptr;
     const std::vector<ReaderMathSpan>* spans = nullptr;
+    // The main application's inline render plan. When present it decides which
+    // source characters are painted and how, so tags and decorations match.
+    const std::vector<ReaderInlineRun>* runs = nullptr;
 };
+
+[[nodiscard]] bool AbsoluteSourceRange(const ReaderMathContext* math, std::wstring_view view, size_t start, size_t end,
+                                       size_t* absoluteStart) {
+    if (!math || !math->source || start > end || end > view.size()) return false;
+    const wchar_t* base = math->source->data();
+    const wchar_t* at = view.data() + start;
+    const std::less<const wchar_t*> before;
+    if (before(at, base) || before(base + math->source->size(), at + (end - start))) return false;
+    *absoluteStart = static_cast<size_t>(at - base);
+    return true;
+}
+
+[[nodiscard]] std::wstring DecodeMarkdownEscapes(std::wstring_view text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        const wchar_t next = i + 1 < text.size() ? text[i + 1] : 0;
+        if (text[i] == L'\\' && next >= 0x21 && next <= 0x7e && !iswalnum(next)) { out += next; ++i; continue; }
+        out += text[i];
+    }
+    return out;
+}
 
 // Map a view position back to the original source. Views that are copies
 // (table cells) are outside the source buffer and never receive formulas.
@@ -74,6 +102,61 @@ void AppendMath(RenderedDocument& document, size_t span, bool display, unsigned 
 }
 } // namespace
 
+namespace {
+// Emits [start, end) of `view` exactly as the main note view paints it: hidden
+// syntax is dropped, visible runs keep their resolved decorations, formulas
+// become pictures. Returns false when the view is not part of the source.
+[[nodiscard]] bool RenderPlannedInline(std::wstring_view view, size_t start, size_t end, RenderedDocument& document,
+                                       unsigned int style, int headingLevel, const ReaderMathContext* math) {
+    size_t pos = 0;
+    if (!math || !math->runs || math->runs->empty() || !AbsoluteSourceRange(math, view, start, end, &pos)) return false;
+    const std::wstring_view source(*math->source);
+    const size_t stop = pos + (end - start);
+    const auto& runs = *math->runs;
+    auto it = std::upper_bound(runs.begin(), runs.end(), pos,
+        [](size_t value, const ReaderInlineRun& run) { return value < run.end; });
+    while (pos < stop) {
+        if (it == runs.end() || it->start > pos) {
+            const size_t gapEnd = it == runs.end() ? stop : std::min(stop, it->start);
+            AppendStyledText(document, source.substr(pos, gapEnd - pos), style, headingLevel);
+            pos = gapEnd;
+            continue;
+        }
+        const ReaderInlineRun& run = *it;
+        const size_t limit = std::min(run.end, stop);
+        if (run.kind == ReaderInlineRun::Kind::Math) {
+            bool drawn = false;
+            if (math->spans && run.start == pos && run.end <= stop) {
+                const auto found = std::lower_bound(math->spans->begin(), math->spans->end(), run.start,
+                    [](const ReaderMathSpan& span, size_t value) { return span.start < value; });
+                if (found != math->spans->end() && found->start == run.start && found->end == run.end) {
+                    AppendMath(document, static_cast<size_t>(found - math->spans->begin()), false,
+                               style | run.style, headingLevel);
+                    drawn = true;
+                }
+            }
+            // A formula MicroTeX cannot draw stays readable as its source.
+            if (!drawn) AppendStyledText(document, source.substr(pos, limit - pos), style | run.style, headingLevel,
+                                         run.textColor, run.backColor);
+        } else if (run.kind == ReaderInlineRun::Kind::Text) {
+            const size_t from = std::max(run.displayStart, pos);
+            const size_t to = std::min(run.displayEnd, limit);
+            if (from < to) {
+                const std::wstring_view text = source.substr(from, to - from);
+                if (run.decodeEscapes && text.find(L'\\') != std::wstring_view::npos)
+                    AppendStyledText(document, DecodeMarkdownEscapes(text), style | run.style, headingLevel,
+                                     run.textColor, run.backColor);
+                else
+                    AppendStyledText(document, text, style | run.style, headingLevel, run.textColor, run.backColor);
+            }
+        }
+        pos = limit;
+        if (limit == run.end) ++it;
+    }
+    return true;
+}
+} // namespace
+
 void RenderInlineMarkdown(
     std::wstring_view source,
     size_t start,
@@ -81,6 +164,7 @@ void RenderInlineMarkdown(
     RenderedDocument& document,
     unsigned int style,
     int headingLevel, unsigned int depth = 0, const ReaderMathContext* math = nullptr) {
+    if (depth == 0 && RenderPlannedInline(source, start, end, document, style, headingLevel, math)) return;
     if (depth >= 32) { AppendStyledText(document, source.substr(start, end - start), style, headingLevel); return; }
     size_t pos = start;
     while (pos < end) {
@@ -198,8 +282,10 @@ void RenderInlineMarkdown(
     return (slashes % 2) != 0;
 }
 
-[[nodiscard]] bool ParseMarkdownTableRow(std::wstring_view line, std::vector<std::wstring>* cells) {
+[[nodiscard]] bool ParseMarkdownTableRow(std::wstring_view line, std::vector<std::wstring>* cells,
+                                         std::vector<std::wstring_view>* views = nullptr) {
     cells->clear();
+    if (views) views->clear();
     while (!line.empty() && iswspace(line.front())) line.remove_prefix(1);
     while (!line.empty() && iswspace(line.back())) line.remove_suffix(1);
     if (line.empty() || line.find(L'|') == std::wstring_view::npos) return false;
@@ -219,6 +305,7 @@ void RenderInlineMarkdown(
         while (!cell.empty() && iswspace(cell.back())) cell.remove_suffix(1);
         if (cell.size() > 65536 || cells->size() >= 16) return false;
         cells->emplace_back(cell);
+        if (views) views->push_back(cell);
         if (end == std::wstring_view::npos) break;
         start = end + 1;
     }
@@ -237,7 +324,9 @@ void RenderInlineMarkdown(
     return true;
 }
 
-void AppendMarkdownTable(RenderedDocument& document, const std::vector<std::vector<std::wstring>>& rows, const std::vector<std::wstring>& separators) {
+void AppendMarkdownTable(RenderedDocument& document, const std::vector<std::vector<std::wstring>>& rows,
+                         const std::vector<std::vector<std::wstring_view>>& views,
+                         const std::vector<std::wstring>& separators, const ReaderMathContext* math) {
     if (rows.empty()) return;
     ReaderTable table; table.start = document.text.size();
     for (const auto& separator : separators) {
@@ -248,8 +337,14 @@ void AppendMarkdownTable(RenderedDocument& document, const std::vector<std::vect
         std::vector<std::wstring> displayed;
         for (size_t col = 0; col < rows[row].size(); ++col) {
             const size_t cellStart = document.text.size();
-            RenderInlineMarkdown(rows[row][col], 0, rows[row][col].size(), document,
-                                 row == 0 ? TextStyleBold : TextStyleNone, 0);
+            // Cells are rendered from the source itself so formulas and tags
+            // inside a table resolve like everywhere else in the note.
+            if (row < views.size() && col < views[row].size())
+                RenderInlineMarkdown(views[row][col], 0, views[row][col].size(), document,
+                                     row == 0 ? TextStyleBold : TextStyleNone, 0, 0, math);
+            else
+                RenderInlineMarkdown(rows[row][col], 0, rows[row][col].size(), document,
+                                     row == 0 ? TextStyleBold : TextStyleNone, 0);
             displayed.push_back(document.text.substr(cellStart));
             document.text.push_back(col + 1 < rows[row].size() ? L'\t' : L'\n');
         }
@@ -260,10 +355,12 @@ void AppendMarkdownTable(RenderedDocument& document, const std::vector<std::vect
 }
 
 RenderedDocument RenderMarkdown(const std::wstring& source, std::vector<InlineDiagram>* inline_diagrams,
-                                const std::vector<ReaderMathSpan>* mathSpans) {
+                                const std::vector<ReaderMathSpan>* mathSpans,
+                                const std::vector<ReaderInlineRun>* inlineRuns) {
     RenderedDocument document;
-    const ReaderMathContext mathContext{&source, mathSpans};
-    const ReaderMathContext* math = mathSpans && !mathSpans->empty() ? &mathContext : nullptr;
+    const ReaderMathContext mathContext{&source, mathSpans, inlineRuns};
+    const ReaderMathContext* math = (mathSpans && !mathSpans->empty()) || (inlineRuns && !inlineRuns->empty())
+        ? &mathContext : nullptr;
     bool inCodeBlock = false;
     bool inMermaidBlock = false;
     note::NoteCodeFenceRun openFence{};
@@ -307,6 +404,7 @@ RenderedDocument RenderMarkdown(const std::wstring& source, std::vector<InlineDi
         }
         if (!inMermaidBlock && !inCodeBlock && !hasFence) {
             std::vector<std::wstring> header;
+            std::vector<std::wstring_view> headerViews;
             const size_t separator_start = lineEnd == source.size() ? source.size() : lineEnd + 1;
             const size_t separator_end = source.find(L'\n', separator_start);
             const size_t separator_limit = separator_end == std::wstring::npos ? source.size() : separator_end;
@@ -324,10 +422,12 @@ RenderedDocument RenderMarkdown(const std::wstring& source, std::vector<InlineDi
                 lineStart = separator_end == std::wstring::npos ? source.size() : separator_end + 1;
                 continue;
             }
-            if (ParseMarkdownTableRow(line, &header) && ParseMarkdownTableRow(separator, &separator_cells) &&
+            if (ParseMarkdownTableRow(line, &header, &headerViews) && ParseMarkdownTableRow(separator, &separator_cells) &&
                 header.size() == separator_cells.size() && IsMarkdownTableSeparator(separator_cells)) {
                 std::vector<std::vector<std::wstring>> rows;
+                std::vector<std::vector<std::wstring_view>> views;
                 rows.push_back(std::move(header));
+                views.push_back(std::move(headerViews));
                 size_t next_start = separator_end == std::wstring::npos ? source.size() : separator_end + 1;
                 while (next_start < source.size() && rows.size() < 512) {
                     const size_t next_end = source.find(L'\n', next_start);
@@ -335,11 +435,13 @@ RenderedDocument RenderMarkdown(const std::wstring& source, std::vector<InlineDi
                     std::wstring_view candidate(source.data() + next_start, next_limit - next_start);
                     if (!candidate.empty() && candidate.back() == L'\r') candidate.remove_suffix(1);
                     std::vector<std::wstring> cells;
-                    if (!ParseMarkdownTableRow(candidate, &cells) || cells.size() != rows.front().size()) break;
+                    std::vector<std::wstring_view> cellViews;
+                    if (!ParseMarkdownTableRow(candidate, &cells, &cellViews) || cells.size() != rows.front().size()) break;
                     rows.push_back(std::move(cells));
+                    views.push_back(std::move(cellViews));
                     next_start = next_end == std::wstring::npos ? source.size() : next_end + 1;
                 }
-                AppendMarkdownTable(document, rows, separator_cells);
+                AppendMarkdownTable(document, rows, views, separator_cells, math);
                 lineStart = next_start;
                 continue;
             }
@@ -546,7 +648,13 @@ void RtfText(std::string& out, std::wstring_view value, bool previousNewline, si
         previousNewline = c == L'\n';
     }
 }
-void StyledRange(std::string& out, const RenderedDocument& doc, size_t start, size_t end, size_t& runIndex, RtfMathState& math) {
+// Colour table indices 1-6 are the reader palette; note colours follow from 7.
+using RtfColors = std::map<uint32_t, size_t>;
+constexpr size_t kFirstNoteColor = 7;
+constexpr size_t kLastNoteColor = 32767;
+
+void StyledRange(std::string& out, const RenderedDocument& doc, size_t start, size_t end, size_t& runIndex, RtfMathState& math,
+                 const RtfColors& colors) {
     while (start < end) {
         while (runIndex < doc.styles.size() && doc.styles[runIndex].end <= start) ++runIndex;
         const StyleRun* run = runIndex < doc.styles.size() && doc.styles[runIndex].start <= start ? &doc.styles[runIndex] : nullptr;
@@ -561,6 +669,12 @@ void StyledRange(std::string& out, const RenderedDocument& doc, size_t start, si
                 out += "\\cf3\\fs" + std::to_string(ReaderHeadingFontHalfPoints(run->headingLevel)) + " ";
             }
             if (run->style & TextStyleCode) out += "\\f1\\highlight2 ";
+            if (run->style & TextStyleUnderline) out += "\\ul ";
+            // Unregistered colours inherit the surrounding style, including headings and code.
+            if (const auto it = colors.find(run->textColor); it != colors.end())
+                out += "\\cf" + std::to_string(it->second) + " ";
+            if (const auto it = colors.find(run->backColor); it != colors.end())
+                out += "\\highlight" + std::to_string(it->second) + " ";
         }
         RtfText(out, std::wstring_view(doc.text).substr(start, limit - start), start > 0 && doc.text[start - 1] == L'\n', start, math);
         out += '}'; start = limit;
@@ -580,12 +694,21 @@ std::string BuildReaderRtf(const RenderedDocument& doc, int widthTwips, const Re
     // Formula pictures come only from the caller's own rasterizer, never from document bytes.
     std::string out = "{\\rtf1\\ansi\\deff0\\uc1{\\fonttbl{\\f0\\fnil\\fcharset128 Yu Gothic UI;}{\\f1\\fmodern Consolas;}}"
         "{\\colortbl;\\red32\\green44\\blue56;\\red235\\green239\\blue243;\\red24\\green69\\blue91;"
-        "\\red209\\green219\\blue228;\\red229\\green237\\blue243;\\red245\\green247\\blue249;}"
-        "\\viewkind4\\pard\\f0\\fs25\\cf1\\sl240\\slmult1\\sa60 ";
+        "\\red209\\green219\\blue228;\\red229\\green237\\blue243;\\red245\\green247\\blue249;";
+    RtfColors colors;
+    for (const StyleRun& run : doc.styles) {
+        for (const uint32_t color : {run.textColor, run.backColor}) {
+            const size_t index = kFirstNoteColor + colors.size();
+            if (color == kReaderNoColor || index > kLastNoteColor || !colors.emplace(color, index).second) continue;
+            out += "\\red" + std::to_string(color & 0xff) + "\\green" + std::to_string((color >> 8) & 0xff) +
+                   "\\blue" + std::to_string((color >> 16) & 0xff) + ";";
+        }
+    }
+    out += "}\\viewkind4\\pard\\f0\\fs25\\cf1\\sl240\\slmult1\\sa60 ";
     size_t position = 0, runIndex = 0;
     RtfMathState math{&doc, &picture};
     for (const auto& table : doc.tables) {
-        StyledRange(out, doc, position, table.start, runIndex, math);
+        StyledRange(out, doc, position, table.start, runIndex, math, colors);
         const size_t columns = table.rows.front().size();
         std::vector<int> weights(columns, 8);
         for (const auto& row : table.rows) for (size_t c = 0; c < columns; ++c) {
@@ -609,7 +732,7 @@ std::string BuildReaderRtf(const RenderedDocument& doc, int widthTwips, const Re
                 out += "\\pard\\intbl\\sl240\\slmult1\\sa100\\sb100 ";
                 out += table.alignment[col] == 1 ? "\\qc " : (table.alignment[col] == 2 ? "\\qr " : "\\ql ");
                 const size_t cellEnd = cellStart + table.rows[row][col].size();
-                StyledRange(out, doc, cellStart, cellEnd, runIndex, math);
+                StyledRange(out, doc, cellStart, cellEnd, runIndex, math, colors);
                 out += "\\cell "; cellStart = cellEnd + 1;
             }
             out += "\\row\n";
@@ -617,7 +740,7 @@ std::string BuildReaderRtf(const RenderedDocument& doc, int widthTwips, const Re
         out += "\\pard\\sl240\\slmult1\\sa60 ";
         position = table.end;
     }
-    StyledRange(out, doc, position, doc.text.size(), runIndex, math);
+    StyledRange(out, doc, position, doc.text.size(), runIndex, math, colors);
     out += '}';
     return out;
 }

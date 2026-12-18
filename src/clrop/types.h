@@ -30,6 +30,7 @@ struct Item {
     std::wstring content; // text content
     std::vector<std::wstring> lines;
     std::string writingMode; // "horizontal" or "vertical_rl"; empty means horizontal
+    std::string textLayout; // "grid" (manuscript paper) or empty for the font's own spacing; text only
     int contentRotation = 0; // clockwise degrees: 0, 90, 180, 270; text/math only
     std::string backgroundAssistMode; // inherit|off|auto|inverted; empty means legacy inherit
     std::string markerDisplayMode; // display only: legacy|multiply; empty uses the document version

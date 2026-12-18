@@ -115,7 +115,7 @@ inline bool AnnotationMatches(const Annotation& current, const Annotation& expec
                               AnnotNumericPrecision currentPrecision,
                               AnnotNumericPrecision expectedPrecision) {
     if (current.id.empty() || current.id != expected.id ||
-        current.textLines != expected.textLines || current.writingMode != expected.writingMode ||
+        current.textLines != expected.textLines || current.writingMode != expected.writingMode || current.textGrid != expected.textGrid ||
         current.contentRotation != expected.contentRotation ||
         !IsFinite(current) || !IsFinite(expected)) return false;
     const int digits = std::min(static_cast<int>(currentPrecision),

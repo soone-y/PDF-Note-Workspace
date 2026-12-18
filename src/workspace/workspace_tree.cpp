@@ -13,6 +13,7 @@
 #include "workspace/workspace_actions.h"
 #include "lecture_order/lecture_order.h"
 #include "workspace/file_ops.h"
+#include "file_output/file_output.h"
 #include <windows.h>
 #include <string>
 #include <vector>

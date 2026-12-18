@@ -36,72 +36,69 @@ inline size_t ClusterEnd(std::wstring_view text, size_t at) {
     }
     return end;
 }
-// Line-breaking rules after JIS X 4051: closing marks, punctuation, iteration marks, small kana and
-// the prolonged sound mark never start a column; opening marks never end one. A column that would
-// break against these rules gives up its last characters to the next column (oidashi); nothing
-// hangs below the box, so drawing, hit testing and the caret stay inside it.
-inline bool NoColumnStart(wchar_t ch) {
+// Manuscript-paper (genko yoshi) line breaking: text breaks between any two
+// characters, and punctuation or closing brackets that would start the next
+// line stay at the end of the current one instead. No character is pushed to
+// the next line ahead of its turn, so lines stay full. Small kana and the
+// prolonged sound mark may start a line, as on manuscript paper.
+inline bool HangsAtLineEnd(wchar_t ch) {
     switch (ch) {
-    case L'、': case L'。': case L'，': case L'．': case L',': case L'.': case L'・': case L'：':
-    case L'；': case L':': case L';': case L'！': case L'？': case L'!': case L'?': case L'‼':
-    case L'⁇': case L'⁈': case L'⁉': case L'」': case L'』': case L'）': case L')': case L'］':
-    case L']': case L'｝': case L'}': case L'〕': case L'〉': case L'》': case L'】': case L'〙':
-    case L'〗': case L'〟': case L'’': case L'”': case L'｠': case L'»': case L'ー': case L'‐':
-    case L'゠': case L'–': case L'〜': case L'～': case L'ヽ': case L'ヾ': case L'ゝ': case L'ゞ':
-    case L'々': case L'〻': case L'ゕ': case L'ゖ': case L'ヵ': case L'ヶ': case L'ゎ': case L'ヮ':
-    case L'｡': case L'､': case L'｣': case L'･': case L'ｰ':
-        return true;
-    default:
-        return (ch >= L'ぁ' && ch <= L'ぉ' && (ch - L'ぁ') % 2 == 0) ||
-            (ch >= L'ァ' && ch <= L'ォ' && (ch - L'ァ') % 2 == 0) ||
-            ch == L'っ' || ch == L'ゃ' || ch == L'ゅ' || ch == L'ょ' ||
-            ch == L'ッ' || ch == L'ャ' || ch == L'ュ' || ch == L'ョ' ||
-            (ch >= 0x31f0 && ch <= 0x31ff) || (ch >= 0xff67 && ch <= 0xff6f);
-    }
-}
-inline bool NoColumnEnd(wchar_t ch) {
-    switch (ch) {
-    case L'「': case L'『': case L'（': case L'(': case L'［': case L'[': case L'｛': case L'{':
-    case L'〔': case L'〈': case L'《': case L'【': case L'〘': case L'〖': case L'〝': case L'‘':
-    case L'“': case L'｟': case L'«': case L'｢':
+    case L'、': case L'。': case L'，': case L'．': case L',': case L'.': case L'｡': case L'､':
+    case L'」': case L'』': case L'）': case L')': case L'］': case L']': case L'｝': case L'}':
+    case L'〕': case L'〉': case L'》': case L'】': case L'〙': case L'〗': case L'〟': case L'’':
+    case L'”': case L'｠': case L'»': case L'｣':
         return true;
     default:
         return false;
     }
 }
-[[nodiscard]] inline Layout Build(std::wstring_view text, int capacity) {
+// Hanging marks after one line end, such as the full stop and closing bracket
+// of 「。」」, share its last cell as they would one square of manuscript paper.
+inline constexpr size_t kMaxHangingMarks = 2;
+// A column that wraps keeps its last cell for hanging marks, so they stay inside
+// the box: drawing, hit testing and the caret never leave it. Such a column holds
+// capacity - 1 characters, and the layout then reports the full capacity as rows
+// so that a box sized from it reproduces the same breaks. Without reserveHangingCell
+// a column simply fills every cell: boxes sized before this rule still fit then.
+[[nodiscard]] inline Layout Build(std::wstring_view text, int capacity, bool reserveHangingCell = true) {
     Layout out;
     capacity = std::max(1, capacity);
     out.carets.resize(text.size() + 1);
     out.columns.push_back({0, 0});
     Position p;
     std::vector<size_t> clusters; // cluster starts of one paragraph, followed by its end
+    const auto place = [&](size_t k, int row) {
+        p.row = row;
+        out.glyphs.push_back({clusters[k], clusters[k + 1] - clusters[k], p});
+        for (size_t j = clusters[k]; j < clusters[k + 1]; ++j) out.carets[j] = p;
+        p.row = row + 1;
+        out.rows = std::max(out.rows, p.row);
+        out.carets[clusters[k + 1]] = p;
+    };
     const auto layoutParagraph = [&](size_t begin, size_t finish) {
         clusters.clear();
         for (size_t i = begin; i < finish; i = ClusterEnd(text.substr(0, finish), i)) clusters.push_back(i);
         clusters.push_back(finish);
         const size_t count = clusters.size() - 1;
+        const size_t cells = static_cast<size_t>(capacity);
         for (size_t first = 0; first < count;) {
-            size_t next = std::min(count, first + static_cast<size_t>(capacity));
-            if (next < count) {
-                size_t candidate = next;
-                const auto allowed = [&](size_t at) {
-                    return !NoColumnStart(text[clusters[at]]) && !NoColumnEnd(text[clusters[at - 1]]);
-                };
-                while (candidate > first + 1 && !allowed(candidate)) --candidate;
-                if (allowed(candidate)) next = candidate;
-            }
             if (first > 0) {
                 out.columns.back().length = clusters[first] - out.columns.back().start;
                 ++p.column; p.row = 0;
                 out.columns.push_back({clusters[first], 0});
             }
-            for (size_t k = first; k < next; ++k) {
-                out.glyphs.push_back({clusters[k], clusters[k + 1] - clusters[k], p});
-                for (size_t j = clusters[k]; j < clusters[k + 1]; ++j) out.carets[j] = p;
-                ++p.row;
-                out.rows = std::max(out.rows, p.row);
-                out.carets[clusters[k + 1]] = p;
+            const bool wraps = reserveHangingCell && count - first > cells;
+            const size_t body = wraps && cells > 1 ? cells - 1 : std::min(cells, count - first);
+            size_t next = first + body;
+            for (size_t k = first; k < next; ++k) place(k, static_cast<int>(k - first));
+            if (wraps) {
+                if (cells > 1) {
+                    for (size_t hung = 0; hung < kMaxHangingMarks && next < count &&
+                         HangsAtLineEnd(text[clusters[next]]); ++hung, ++next) {
+                        place(next, static_cast<int>(body));
+                    }
+                }
+                out.rows = std::max(out.rows, capacity);
             }
             first = next;
         }

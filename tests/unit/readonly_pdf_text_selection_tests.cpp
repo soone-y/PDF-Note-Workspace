@@ -54,6 +54,9 @@ BOOL TestCloseClipboard() {
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <richedit.h>
+#include "readonly_viewer/reader_chrome.h"
+#include "readonly_viewer/reader_document.h"
 
 namespace panel = readonly_viewer::pdf_panel;
 using readonly_viewer::PdfTextGlyph;
@@ -146,6 +149,46 @@ std::uint64_t DrawFingerprint(const panel::PageLayout& page, HWND owner = nullpt
     return hash;
 }
 
+void ReaderColorTests() {
+    RenderedDocument doc;
+    for (uint32_t color = 0; color < 32762; ++color)
+        AppendStyledText(doc, L"x", TextStyleNone, 0, color, color);
+    AppendStyledText(doc, L"end", TextStyleNone, 0, 0, 256);
+    const auto rtf = BuildReaderRtf(doc, 6000);
+    Require(rtf.find("\\red0\\green1\\blue0;") != std::string::npos &&
+            rtf.find("\\cf263 \\highlight263 ") != std::string::npos, "257th note colour registered");
+    Require(rtf.find("\\cf32767 \\highlight32767 ") != std::string::npos &&
+            rtf.find("\\cf32768") == std::string::npos && rtf.find("\\highlight32768") == std::string::npos &&
+            rtf.find("\\cf7 \\highlight263 end") != std::string::npos, "bounded colours and reuse at capacity");
+}
+
+void SearchOverviewTests(HWND parent) {
+    using Overview = reader_next::SearchOverview;
+    HMODULE library = LoadLibraryExW(L"Msftedit.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    Require(library != nullptr, "load RichEdit");
+    HWND edit = CreateWindowExW(0, MSFTEDIT_CLASS, L"", WS_CHILD | ES_MULTILINE, 0, 0, 600, 300,
+                                parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Require(edit != nullptr, "create search editor");
+    std::wstring text(8190, L' ');
+    text += L"needle\r";
+    for (int i = 0; i < 2000; ++i) text += std::wstring(50, L'x') + L"\r";
+    Require(SetWindowTextW(edit, text.c_str()), "set dense text");
+    Overview scan;
+    Require(scan.Reset(edit, L"x", 300), "start dense search");
+    Require(scan.Step(edit) == Overview::Result::Pending && !scan.Lines().empty() &&
+            !scan.Complete() && scan.Count() == 0 && scan.Starts().empty(), "partial rows before final count");
+    Require(scan.Reset(edit, L"needle", 300) && scan.Lines().empty(), "discard superseded rows");
+    while (scan.Step(edit) == Overview::Result::Pending) {}
+    Require(scan.Complete() && scan.Count() == 1 && scan.Starts().size() == 1 &&
+            scan.Starts().front() == 8190, "window boundary hit");
+    Require(scan.Reset(edit, L"x", 300), "restart dense search");
+    while (scan.Step(edit) == Overview::Result::Pending) {}
+    Require(scan.Complete() && scan.Count() == 100000 && scan.Starts().size() == 100000 &&
+            scan.Lines().size() <= 300, "all dense matches counted once");
+    DestroyWindow(edit);
+    FreeLibrary(library);
+}
+
 int wmain(int argc, wchar_t** argv) {
     HWND parent = nullptr, viewer = nullptr;
     bool pdfium = false;
@@ -157,6 +200,8 @@ int wmain(int argc, wchar_t** argv) {
         parent = CreateWindowW(L"STATIC", L"Owned selection test", WS_OVERLAPPEDWINDOW, 0, 0, 1100, 800,
                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         Require(parent, "owned test parent");
+        SearchOverviewTests(parent);
+        ReaderColorTests();
         viewer = readonly_viewer::CreatePdfPreviewPanel(parent, GetModuleHandleW(nullptr), 1002);
         Require(viewer, "actual PDF panel");
         Require(MoveWindow(viewer, 0, 0, 1000, 700, FALSE), "viewport established");
@@ -291,6 +336,17 @@ int wmain(int argc, wchar_t** argv) {
         mouse(WM_MOUSEHOVER, linkPoint, 0);
         Require(panel::g_state.uriPreview.text == uri, "hover shows the complete embedded URL");
         Require(DrawFingerprint(page, viewer) != withoutPreview, "URL preview is actually painted");
+        auto& preview = panel::g_state.uriPreview;
+        preview.text.append(16384, L'x');
+        preview.area = embedded_pdf_link::PreviewArea(viewer, static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT)),
+            GetDpiForWindow(viewer), preview.text, linkPoint, preview.scroll);
+        const auto prefix = DrawFingerprint(page, viewer);
+        const auto pageY = panel::g_state.scrollY;
+        SendMessageW(viewer, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+        Require(preview.scroll.offset > 0 && panel::g_state.scrollY == pageY &&
+                DrawFingerprint(page, viewer) != prefix, "wheel scrolls overflowing URL only");
+        SendMessageW(viewer, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+        Require(preview.scroll.offset == 0 && DrawFingerprint(page, viewer) == prefix, "URL prefix restored");
         mouse(WM_MOUSELEAVE, linkPoint, 0);
         Require(panel::g_state.uriPreview.text.empty(), "leave dismisses preview");
         Require(DrawFingerprint(page, viewer) == withoutPreview,

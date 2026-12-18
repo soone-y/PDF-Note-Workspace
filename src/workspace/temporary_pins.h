@@ -2,6 +2,9 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
+
+struct SessionEntry;
 
 // File paths intentionally kept in the file lists while switching directories.
 // They are process-local temporary paths and never modify the source files.
@@ -20,6 +23,10 @@ bool ErasePinnedTemporaryFileKey(const std::wstring& key, bool isNote);
 [[nodiscard]] bool PinSessionPath(const std::wstring& path);
 [[nodiscard]] bool UnpinSessionPath(const std::wstring& path);
 [[nodiscard]] std::wstring PinnedSessionLecturePath(const std::wstring& path);
+// Pins sessions of a registered lecture, even one that is not current, keeping
+// that lecture as their origin. Returns how many were newly pinned.
+[[nodiscard]] size_t PinLectureSessions(const std::wstring& lecturePath,
+                                        const std::vector<SessionEntry>& sessions);
 void AppendPinnedSessionsToCurrentList();
 // Metadata only; call after a successful directory rename, or with an empty
 // destination after removal. No source file is written by this operation.

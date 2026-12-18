@@ -14,6 +14,7 @@
 #include "core/fault_injection.h"
 #include "core/preview_trace.h"
 #include "core/ui_notify.h"
+#include "ui/layout.h"
 #include "ui/soft_notice_appearance.h"
 #include "ui/core/edit_beep_guard.h"
 #include "ui/core/silent_input_filter.h"
@@ -116,6 +117,7 @@ HWND g_hRadioTextReadableBackgroundNormal = nullptr;
 HWND g_hRadioTextReadableBackgroundInverted = nullptr;
 HWND g_hChkTextAutoWrap = nullptr;
 HWND g_hChkTextVertical = nullptr;
+HWND g_hChkTextGrid = nullptr;
 HWND g_hChkPanMouseWheelZoom = nullptr;
 HWND g_hComboStrokeWidth = nullptr;
 HWND g_hAnnotShow = nullptr;
@@ -224,6 +226,7 @@ bool g_textBoxReadableBackground = false;
 bool g_textBoxReadableBackgroundInverted = false;
 bool g_textBoxAutoWrap = true;
 bool g_textBoxVertical = false;
+bool g_textBoxGrid = false;
 SavedToolbarState g_preEditToolbarState;
 ArrowHead g_arrowHead = ArrowHead::Single;
 bool g_markerTextUnderline = false;
@@ -340,17 +343,19 @@ const std::vector<AnnotToolShortcutBinding>& AnnotToolShortcutBindings() {
     return annot_tool_shortcut_runtime::Current();
 }
 
-bool ResolveAnnotToolShortcut(const MSG& msg, AnnotToolShortcutBinding* outBinding) {
+bool ResolveAnnotToolShortcut(const MSG& msg, AnnotToolShortcutBinding* outBinding, bool* outReverse) {
     if (outBinding) *outBinding = AnnotToolShortcutBinding{};
+    if (outReverse) *outReverse = false;
     if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) return false;
     const UINT vk = static_cast<UINT>(msg.wParam);
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-    const AnnotToolShortcutBinding* binding =
-        annot_tool_shortcut_runtime::Find(annot_tool_shortcut_runtime::Current(), vk, ctrl, alt, shift);
-    if (!binding) return false;
-    if (outBinding) *outBinding = *binding;
+    const auto match = annot_tool_shortcut_runtime::Resolve(
+        annot_tool_shortcut_runtime::Current(), vk, ctrl, alt, shift);
+    if (!match.binding) return false;
+    if (outBinding) *outBinding = *match.binding;
+    if (outReverse) *outReverse = match.reverse;
     return true;
 }
 
@@ -388,6 +393,17 @@ bool SaveWorkspaceConfigToFile(const std::filesystem::path& path, const Workspac
     return workspace_config_store::SaveToFile(path, cfg, g_workspaceRoot);
 }
 
+bool IsConfigSavingHeld() {
+    return !g_workspaceRoot.empty() &&
+           workspace_config_store::IsSavingHeld(std::filesystem::path(g_workspaceRoot));
+}
+
+void ShowConfigSavingHeldNotice(HWND owner) {
+    ShowAppCoreSoftNotice(owner ? owner : g_hMainWnd,
+                          localization::Format(L"config.salvage.saving_held", {{L"FILE", L"workspace.json"}}),
+                          SoftNoticeKind::Info);
+}
+
 void SaveWorkspaceConfig(const std::wstring& root, const WorkspaceConfig& cfg) {
     (void)workspace_config_store::Save(std::filesystem::path(root), cfg, g_workspaceRoot);
 }
@@ -399,7 +415,7 @@ bool TryPersistConfig() {
     if (!g_workspaceRoot.empty()) {
         g_config.leftWidth  = g_leftWidth;
         g_config.rightWidth = g_rightWidth;
-        g_config.topHeight  = g_topHeight;
+        g_config.topHeight  = ui::TopHeightForSavedWindow();
         g_config.leftSplit1 = g_leftSplit1;
         g_config.leftSplit2 = g_leftSplit2;
         g_config.leftPaneCollapsed = g_leftPaneCollapsed;
@@ -424,6 +440,7 @@ bool TryPersistConfig() {
         g_config.textBoxReadableBackgroundInverted = g_textBoxReadableBackgroundInverted;
         g_config.textBoxAutoWrap = g_textBoxAutoWrap;
         g_config.textBoxVertical = g_textBoxVertical;
+        g_config.textBoxGrid = g_textBoxGrid;
         g_config.noteFontName = g_noteFontName;
         g_config.noteFontPt = g_noteFontPt;
         g_config.noteRenderFontName = g_noteRenderFontName;
@@ -468,6 +485,17 @@ bool TryPersistConfig() {
         static std::wstring s_lastPersistConfigErrorPath;
         static DWORD s_lastPersistConfigErrorTick = 0;
         const std::filesystem::path configPath = std::filesystem::path(g_workspaceRoot) / L"workspace.json";
+        if (IsConfigSavingHeld()) {
+            // The user chose to leave an unreadable workspace.json unchanged:
+            // changes apply in memory for this launch and are not saved.  This
+            // is not a failure, so say it once instead of reporting each save.
+            static std::wstring s_heldNoticeRoot;
+            if (s_heldNoticeRoot != g_workspaceRoot) {
+                s_heldNoticeRoot = g_workspaceRoot;
+                ShowConfigSavingHeldNotice(g_hMainWnd);
+            }
+            return true;
+        }
         if (!workspace_config_store::Save(std::filesystem::path(g_workspaceRoot), g_config, g_workspaceRoot)) {
             DWORD now = GetTickCount();
             const std::wstring key = configPath.wstring();

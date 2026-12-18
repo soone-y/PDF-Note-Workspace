@@ -2147,7 +2147,12 @@ LRESULT CALLBACK NoteEditProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (releaseOpeningFocusHoldAfterDefault) {
         EndNoteOpeningFocusVisualHold(hWnd);
     }
-    SyncRenderDrivenNoteInputUi(hWnd, msg);
+    // A hover move changes neither text, selection nor caret. Republishing the
+    // frame and caret here made the UI thread loop on synthesized moves while
+    // the pointer rested over a focused note. Drags still synchronize.
+    const bool hoverOnlyMouseMove = msg == WM_MOUSEMOVE &&
+        (wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0 && GetCapture() != hWnd;
+    if (!hoverOnlyMouseMove) SyncRenderDrivenNoteInputUi(hWnd, msg);
     if (nativeSizeChanged) {
         // Close the native size boundary before releasing redraw. WM_SIZE
         // normally published already; reuse that frame without a second

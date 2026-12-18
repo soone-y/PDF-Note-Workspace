@@ -375,7 +375,7 @@ static bool AdvanceComboSelection(HWND combo, bool reverse) {
 }
 
 static bool ApplyShapeDetailSelection(HWND hWnd, ShapeDetail detail, bool direct = false);
-static bool CycleShapeToolFamilyOption(HWND hWnd, bool reverse);
+static bool CycleShapeToolFamilyOption(HWND hWnd, bool reverse, std::optional<ToolMode> group = std::nullopt);
 
 static bool CyclePrimaryAnnotOptionForMode(HWND hWnd, ToolMode mode, bool reverse) {
     if (g_toolMode != mode) return false;
@@ -683,9 +683,10 @@ static bool ApplyShapeDetailSelection(HWND hWnd, ShapeDetail detail, bool direct
     return ApplyShapeDetailSelection(hWnd, detail, true);
 }
 
-static bool CycleShapeToolFamilyOption(HWND hWnd, bool reverse) {
+static bool CycleShapeToolFamilyOption(HWND hWnd, bool reverse, std::optional<ToolMode> group) {
     std::vector<ShapeDetail> selections;
     for (ShapeDetail detail : OrderedShapeDetails()) {
+        if (group && ShapeDetailIsLinear(detail) != (*group == ToolMode::Line)) continue;
         if (ToolModeEnabledForCurrentPdfView(ToolModeForShapeDetail(detail))) {
             selections.push_back(detail);
         }
@@ -693,6 +694,9 @@ static bool CycleShapeToolFamilyOption(HWND hWnd, bool reverse) {
     if (selections.size() <= 1) return false;
 
     auto it = std::find(selections.begin(), selections.end(), g_shapeDetail);
+    if (group && it == selections.end()) {
+        return ApplyShapeDetailSelection(hWnd, reverse ? selections.back() : selections.front());
+    }
     size_t index = it == selections.end() ? 0 : static_cast<size_t>(std::distance(selections.begin(), it));
     index = reverse ? (index + selections.size() - 1) % selections.size()
                     : (index + 1) % selections.size();
@@ -714,6 +718,7 @@ static bool IsMenuCommandAllowedDuringSave(int id) {
     case ID_VIEW_SCROLL_DIR_H_RTL:
     case ID_VIEW_SCROLL_DIR_H_LTR:
     case ID_VIEW_PDF_SINGLE_PAGE_MODE:
+    case ID_VIEW_PDF_FILL_PAGE_GAPS:
     case ID_VIEW_BOTTOM_NOTE:
     case ID_VIEW_BOTTOM_HEADINGS:
     case ID_VIEW_BOTTOM_MATH:
@@ -761,8 +766,8 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
     }
 
     if (id >= ID_ANNOT_CONTEXT_FONT_SIZE_BASE &&
-        id < ID_ANNOT_CONTEXT_FONT_SIZE_BASE + 9) {
-        static constexpr int kFontPt10[] = { 100, 120, 140, 160, 180, 200, 240, 280, 320 };
+        id < ID_ANNOT_CONTEXT_FONT_SIZE_BASE + static_cast<int>(text_font_sizes::kChoicesPt10.size())) {
+        constexpr auto kFontPt10 = text_font_sizes::kChoicesPt10;
         const int index = id - ID_ANNOT_CONTEXT_FONT_SIZE_BASE;
         const double pt = static_cast<double>(kFontPt10[index]) / 10.0;
         if (std::clamp(g_textFontActiveSizeSlot, 0, 1) == 1) {
@@ -954,6 +959,7 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
     case ID_FILE_EXPORT_ZIP_LECTURE:
     case ID_FILE_EXPORT_ZIP_SESSION:
     case ID_FILE_EXPORT_ZIP_OPEN_FILES:
+    case ID_FILE_EXPORT_PDF_MERGE:
         if (export_commands::Run(hWnd, id, g_config, g_pdf.pages,
                                  CurrentLogicalPdfDocument() != nullptr, !g_currentNotePath.empty())) {
             RefreshMainMenuBar(hWnd);
@@ -1100,6 +1106,12 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
         break;
     case ID_OP_RENAME_NOTE:
         RenameOrMoveCurrentOperationTarget(hWnd, /*isPdf=*/false, /*renameOnly=*/true);
+        break;
+    case ID_OP_RENAME_LECTURE:
+        RenameCurrentDirectoryFromMenu(hWnd, /*lecture=*/true);
+        break;
+    case ID_OP_RENAME_SESSION:
+        RenameCurrentDirectoryFromMenu(hWnd, /*lecture=*/false);
         break;
     case ID_OP_MOVE_PDF:
         RenameOrMoveCurrentOperationTarget(hWnd, /*isPdf=*/true, /*renameOnly=*/false);
@@ -1250,6 +1262,12 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
         ApplyPdfDisplayMode(g_hPdfView);
         PersistConfig();
         UpdatePdfSinglePageModeMenuCheck();
+        break;
+    case ID_VIEW_PDF_FILL_PAGE_GAPS:
+        SetPdfFillPageGaps(g_hPdfView, !g_config.pdfFillPageGaps);
+        PersistConfig();
+        CheckMenuItem(GetMenu(hWnd), ID_VIEW_PDF_FILL_PAGE_GAPS,
+                      MF_BYCOMMAND | (g_config.pdfFillPageGaps ? MF_CHECKED : MF_UNCHECKED));
         break;
     case ID_VIEW_LEFT_PANE_TOGGLE:
         SetLeftPaneCollapsed(hWnd, !g_leftPaneCollapsed);
@@ -1733,6 +1751,15 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
                     if (g_hPdfView && g_pdf.editingText) SetFocus(g_hPdfView);
                 }
             }
+        } else if (id == ID_TOOL_FONT_SIZE && code == CBN_SELCHANGE &&
+                   g_textFontActiveSizeSlot == 0 && HasPdfTextBoxOptionTarget()) {
+            // The active list shows the edited or selected box: size only that box.
+            double pt = 0.0;
+            bool useA4Scale = false;
+            if (ReadToolbarFontSizeComboValue(g_hComboFontSize, &pt, &useA4Scale))
+                (void)ApplyPdfTextBoxFontSize(g_hPdfView, pt, useA4Scale);
+            SyncToolbarFontSizeCombo();
+            if (g_hPdfView && g_pdf.editingText) SetFocus(g_hPdfView);
         } else if (id == ID_TOOL_FONT_SIZE && code == CBN_SELCHANGE) {
             if (ApplyToolbarFontSizeComboSelection(g_hComboFontSize)) {
                 PersistConfig();
@@ -1744,6 +1771,15 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
                     }
                 }
             }
+            if (g_hPdfView && g_pdf.editingText) SetFocus(g_hPdfView);
+        } else if (id == ID_TOOL_FONT_SIZE_ALT && code == CBN_SELCHANGE &&
+                   g_textFontActiveSizeSlot == 1 && HasPdfTextBoxOptionTarget()) {
+            // The active list shows the edited or selected box: size only that box.
+            double pt = 0.0;
+            bool useA4Scale = false;
+            if (ReadToolbarFontSizeComboValue(g_hComboFontSizeAlt, &pt, &useA4Scale))
+                (void)ApplyPdfTextBoxFontSize(g_hPdfView, pt, useA4Scale);
+            SyncToolbarFontSizeCombo();
             if (g_hPdfView && g_pdf.editingText) SetFocus(g_hPdfView);
         } else if (id == ID_TOOL_FONT_SIZE_ALT && code == CBN_SELCHANGE) {
             if (ApplyToolbarFontSizeComboSelection(g_hComboFontSizeAlt)) {
@@ -1764,27 +1800,60 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
             SetActiveToolbarFontSizeSlot(1);
             if (g_hPdfView) SetFocus(g_hPdfView);
         } else if (id == ID_TOOL_TEXT_READABLE_BACKGROUND && code == BN_CLICKED) {
-            g_textBoxReadableBackground =
+            // With a TextBox edited or selected, change only that box; the creation
+            // defaults change only while no box is involved.
+            const bool enabled =
                 SendMessageW(g_hChkTextReadableBackground, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            PersistConfig();
+            if (HasPdfTextBoxOptionTarget()) {
+                bool shownEnabled = false, shownInverted = false;
+                GetToolbarTextBoxBackgroundAssist(&shownEnabled, &shownInverted);
+                (void)ApplyPdfTextBoxBackgroundAssist(g_hPdfView, enabled, shownInverted);
+            } else {
+                g_textBoxReadableBackground = enabled;
+                PersistConfig();
+            }
+            SyncToolbarTextReadableBackground();
             if (g_hPdfView) {
                 InvalidateRect(g_hPdfView, nullptr, FALSE);
                 SetFocus(g_hPdfView);
             }
         } else if ((id == ID_TOOL_TEXT_READABLE_BACKGROUND_NORMAL ||
                     id == ID_TOOL_TEXT_READABLE_BACKGROUND_INVERTED) && code == BN_CLICKED) {
-            g_textBoxReadableBackgroundInverted = id == ID_TOOL_TEXT_READABLE_BACKGROUND_INVERTED;
-            PersistConfig();
+            const bool inverted = id == ID_TOOL_TEXT_READABLE_BACKGROUND_INVERTED;
+            if (HasPdfTextBoxOptionTarget()) {
+                // A box with the assist off stays off; the radios only pick its style.
+                bool shownEnabled = false, shownInverted = false;
+                GetToolbarTextBoxBackgroundAssist(&shownEnabled, &shownInverted);
+                if (shownEnabled) (void)ApplyPdfTextBoxBackgroundAssist(g_hPdfView, true, inverted);
+            } else {
+                g_textBoxReadableBackgroundInverted = inverted;
+                PersistConfig();
+            }
+            SyncToolbarTextReadableBackground();
             if (g_hPdfView) {
                 InvalidateRect(g_hPdfView, nullptr, FALSE);
                 SetFocus(g_hPdfView);
             }
         } else if (id == ID_TOOL_TEXT_VERTICAL && code == BN_CLICKED) {
-            g_textBoxVertical = SendMessageW(g_hChkTextVertical, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            (void)ApplyPdfTextBoxWritingMode(g_hPdfView, g_textBoxVertical
-                ? TextWritingMode::VerticalRl : TextWritingMode::Horizontal);
-            PersistConfig();
-            SyncToolbarTextWritingMode();
+            const bool vertical = SendMessageW(g_hChkTextVertical, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (HasPdfTextBoxOptionTarget()) {
+                (void)ApplyPdfTextBoxWritingMode(g_hPdfView, vertical
+                    ? TextWritingMode::VerticalRl : TextWritingMode::Horizontal);
+            } else {
+                g_textBoxVertical = vertical;
+                PersistConfig();
+            }
+            SyncToolbarTextLayoutOptions();
+            if (g_hPdfView) SetFocus(g_hPdfView);
+        } else if (id == ID_TOOL_TEXT_GRID && code == BN_CLICKED) {
+            const bool grid = SendMessageW(g_hChkTextGrid, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (HasPdfTextBoxOptionTarget()) {
+                (void)ApplyPdfTextBoxGrid(g_hPdfView, grid);
+            } else {
+                g_textBoxGrid = grid;
+                PersistConfig();
+            }
+            SyncToolbarTextLayoutOptions();
             if (g_hPdfView) SetFocus(g_hPdfView);
         } else if (id == ID_TOOL_TEXT_AUTO_WRAP && code == BN_CLICKED) {
             g_textBoxAutoWrap =

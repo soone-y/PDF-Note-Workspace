@@ -1,6 +1,9 @@
 // Replace only search.o when linking: exercise the production scheduler and
 // native result list without starting or changing the user's application.
+// Record the requested file instead of opening a document in the main UI.
+#define OpenSearchResultFileInCurrentFileList RecordSearchOpen
 #include "search/search.cpp"
+#undef OpenSearchResultFileInCurrentFileList
 #include "fpdf_edit.h"
 #include "fpdf_save.h"
 #include <winioctl.h>
@@ -77,6 +80,87 @@ static void Observe(search::Process& process, ProcessObservation& observation, b
     Require(observation.done);
 }
 
+static std::vector<std::wstring> openedPaths;
+bool RecordSearchOpen(HWND, const std::wstring& path) {
+    openedPaths.push_back(path);
+    return true;
+}
+
+static bool CheckQueuedNavigation(HWND window, HWND list, const SearchUiStrings& ui) {
+    SearchCtx ctx;
+    ctx.results = list;
+    const auto previousRoot = g_workspaceRoot;
+    g_workspaceRoot = (fixtureRoot / L"workspace").wstring();
+    const auto previous = SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&ctx));
+    Require(reinterpret_cast<SearchCtx*>(GetWindowLongPtrW(window, GWLP_USERDATA)) == &ctx);
+    SearchResultItem a;
+    a.kind = SearchResultKind::PdfPage;
+    a.path = fixtureRoot / L"workspace" / L"A.pdf";
+    a.display = L"A";
+    auto b = a;
+    b.path = fixtureRoot / L"workspace" / L"B.pdf";
+    b.display = L"B";
+    const auto queue = [&](int row) {
+        Require(SendMessageW(list, LB_SETCURSEL, row, 0) == row);
+        SearchWndProc(window, WM_COMMAND, MAKEWPARAM(IDC_SEARCH_RESULTS, LBN_DBLCLK),
+                      reinterpret_cast<LPARAM>(list));
+    };
+    const auto dispatch = [&](bool retry) {
+        MSG msg{};
+        Require(PeekMessageW(&msg, window, kMsgOpenSearchResult, kMsgOpenSearchResult, PM_REMOVE));
+        Require(msg.message == kMsgOpenSearchResult && (msg.lParam != 0) == retry);
+        SearchWndProc(window, msg.message, msg.wParam, msg.lParam);
+    };
+    const auto expect = [&](const char* step, std::vector<std::wstring> paths) {
+        const bool ok = openedPaths == paths;
+        if (!ok) {
+            std::cerr << step << ": unexpected file opens (" << openedPaths.size() << ")\n";
+            for (const auto& path : openedPaths) std::wcerr << path << L'\n';
+        }
+        openedPaths.clear();
+        return ok;
+    };
+    ResetSearchState(&ctx, ui);
+    ctx.job.active = true;
+    AppendResults(&ctx, {a});
+    queue(0);
+    CancelSearchJob(window, &ctx, false);
+    ResetSearchState(&ctx, ui);
+    AppendResults(&ctx, {b});
+    dispatch(false);
+    bool ok = expect("restart before open", {});
+    // An incorrect first open would also post a retry. Drain it before the next case.
+    MSG stale{};
+    if (PeekMessageW(&stale, window, kMsgOpenSearchResult, kMsgOpenSearchResult, PM_REMOVE)) ok = false;
+
+    ResetSearchState(&ctx, ui);
+    AppendResults(&ctx, {a, b});
+    queue(0);
+    dispatch(false);
+    Require(HideSearchResultAt(window, &ctx, 0));
+    dispatch(true);
+    ok &= expect("hidden target before retry", {a.path.wstring()});
+    ok &= !ctx.job.results.at(0).openedFromSearch;
+
+    ResetSearchState(&ctx, ui);
+    ctx.job.active = true;
+    AppendResults(&ctx, {a, b});
+    Require(SendMessageW(list, LB_SETCURSEL, 1, 0) == 1);
+    SearchResultsProc(list, WM_KEYDOWN, VK_RETURN, 0, 2, reinterpret_cast<DWORD_PTR>(&ctx));
+    CancelSearchJob(window, &ctx, false); // Published rows remain usable.
+    dispatch(false);
+    Require(HideSearchResultAt(window, &ctx, 0));
+    AppendResults(&ctx, {a});
+    dispatch(true);
+    ok &= expect("surviving target moved", {b.path.wstring(), b.path.wstring()});
+    ok &= ctx.job.results.at(0).openedFromSearch && !ctx.job.results.at(1).openedFromSearch;
+
+    ResetSearchState(&ctx, ui);
+    SetWindowLongPtrW(window, GWLP_USERDATA, previous);
+    g_workspaceRoot = previousRoot;
+    return ok;
+}
+
 int wmain() {
     int workerCode = 0;
     if (search::TryRunProcess(&workerCode)) return workerCode;
@@ -93,7 +177,18 @@ int wmain() {
     const HWND list = CreateWindowW(L"LISTBOX", L"", WS_CHILD | LBS_NOINTEGRALHEIGHT,
         0, 0, 500, 250, window, nullptr, GetModuleHandleW(nullptr), nullptr);
     Require(list != nullptr);
-    const auto ui = GetSearchUiStrings();
+    const bool originalMode = g_config.studentMode;
+    g_config.studentMode = false;
+    const auto& general = GetSearchUiStrings();
+    Require(general.ranges.at(0) == localization::Text(L"search.ui.range_parent"));
+    g_config.studentMode = true;
+    const auto& student = GetSearchUiStrings();
+    Require(student.ranges.at(0) == localization::Text(L"search.ui.range_lecture"));
+    Require(&student != &general && &student == &GetSearchUiStrings());
+    g_config.studentMode = false;
+    Require(&general == &GetSearchUiStrings());
+    g_config.studentMode = originalMode;
+    const auto& ui = GetSearchUiStrings();
     {
         SearchCtx ctx;
         ctx.job.includePdfs = true;
@@ -256,7 +351,8 @@ int wmain() {
             Require(PeekMessageW(&message, window, probe, probe, PM_REMOVE) != FALSE);
             Require(message.message == probe);
         }
-        Require(!ctx.job.active && turns >= 32 && turns < 500);
+        Require(!ctx.job.active);
+        Require(turns >= 32 && turns < 500);
         Require(ctx.job.pendingResults.empty() && ctx.job.matchCount == 1001);
         for (size_t i = 0; i < ctx.job.results.size(); ++i)
             Require(ctx.job.results[i].display == std::to_wstring(i));
@@ -272,7 +368,9 @@ int wmain() {
         ctx.job.pdfFiles.emplace_back(L"missing2.pdf");
         ctx.job.pdfFiles.resize(2000, L"missing.pdf");
         ProcessSearchTick(window, &ctx);
-        Require(ctx.job.active && ctx.job.pdfIndex > 0 && ctx.job.pdfIndex <= kSearchPdfTransitionsPerTick);
+        Require(ctx.job.active);
+        Require(ctx.job.pdfIndex > 0);
+        Require(ctx.job.pdfIndex <= kSearchPdfTransitionsPerTick);
         MSG message{};
         // Even when work is pending, the next timer must not already be due.
         Require(!PeekMessageW(&message, window, WM_TIMER, WM_TIMER, PM_REMOVE));
@@ -450,10 +548,25 @@ int wmain() {
         Require(reloaded.Load(workspace) && reloaded.items().size() == 1);
         Require(reloaded.items()[0].folders[1].path == group.folders[1].path && !reloaded.items()[0].folders[1].enabled);
         auto updated = group; updated.name = L"updated";
-        Require(store.Save({updated}));
-        Require(!reloaded.Save({group}));
         const auto path = workspace / L"__pdf_note_workspace__" / L"__settings__" / L"search_groups.bin";
-        std::string bytes; Require(ReadFileBytesWin32(path, bytes));
+        std::string original;
+        Require(ReadFileBytesWin32(path, original) && original == search::EncodeGroups({group}));
+        // Allow baseline reads, but block replacement of this fixture only.
+        const HANDLE reader = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Require(reader != INVALID_HANDLE_VALUE);
+        const bool savedWhileLocked = store.Save({updated});
+        Require(CloseHandle(reader));
+        Require(!savedWhileLocked && store.ready() && search::EncodeGroups(store.items()) == original);
+        std::string bytes;
+        Require(ReadFileBytesWin32(path, bytes) && bytes == original);
+        Require(store.Save({updated}));
+        const auto expected = search::EncodeGroups({updated});
+        Require(search::EncodeGroups(store.items()) == expected);
+        search::Groups afterRetry;
+        Require(afterRetry.Load(workspace) && search::EncodeGroups(afterRetry.items()) == expected);
+        Require(!reloaded.Save({group}));
+        Require(ReadFileBytesWin32(path, bytes) && bytes == expected);
         Require(search::DecodeGroups(bytes)[0].name == L"updated");
         bool rejected = false;
         try { (void)search::DecodeGroups(std::string_view(bytes).substr(0, bytes.size() - 1)); } catch (...) { rejected = true; }
@@ -461,10 +574,13 @@ int wmain() {
         std::ofstream(path, std::ios::binary) << "damaged";
         search::Groups corrupt; Require(!corrupt.Load(workspace) && !corrupt.Save({group}));
         Require(ReadFileBytesWin32(path, bytes) && bytes == "damaged");
-        std::cout << "Search groups PASS: explicit save/reload/update, missing folder retained, stale write rejected, corruption preserved.\n";
+        std::cout << "Search groups PASS: locked save preserved disk and memory, retry persisted, missing folder retained, stale write rejected, corruption preserved.\n";
     }
+    const bool navigationOk = CheckQueuedNavigation(window, list, ui);
     Require(DestroyWindow(window) != FALSE);
     FPDF_DestroyLibrary();
+    if (!navigationOk) return 1;
+    std::cout << "Search navigation PASS: restart, hidden target, shifted target after cancellation.\n";
     std::cout << "Search responsiveness PASS: " << checks << " checks; hidden native controls, real PDFium, deadline/cancel/completion.\n";
     return 0;
 }

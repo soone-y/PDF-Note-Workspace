@@ -29,6 +29,11 @@
 #include "resources/app_resource.h"
 #include "fpdfview.h"
 #include "pdf_view/magnifier_render.h"
+#include "pdf_view/marker_composite.h"
+#include "core/gdi_alpha_draw.h"
+#include "core/constants.h"
+#include "math/annotation_math_text.h"
+#include "math/math_render.h"
 #include "fpdf_text.h"
 #include "fpdf_edit.h"
 #include "fpdf_ppo.h"
@@ -283,14 +288,16 @@ struct ViewerState {
     bool selectingText = false;
     int selectionPage = -1;
     PdfTextSelection textSelection;
+    // Transient reader-search marker. Identity-only document pointer: drawn
+    // only while that exact loaded PDF is current; never written anywhere.
+    struct {
+        const LoadedPdf* document = nullptr;
+        int page = -1;
+        std::vector<PdfTextBounds> rects;
+    } searchMark;
     embedded_pdf_link::ClickSequence uriClicks;
     bool uriHoverPending = false;
-    struct {
-        embedded_pdf_link::PageView page;
-        POINT anchor{};
-        RECT area{};
-        std::wstring text;
-    } uriPreview;
+    embedded_pdf_link::Preview uriPreview;
 };
 
 ViewerState g_state;
@@ -308,6 +315,12 @@ void ClearRenderCaches() {
     readonly_viewer::ClearAnnotationTextCache();
     g_state.rendered.Clear();
     g_state.renderedPages.clear();
+}
+
+void ClearSearchMark() {
+    g_state.searchMark.document = nullptr;
+    g_state.searchMark.page = -1;
+    g_state.searchMark.rects.clear();
 }
 
 void ClearTextSelection() {
@@ -1885,6 +1898,7 @@ void ReplaceLoadedPdf(HWND hwnd, std::unique_ptr<LoadedPdf> next, const FileMeta
     if (!next || !next->document) return;
     const int previousPage = g_state.currentPage;
     g_state.pdf = std::move(next);
+    ClearSearchMark();
     g_state.uriClicks = {};
     g_state.uriPreview = {};
     g_state.uriHoverPending = false;
@@ -2335,10 +2349,14 @@ void ScrollToPdfPoint(HWND hwnd, int pageIndex, double xPt, double yPt) {
     RECT avail = ViewerAvailableRect(hwnd);
     const double viewHeight = static_cast<double>(std::max<LONG>(1, avail.bottom - avail.top));
     const double yFromTopPx = point.y - layout.rect.top;
-    // Preserve the established horizontal reading position on upright pages.
-    // Rotated search coordinates also need their native X brought into view.
-    if (page_rotation::Normalize(FPDFPage_GetRotation(page.page) + g_state.viewRotation) != 0)
-        g_state.panX += (avail.left + avail.right) / 2.0 - point.x;
+    // Keep the established horizontal reading position while the target is
+    // comfortably visible; otherwise bring it in near the left third, or back
+    // to the page's own position when the whole page fits.
+    const double margin = std::min(80.0, (avail.right - avail.left) * 0.1);
+    if (point.x < avail.left + margin || point.x > avail.right - margin) {
+        if (layout.width <= avail.right - avail.left) g_state.panX = 0.0;
+        else g_state.panX += avail.left + (avail.right - avail.left) * 0.3 - point.x;
+    }
 
     g_state.currentPage = std::clamp(pageIndex, FirstDisplayedPage(), LastDisplayedPage());
     g_state.scrollY = layout.docTop + yFromTopPx - (viewHeight * 0.35);
@@ -2645,37 +2663,19 @@ void ShowEmbeddedLinkPreview(HWND hwnd, WPARAM keys, POINT point) {
     const auto page = EmbeddedLinkPageAt(hwnd, point);
     const auto text = embedded_pdf_link::ReadUri(g_state.pdf->document, page, &point, 1);
     if (text.empty()) return;
-    RECT client{}; GetClientRect(hwnd, &client);
-    const auto dpi = GetDpiForWindow(hwnd);
-    const LONG width = std::min(client.right, static_cast<LONG>(MulDiv(560, dpi, 96)));
-    const LONG height = MulDiv(24, dpi, 96), gap = MulDiv(18, dpi, 96);
-    if (width <= 0 || client.bottom < height) return;
-    const auto left = std::clamp(point.x, 0L, client.right - width);
-    const auto top = std::clamp(point.y + gap + height <= client.bottom ? point.y + gap : point.y - height - gap,
-                                0L, client.bottom - height);
-    g_state.uriPreview = {page, point, {left, top, left + width, top + height}, text};
+    embedded_pdf_link::PreviewScroll scroll;
+    const RECT area = embedded_pdf_link::PreviewArea(
+        hwnd, static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT)), GetDpiForWindow(hwnd), text, point, scroll);
+    if (IsRectEmpty(&area)) return;
+    g_state.uriPreview = {page, point, area, text, scroll};
     InvalidateRect(hwnd, &g_state.uriPreview.area, FALSE);
 }
 
 void PaintEmbeddedLinkPreview(HWND hwnd, HDC hdc) {
     const auto& preview = g_state.uriPreview;
     if (preview.text.empty() || !CanUseEmbeddedLink() || !(preview.page == EmbeddedLinkPageView(hwnd, preview.page.index))) return;
-    const int saved = SaveDC(hdc);
-    if (!saved) return;
-    SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, GetSysColor(COLOR_INFOTEXT));
-    const auto format = DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
-    RECT measured{};
-    DrawTextW(hdc, preview.text.c_str(), static_cast<int>(preview.text.size()), &measured, format | DT_CALCRECT);
-    const auto pad = MulDiv(7, GetDpiForWindow(hwnd), 96);
-    auto box = preview.area;
-    box.right = std::min(box.right, box.left + measured.right + 2 * pad);
-    FillRect(hdc, &box, GetSysColorBrush(COLOR_INFOBK));
-    FrameRect(hdc, &box, GetSysColorBrush(COLOR_INFOTEXT));
-    box.left += pad; box.right -= pad;
-    if (box.left < box.right) DrawTextW(hdc, preview.text.c_str(), static_cast<int>(preview.text.size()), &box, format);
-    RestoreDC(hdc, saved);
+    embedded_pdf_link::PaintPreview(hdc, static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT)),
+                                    GetDpiForWindow(hwnd), preview.area, preview.text, preview.scroll);
 }
 
 [[nodiscard]] bool FinishEmbeddedLinkClick(HWND hwnd, WPARAM keys, POINT point) {
@@ -3252,6 +3252,24 @@ void TintRenderedTextRect(HDC hdc, const RECT& rect, COLORREF color,
     DeleteDC(mem);
 }
 
+// Same normalization, sizing and padding as the main view's math annotations.
+// Returns false when the source does not parse, so the caller shows it as text.
+bool DrawMathItem(HDC hdc, const RECT& bounds, const clrop::Item& item, COLORREF color, double pxPerPt) {
+    const auto formula = mathrender::Parse(NormalizeMathAnnotSource(item.content, item.mathKind == "markup"));
+    if (!formula) return false;
+    const int fontPx = std::max(6, static_cast<int>(std::lround((item.pt > 0.0 ? item.pt : 12.0) * pxPerPt)));
+    const int pad = std::max(1, static_cast<int>(std::lround(std::max(4.0 * pxPerPt * 72.0 / kDpi, 2.0))));
+    bool drawn = false;
+    const auto draw = [&](HDC dc, const RECT& box) {
+        const RECT content{box.left + pad, box.top + pad, box.right - pad, box.bottom - pad};
+        drawn = mathrender::DrawInBox(*formula, dc, content, fontPx, color);
+    };
+    const int turns = page_rotation::Normalize(item.contentRotation / 90);
+    if (turns != 0) return ui::DrawQuarterTurnBox(hdc, bounds, turns, draw) && drawn;
+    draw(hdc, bounds);
+    return drawn;
+}
+
 void DrawClropItem(HDC hdc,
                    const clrop::Item& item,
                    const RECT& pageRect,
@@ -3259,13 +3277,17 @@ void DrawClropItem(HDC hdc,
                    double pageHeightPt,
                    const RenderedPage* rendered,
                    bool selected,
-                   bool imageSurface = false) {
+                   bool imageSurface = false,
+                   int documentVersion = 2) {
+    // Mirrors the main application's PDF view (DrawAnnotations/DrawPageInk) so a
+    // CLROP looks the same in both: widths follow zoom, strokes keep opacity,
+    // dash and wave, markers keep their display mode, math renders as math.
     const COLORREF color = HexToColor(item.color);
     const RECT bounds = ItemBoundsClient(item, pageRect, pageWidthPt, pageHeightPt);
     if (bounds.left == bounds.right || bounds.top == bounds.bottom) return;
-    const double strokeScale = imageSurface ? (pageRect.right - pageRect.left) / pageWidthPt : 1.0;
+    const double pxPerPt = (pageRect.right - pageRect.left) / pageWidthPt;
     const auto strokeWidth = [&] {
-        return static_cast<int>(std::lround(std::clamp(item.width * strokeScale, 1.0, 4096.0)));
+        return static_cast<int>(std::lround(std::clamp(item.width * pxPerPt, 1.0, 4096.0)));
     };
 
     switch (item.kind) {
@@ -3292,7 +3314,15 @@ void DrawClropItem(HDC hdc,
         break;
     }
     case clrop::Item::Kind::MarkerText: {
-        BYTE alpha = static_cast<BYTE>(std::clamp(item.alpha > 0.0 ? item.alpha : 0.35, 0.0, 1.0) * 255.0);
+        const double opacity = std::clamp(item.alpha > 0.0 ? item.alpha : kMarkerAlphaDefault, 0.0, 1.0);
+        const bool legacy = item.markerDisplayMode == "legacy" ||
+            (item.markerDisplayMode.empty() && documentVersion == 1);
+        BYTE alpha = static_cast<BYTE>(legacy ? opacity * 255.0 : std::lround(opacity * 255.0));
+        if (legacy && alpha == 0) alpha = static_cast<BYTE>(kMarkerAlphaDefault * 255);
+        const auto fill = [&](const RECT& rectangle) {
+            if (!legacy && !imageSurface && pdf_marker::Paint(hdc, rectangle, color, alpha)) return;
+            FillRectAlpha(hdc, rectangle, gdi_alpha::DarkenColor(color, 0.85), alpha);
+        };
         if (!item.quads.empty()) {
             for (size_t qi = 0; qi + 7 < item.quads.size(); qi += 8) {
                 RECT qr{};
@@ -3311,10 +3341,10 @@ void DrawClropItem(HDC hdc,
                         qr.bottom = std::max(qr.bottom, pt.y);
                     }
                 }
-                FillRectAlpha(hdc, qr, color, alpha);
+                fill(qr);
             }
         } else {
-            FillRectAlpha(hdc, bounds, color, alpha);
+            fill(bounds);
         }
         break;
     }
@@ -3322,18 +3352,16 @@ void DrawClropItem(HDC hdc,
     case clrop::Item::Kind::Arrow:
     case clrop::Item::Kind::Wave: {
         if (!item.p1 || !item.p2) break;
-        POINT p1 = PdfPointToClient(pageRect, pageWidthPt, pageHeightPt, (*item.p1)[0], (*item.p1)[1]);
-        POINT p2 = PdfPointToClient(pageRect, pageWidthPt, pageHeightPt, (*item.p2)[0], (*item.p2)[1]);
+        const POINT p1 = PdfPointToClient(pageRect, pageWidthPt, pageHeightPt, (*item.p1)[0], (*item.p1)[1]);
+        const POINT p2 = PdfPointToClient(pageRect, pageWidthPt, pageHeightPt, (*item.p2)[0], (*item.p2)[1]);
         const int penWidth = strokeWidth();
-        HPEN pen = CreatePen(PS_SOLID, penWidth, color);
-        HGDIOBJ oldPen = SelectObject(hdc, pen);
-        MoveToEx(hdc, p1.x, p1.y, nullptr);
-        LineTo(hdc, p2.x, p2.y);
-        if (item.kind == clrop::Item::Kind::Arrow) {
-            DrawArrowHead(hdc, p1, p2, std::max(8, penWidth * 5), item.arrowHead == "double");
-        }
-        SelectObject(hdc, oldPen);
-        DeleteObject(pen);
+        const BYTE alpha = gdi_alpha::StrokeAlpha(item.alpha > 0.0 ? item.alpha : 1.0);
+        if (item.kind == clrop::Item::Kind::Arrow)
+            gdi_alpha::DrawDashedArrowLinePx(hdc, p1, p2, penWidth, color, alpha, item.dash, pxPerPt,
+                                             item.arrowHead == "double");
+        else
+            gdi_alpha::DrawDashedLinePx(hdc, p1, p2, penWidth, color, alpha, item.dash, pxPerPt,
+                                        item.kind == clrop::Item::Kind::Wave);
         break;
     }
     case clrop::Item::Kind::MarkerFree:
@@ -3344,18 +3372,17 @@ void DrawClropItem(HDC hdc,
             pts.push_back(PdfPointToClient(pageRect, pageWidthPt, pageHeightPt, item.path[i], item.path[i + 1]));
         }
         const int penWidth = strokeWidth();
-        if (imageSurface && item.kind == clrop::Item::Kind::MarkerFree) {
+        const bool marker = item.kind == clrop::Item::Kind::MarkerFree;
+        const double opacity = item.alpha > 0.0 ? item.alpha : (marker ? kMarkerAlphaDefault : 1.0);
+        const BYTE alpha = marker ? static_cast<BYTE>(std::clamp(opacity, 0.0, 1.0) * 255.0)
+                                  : gdi_alpha::StrokeAlpha(opacity);
+        if (marker && (imageSurface || item.blendMode == "multiply")) {
             RECT strokeBounds = bounds;
-            InflateRect(&strokeBounds, penWidth / 2 + 1, penWidth / 2 + 1);
-            (void)pdf_marker::PaintPaths(hdc, strokeBounds, {std::move(pts)}, false, penWidth,
-                color, ClropAlphaByte(item, 0.35), item.blendMode == "multiply");
-            break;
+            InflateRect(&strokeBounds, penWidth / 2 + 2, penWidth / 2 + 2);
+            if (pdf_marker::PaintPaths(hdc, strokeBounds, {pts}, false, penWidth,
+                    color, alpha, item.blendMode == "multiply")) break;
         }
-        HPEN pen = CreatePen(PS_SOLID, penWidth, color);
-        HGDIOBJ oldPen = SelectObject(hdc, pen);
-        Polyline(hdc, pts.data(), static_cast<int>(pts.size()));
-        SelectObject(hdc, oldPen);
-        DeleteObject(pen);
+        gdi_alpha::DrawPolylineAlphaPx(hdc, pts, penWidth, marker ? gdi_alpha::DarkenColor(color, 0.85) : color, alpha);
         break;
     }
     case clrop::Item::Kind::Text:
@@ -3365,52 +3392,74 @@ void DrawClropItem(HDC hdc,
             if (item.backgroundAssistMode == "inverted") light = !light;
             FillRectAlpha(hdc,bounds,light ? RGB(255,255,255) : RGB(0,0,0),light ? 178 : 150);
         }
+        if (item.kind == clrop::Item::Kind::Math && DrawMathItem(hdc, bounds, item, color, pxPerPt)) break;
         (void)readonly_viewer::DrawAnnotationText(hdc,bounds,item);
         break;
     }
     case clrop::Item::Kind::Shape: {
         const auto kind = ParseShapeKind(Utf8ToWideLocal(item.shapeKind));
-        const auto drawMode = ParseShapeDrawMode(Utf8ToWideLocal(item.shapeDrawMode));
-        const double scale = static_cast<double>(pageRect.right - pageRect.left) / pageWidthPt;
-        const bool fill = !ShapeKindIsOpen(kind) && (item.shapeDrawMode == "fill" || item.shapeDrawMode == "filled");
+        const auto drawMode = ShapeDrawModeForKind(kind, ParseShapeDrawMode(Utf8ToWideLocal(item.shapeDrawMode)));
+        const double scale = pxPerPt;
+        const double rotation = item.shapeRotation.value_or(kDefaultRotatedEllipseAngleRad);
+        const int turns = item.contentRotation / 90;
         ShapeBoundary boundary=ShapeBoundary::None;
         if (!item.shapeBoundary.empty()) (void)ParseShapeBoundary(item.shapeBoundary,boundary);
-        const auto strokeColor = boundary == ShapeBoundary::None ? color : ShapeBoundaryColor(boundary);
-        const int penWidth = std::max(1, static_cast<int>(std::lround((item.width > 0 ? item.width : 2.0) * scale)));
-        if (!fill && (ShapeKindIsOpen(kind) || !item.dash.empty() || boundary != ShapeBoundary::None || item.shapeAngle != 0.0 || item.alpha < 1.0)) {
-            ui::DrawDashedShapeOutline(hdc, kind, bounds, item.shapeRotation.value_or(kDefaultRotatedEllipseAngleRad),
-                penWidth, strokeColor, ClropAlphaByte(item, 1.0), item.dash, scale, item.contentRotation / 90,item.shapeAngle,drawMode);
+        const BYTE alpha = ClropAlphaByte(item, 0.35);
+        const int penWidth = std::max(1, static_cast<int>(std::lround((item.width > 0 ? item.width : 2.5) * scale)));
+        const auto outline = shape_outline::BuildOriented(kind, bounds.left, bounds.top, bounds.right, bounds.bottom,
+            rotation, turns, item.shapeAngle, drawMode);
+        const auto drawBoundary = [&]() {
+            ui::DrawDashedShapeOutline(hdc, kind, bounds, rotation, penWidth, ShapeBoundaryColor(boundary),
+                alpha, item.dash, scale, turns, item.shapeAngle, drawMode);
+        };
+        if (drawMode != ShapeDrawMode::Fill && boundary != ShapeBoundary::None) {
+            drawBoundary();
+        } else if (item.blendMode == "multiply") {
+            const auto runs = drawMode != ShapeDrawMode::Fill ? shape_outline::Dash(outline, item.dash, scale)
+                                                              : std::vector<std::decay_t<decltype(outline)>>{outline};
+            std::vector<std::vector<POINT>> paths;
+            RECT area = bounds;
+            for (const auto& run : runs) {
+                std::vector<POINT> points;
+                for (const auto& point : run) {
+                    const POINT q{static_cast<LONG>(std::lround(point.x)), static_cast<LONG>(std::lround(point.y))};
+                    points.push_back(q);
+                    area.left = std::min(area.left, q.x); area.right = std::max(area.right, q.x);
+                    area.top = std::min(area.top, q.y); area.bottom = std::max(area.bottom, q.y);
+                }
+                paths.push_back(std::move(points));
+            }
+            InflateRect(&area, penWidth / 2 + 2, penWidth / 2 + 2);
+            (void)pdf_marker::PaintPaths(hdc, area, paths, drawMode == ShapeDrawMode::Fill, penWidth, color, alpha);
+        } else if (drawMode != ShapeDrawMode::Fill && (ShapeKindIsOpen(kind) || !item.dash.empty() || item.shapeAngle != 0.0)) {
+            ui::DrawDashedShapeOutline(hdc, kind, bounds, rotation, penWidth, color, alpha, item.dash, scale,
+                turns, item.shapeAngle, drawMode);
         } else {
             std::vector<POINT> points;
-            for (const auto& p : shape_outline::BuildOriented(kind, bounds.left, bounds.top, bounds.right, bounds.bottom,
-                item.shapeRotation.value_or(kDefaultRotatedEllipseAngleRad), item.contentRotation / 90,item.shapeAngle,drawMode))
+            for (const auto& p : outline)
                 points.push_back({static_cast<LONG>(std::lround(p.x)), static_cast<LONG>(std::lround(p.y))});
-            if (fill) {
-                ui::FillPolygonAlpha(hdc, points, color, ClropAlphaByte(item,0.35));
-                if (boundary != ShapeBoundary::None)
-                    ui::DrawDashedShapeOutline(hdc,kind,bounds,item.shapeRotation.value_or(kDefaultRotatedEllipseAngleRad),
-                        penWidth,strokeColor,ClropAlphaByte(item,0.35),item.dash,scale,item.contentRotation/90,item.shapeAngle);
-                break;
-            }
-            HPEN pen = CreatePen(PS_SOLID, penWidth, strokeColor);
-            HBRUSH brush = nullptr;
-            const auto oldPen = SelectObject(hdc, pen);
-            const auto oldBrush = SelectObject(hdc, brush ? brush : GetStockObject(HOLLOW_BRUSH));
-            if (points.size() >= 3) Polygon(hdc, points.data(), static_cast<int>(points.size()));
-            SelectObject(hdc, oldBrush); SelectObject(hdc, oldPen);
-            if (brush) DeleteObject(brush);
-            DeleteObject(pen);
+            if (drawMode != ShapeDrawMode::Fill) {
+                if (points.size() >= 2) {
+                    points.push_back(points.front());
+                    gdi_alpha::DrawPolylineAlphaPx(hdc, points, penWidth, color, alpha);
+                }
+            } else gdi_alpha::FillPolygonAlphaPx(hdc, points, color, alpha);
         }
+        if (drawMode == ShapeDrawMode::Fill && boundary != ShapeBoundary::None) drawBoundary();
         break;
     }
     case clrop::Item::Kind::LinkMarker: {
-        const int radius = 8;
-        POINT center{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
-        HPEN pen = CreatePen(PS_SOLID, 2, color);
+        // A ring with a centre dot, sized by the saved radius like the main view.
+        const POINT center{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
+        const int radius = std::max(3, static_cast<int>(std::lround((item.width > 0.0 ? item.width : 6.0) * pxPerPt)));
+        const int dot = std::max(1, radius / 3);
+        HPEN pen = CreatePen(PS_SOLID, std::max(1, radius / 4), color);
         HBRUSH brush = CreateSolidBrush(color);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
-        HGDIOBJ oldBrush = SelectObject(hdc, brush);
+        HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
         Ellipse(hdc, center.x - radius, center.y - radius, center.x + radius, center.y + radius);
+        SelectObject(hdc, brush);
+        Ellipse(hdc, center.x - dot, center.y - dot, center.x + dot, center.y + dot);
         SelectObject(hdc, oldBrush);
         SelectObject(hdc, oldPen);
         DeleteObject(brush);
@@ -3439,6 +3488,16 @@ void DrawClropAnnotations(HDC hdc,
                           double pageHeightPt,
                           const RenderedPage* rendered) {
     if (!g_state.showAnnotations || !g_state.clrop) return;
+    // A shape spanning pages keeps its complete outline on each page.
+    // Only the portion on this sheet is part of the drawing.
+    const int saved = SaveDC(hdc);
+    if (!saved) return;
+    struct RestoreClip {
+        HDC dc;
+        int state;
+        ~RestoreClip() { RestoreDC(dc, state); }
+    } restore{hdc, saved};
+    if (IntersectClipRect(hdc, pageRect.left, pageRect.top, pageRect.right, pageRect.bottom) <= NULLREGION) return;
     for (const auto& page : g_state.clrop->document.pages) {
         if (page.page != pageIndex) continue;
         for (size_t i = 0; i < page.items.size(); ++i) {
@@ -3447,7 +3506,8 @@ void DrawClropAnnotations(HDC hdc,
             if (!rendered || rendered->rawWidth <= 0 || rendered->rawHeight <= 0) continue;
             const auto item = clrop::ProjectItem(page.items[i], rendered->rawWidth, rendered->rawHeight,
                 rendered->displayRotation, rendered->originX, rendered->originY);
-            DrawClropItem(hdc, item, pageRect, pageWidthPt, pageHeightPt, rendered, selected);
+            DrawClropItem(hdc, item, pageRect, pageWidthPt, pageHeightPt, rendered, selected, false,
+                          g_state.clrop->document.version);
         }
     }
 }
@@ -3492,15 +3552,70 @@ void DrawTextSelection(HDC hdc, const PageLayout& layout) {
     ScopedPdfPage page(layout.pageIndex);
     const auto [begin, end] = g_state.textSelection.SelectedRange();
     const auto& glyphs = g_state.textSelection.Glyphs();
+    // Neighbouring glyph boxes overlap; join each line into one band so the tint
+    // is even instead of blotchy. A fixed clear blue: theme tints are too faint.
+    RECT band{};
+    bool open = false;
+    const auto flush = [&]() {
+        if (open && RectHasArea(band)) FillRectAlpha(hdc, band, RGB(0, 120, 215), 80);
+        open = false;
+    };
     for (auto i = begin; i < end; ++i) {
         const auto& glyph = glyphs[i];
         if (!glyph.drawable) continue;
         POINT a{}, b{};
         if (!PdfNativePointToClient(page.page, layout, glyph.bounds.left, glyph.bounds.top, a) ||
             !PdfNativePointToClient(page.page, layout, glyph.bounds.right, glyph.bounds.bottom, b)) continue;
-        const auto highlight = NormalizeClientRect(a, b);
-        if (RectHasArea(highlight)) FillRectAlpha(hdc, highlight, g_state.theme.selectionBg, 90);
+        const auto box = NormalizeClientRect(a, b);
+        if (!RectHasArea(box)) continue;
+        const LONG overlap = std::min(band.bottom, box.bottom) - std::max(band.top, box.top);
+        const LONG shorter = std::min(band.bottom - band.top, box.bottom - box.top);
+        const bool sameLine = open && overlap * 2 > shorter &&
+            box.left <= band.right + (box.bottom - box.top) * 2 && box.right >= band.left - (box.bottom - box.top) * 2;
+        if (sameLine) UnionRect(&band, &band, &box);
+        else { flush(); band = box; open = true; }
     }
+    flush();
+}
+
+// Search hits get a translucent fill, a strong frame and a margin arrow so the
+// match is found at a glance even on a busy page or at high zoom.
+void DrawSearchMark(HDC hdc, const PageLayout& layout) {
+    const auto& mark = g_state.searchMark;
+    if (!mark.document || mark.document != g_state.pdf.get() || mark.page != layout.pageIndex || mark.rects.empty()) return;
+    ScopedPdfPage page(layout.pageIndex);
+    RECT united{};
+    bool any = false;
+    HPEN pen = CreatePen(PS_SOLID, 2, RGB(214, 90, 0));
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+    for (const auto& bounds : mark.rects) {
+        POINT a{}, b{};
+        if (!PdfNativePointToClient(page.page, layout, bounds.left, bounds.top, a) ||
+            !PdfNativePointToClient(page.page, layout, bounds.right, bounds.bottom, b)) continue;
+        RECT r = NormalizeClientRect(a, b);
+        InflateRect(&r, 2, 2);
+        FillRectAlpha(hdc, r, RGB(255, 196, 0), 110);
+        Rectangle(hdc, r.left - 1, r.top - 1, r.right + 1, r.bottom + 1);
+        if (!any) united = r; else UnionRect(&united, &united, &r);
+        any = true;
+    }
+    SelectObject(hdc, oldBrush);
+    SelectObject(hdc, oldPen);
+    DeleteObject(pen);
+    if (!any) return;
+    // Arrow in the page's left margin, pointing at the matched line.
+    const int cy = (united.top + united.bottom) / 2;
+    // Stays on screen when a zoomed page's margin is scrolled out of view.
+    const int tip = std::max<LONG>(std::min<LONG>(united.left, layout.rect.left) - 4, 16);
+    const POINT arrow[3] = {{tip - 12, cy - 8}, {tip, cy}, {tip - 12, cy + 8}};
+    HBRUSH fill = CreateSolidBrush(RGB(214, 90, 0));
+    HGDIOBJ previousBrush = SelectObject(hdc, fill);
+    HGDIOBJ previousPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    Polygon(hdc, arrow, 3);
+    SelectObject(hdc, previousPen);
+    SelectObject(hdc, previousBrush);
+    DeleteObject(fill);
 }
 
 bool BeginTextSelection(HWND hwnd, POINT pt) {
@@ -3730,6 +3845,7 @@ void DrawMagnifierLens(HDC hdc, const RECT& client, const std::vector<PageLayout
             layout.pageWidthPt, layout.pageHeightPt, rendered);
         DrawTemporaryStrokes(srcDC, magnified);
         DrawTextSelection(srcDC, magnified);
+        DrawSearchMark(srcDC, magnified);
     }
 
     const int saved = SaveDC(hdc);
@@ -3800,6 +3916,7 @@ void PaintViewer(HWND hwnd) {
                                  rendered);
             DrawTemporaryStrokes(hdc, layout);
             DrawTextSelection(hdc, layout);
+            DrawSearchMark(hdc, layout);
 
             HPEN border = CreatePen(PS_SOLID, 1, g_state.theme.splitterLine);
             HGDIOBJ oldPen = SelectObject(hdc, border);
@@ -3866,6 +3983,7 @@ void OpenPdfInViewer(HWND hwnd, const std::wstring& path, const std::wstring& cl
     FileMetadata metadata{};
     bool hasMetadata = ReadFileMetadataShared(path, metadata);
     g_state.pdf = std::move(next);
+    ClearSearchMark();
     g_state.uriClicks = {};
     g_state.uriPreview = {};
     g_state.uriHoverPending = false;
@@ -4278,6 +4396,12 @@ void EndPagePan(HWND hwnd) {
 }
 
 LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_MOUSEWHEEL && g_state.uriPreview.scroll.limit > 0 &&
+        CanUseEmbeddedLink(GET_KEYSTATE_WPARAM(wParam)) &&
+        g_state.uriPreview.page == EmbeddedLinkPageView(hwnd, g_state.uriPreview.page.index)) {
+        g_state.uriPreview.Scroll(hwnd, GetDpiForWindow(hwnd), GET_WHEEL_DELTA_WPARAM(wParam));
+        return 0;
+    }
     switch (msg) {
     case WM_CAPTURECHANGED:
         if (!g_state.uriClicks.pressed) break;

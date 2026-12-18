@@ -3,6 +3,7 @@
 #include "core/app_core.h"
 #include "ui/annot_tool_presentation.h"
 #include "core/localization.h"
+#include "core/text_font_sizes.h"
 #include "theme/theme_calculation.h"
 
 #include <algorithm>
@@ -188,8 +189,10 @@ static void AddQuickAnnotContextOptions(std::vector<QuickAnnotPopupItem>& items)
     };
 
     if (ToolbarHasFontOptions(g_toolMode)) {
-        static constexpr int kFontPt10[] = { 100, 120, 140, 160, 180, 200, 240, 280, 320 };
-        const int currentPt10 = static_cast<int>(std::llround(std::clamp(g_textFontPt, 6.0, 96.0) * 10.0));
+        constexpr auto kFontPt10 = text_font_sizes::kChoicesPt10;
+        static_assert(ID_ANNOT_CONTEXT_FONT_SIZE_BASE + static_cast<int>(kFontPt10.size()) <= ID_ANNOT_CONTEXT_WIDTH_BASE,
+                      "Font size menu IDs would overlap the width menu.");
+        const int currentPt10 = static_cast<int>(std::llround(std::clamp(g_textFontPt, text_font_sizes::kMinPt, text_font_sizes::kMaxPt) * 10.0));
         for (int i = 0; i < static_cast<int>(std::size(kFontPt10)); ++i) {
             const double pt = static_cast<double>(kFontPt10[i]) / 10.0;
             addItem(ID_ANNOT_CONTEXT_FONT_SIZE_BASE + i,

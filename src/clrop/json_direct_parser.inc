@@ -889,6 +889,11 @@ private:
                 bool got = false;
                 if (!ParseMaybeUtf8String(value, got, err)) return false;
                 if (got) item.writingMode = std::move(value);
+            } else if (key == "text_layout") {
+                std::string value;
+                bool got = false;
+                if (!ParseMaybeUtf8String(value, got, err)) return false;
+                if (got) item.textLayout = std::move(value);
             } else if (key == "content_rotation") {
                 fatalOrientationError = true;
                 double value = 0.0;

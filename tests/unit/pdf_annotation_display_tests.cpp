@@ -5,6 +5,7 @@
 #include "pdf_view/text_selection_pdfium.h"
 #include "pdf_view/magnifier_render.h"
 #include "core/page_rotation.h"
+#include "core/gdi_alpha_draw.h"
 #include "fpdf_annot.h"
 #include "fpdf_save.h"
 #include "fpdf_transformpage.h"
@@ -270,6 +271,48 @@ void TextAppearanceCases() {
     }
 
 }
+void ArrowOpacityCases() {
+    constexpr int width = 200, height = 80;
+    HDC dc = CreateCompatibleDC(nullptr);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    auto bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    Require(dc && bitmap && bits, "arrow test DIB");
+    auto old = SelectObject(dc, bitmap);
+    const auto pixel = [&](int x, int y) { return static_cast<DWORD*>(bits)[y * width + x] & 0xffffffu; };
+    const auto draw = [&](BYTE alpha, bool dashed, bool both) {
+        const std::vector<double> dash = dashed ? std::vector<double>{40, 20} : std::vector<double>{};
+        gdi_alpha::DrawDashedArrowLinePx(dc, {20,40}, {176,40}, 10, RGB(0,0,0), alpha, dash, 1, both);
+        GdiFlush();
+    };
+    for (bool dashed : {false, true}) for (bool both : {false, true}) for (int alpha : {64, 128, 255}) {
+        PatBlt(dc, 0, 0, width, height, WHITENESS);
+        draw(static_cast<BYTE>(alpha), dashed, both);
+        const DWORD ink = (255u - alpha) * 0x010101u;
+        Require(pixel(90,40) == ink && pixel(175,40) == ink, "arrowhead must match shaft opacity");
+        Require(pixel(150,53) == ink && pixel(150,27) == ink, "both wings remain visible");
+        Require(pixel(46,53) == (both ? ink : 0xffffffu), "start head follows arrow style");
+        Require(pixel(70,40) == (dashed ? 0xffffffu : ink), "shaft dash gap");
+        for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x)
+            Require(pixel(x,y) == 0xffffffu || pixel(x,y) == ink, "one opacity per arrow");
+    }
+    PatBlt(dc, 0, 0, width, height, WHITENESS);
+    IntersectClipRect(dc, 80, 0, width, height);
+    draw(128, false, true);
+    Require(pixel(79,40) == 0xffffffu && pixel(80,40) == 0x7f7f7fu, "page clip cuts the shaft");
+    draw(128, false, true);
+    Require(pixel(90,40) == 0x3f3f3fu && pixel(175,40) == pixel(90,40), "distinct arrows still overlap");
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    std::cout << "arrow_opacity:ok styles=4 opacities=3 clip=1 overlap=1\n";
+}
+
 void PathMultiplyCases() {
     constexpr int size=64;HDC dc=CreateCompatibleDC(nullptr);void* bits=nullptr;
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
@@ -547,6 +590,7 @@ int main() {
         WritingDirectionCases();
         MarkerPaintBoundsCases();
         MarkerPdfReferenceCases();
+        ArrowOpacityCases();
         PathMultiplyCases();
         LargePaintCase();
         TextAppearanceCases();

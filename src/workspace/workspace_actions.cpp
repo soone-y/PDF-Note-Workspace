@@ -25,6 +25,7 @@
 #include "workspace/import_new_file.h"
 #include "workspace/drop_import_policy.h"
 #include "workspace/import_size.h"
+#include "file_output/file_output.h"
 #include <windows.h>
 #include <string>
 #include <vector>
@@ -711,6 +712,12 @@ void CreateNewNoteInSession(HWND hWnd,
             ShowSilentMessageDialog(hWnd, localization::Text(L"workspace.actions.f310a5e3cf9a").c_str(), ui.errNewClroCreate, SoftNoticeKind::Error);
             return;
         }
+        if (file_output::IsNotePathReservedByUnsavedWork(target)) {
+            // An unsaved note typed without a file already owns this name.
+            ShowSoftNotice(hWnd, localization::Text(L"workspace.actions.note_name_unsaved_exists"),
+                           SoftNoticeKind::Warning);
+            return;
+        }
         DWORD createError = ERROR_SUCCESS;
         if (!TryCreateEmptyNoteFile(target, &createError)) {
             ShowSilentMessageDialog(hWnd, localization::Text(L"workspace.actions.f310a5e3cf9a").c_str(),
@@ -724,6 +731,9 @@ void CreateNewNoteInSession(HWND hWnd,
         int startIdx = usePdfName ? 1 : 0;
         for (int i = startIdx; i < startIdx + 1000; ++i) {
             auto cand = noteDir / makeName(i);
+            // Never place an empty file over a note whose text exists only in
+            // a checkpoint or editor; Save Work would then refuse to write it.
+            if (file_output::IsNotePathReservedByUnsavedWork(cand)) continue;
             DWORD createError = ERROR_SUCCESS;
             if (TryCreateEmptyNoteFile(cand, &createError)) {
                 target = cand;
@@ -1974,6 +1984,11 @@ ImportOneResult ImportPreparedFileToDestination(HWND hWnd,
     const bool destExists = std::filesystem::exists(dest, ec);
     if (ec) {
         if (outFailure) *outFailure = localization::Text(L"workspace.actions.9959cd2c9201").c_str();
+        return ImportOneResult::Failed;
+    }
+    if (!destExists && IsNoteFile(dest) && file_output::IsNotePathReservedByUnsavedWork(dest)) {
+        // A note typed without a file owns this name until Save Work.
+        if (outFailure) *outFailure = localization::Text(L"workspace.actions.note_name_unsaved_exists");
         return ImportOneResult::Failed;
     }
     if (destExists && newFilesOnly) {
@@ -3959,6 +3974,13 @@ bool ImportDroppedFilesToCurrentSession(HWND hWnd, const std::vector<std::wstrin
         destinations.push_back(ImportDestinationDirForSource(sessionRoot, source) / source.filename());
     }
     if (ReportDropIssue(hWnd, workspace_import::CheckDropCopyPlan(paths, destinations, false), false)) return false;
+    for (const auto& destination : destinations) {
+        if (IsNoteFile(destination) && file_output::IsNotePathReservedByUnsavedWork(destination)) {
+            ShowSoftNotice(hWnd, localization::Text(L"workspace.actions.note_name_unsaved_exists"),
+                           SoftNoticeKind::Warning);
+            return false;
+        }
+    }
     if (!ConfirmImportFilesSize(hWnd, paths)) return false;
     ImportBatchStats stats;
     size_t importedOfficeCount = 0;

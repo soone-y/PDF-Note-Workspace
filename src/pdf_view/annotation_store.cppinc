@@ -442,6 +442,7 @@ static void WriteAnnotationJson(std::ostringstream& oss, const Annotation& a) {
     if (a.type == Annotation::Type::TextBox) {
         oss << ",\"writing_mode\":";
         WriteJsonString(oss, TextWritingModeToString(a.writingMode));
+        if (a.textGrid) oss << ",\"text_grid\":true";
     }
     if (a.type == Annotation::Type::TextBox || a.type == Annotation::Type::MathBox) {
         const char* backgroundAssistMode = "inherit";
@@ -736,8 +737,14 @@ static bool ParseAnnotation(const AnnotHistoryJsonValue& v, Annotation& out,
         if (!TextWritingModeFromString(writingMode, parsedWritingMode)) return false;
         out.writingMode = parsedWritingMode;
     }
+    out.textGrid = false;
+    if (const auto* grid = FindField(v, "text_grid")) {
+        if (grid->type != AnnotHistoryJsonValue::Type::Bool) return false;
+        GetBoolField(v, "text_grid", out.textGrid);
+    }
     if (out.type != Annotation::Type::TextBox) {
         out.writingMode = TextWritingMode::Horizontal;
+        out.textGrid = false;
     }
     if (out.type == Annotation::Type::TextBox || out.type == Annotation::Type::MathBox) {
         std::string backgroundAssistMode;
@@ -1110,6 +1117,7 @@ static bool StageMergeAnnotationEquals(const Annotation& a, const Annotation& b)
     if (a.text != b.text || a.textLines != b.textLines) return false;
     if (a.fontName != b.fontName) return false;
     if (a.writingMode != b.writingMode || a.backgroundAssistMode != b.backgroundAssistMode) return false;
+    if (a.textGrid != b.textGrid) return false;
     if (a.type == Annotation::Type::MarkerText && a.markerDisplayMode != b.markerDisplayMode) return false;
     if ((a.type == Annotation::Type::Shape || a.type == Annotation::Type::MarkerFree) && a.blendMode != b.blendMode) return false;
     if (a.linkId != b.linkId || a.linkNotePath != b.linkNotePath) return false;

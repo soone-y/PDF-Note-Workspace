@@ -50,11 +50,12 @@ int main() {
            !browser_handoff::IsSupportedOutput(L"C:\\output\\program.exe"),
            "only absolute paths with supported output extensions can be handed off");
     const auto vertical = vertical_text::Build(L"甲乙丙丁", 3);
-    Expect(vertical.columns.size() == 2 && vertical.rows == 3 && vertical.glyphs.size() == 4,
-           "vertical text wraps downward then starts the column to its left");
-    Expect(vertical_text::Caret(vertical, 3).column == 1 && vertical_text::Caret(vertical, 3).row == 0,
+    Expect(vertical.columns.size() == 2 && vertical.rows == 3 && vertical.glyphs.size() == 4 &&
+           vertical.columns[1].start == 2,
+           "a wrapping column keeps its last cell for hanging marks and reports the full height");
+    Expect(vertical_text::Caret(vertical, 2).column == 1 && vertical_text::Caret(vertical, 2).row == 0,
            "vertical wrap caret starts the next column");
-    Expect(vertical_text::Hit(vertical, 0, 3) == 3 && vertical_text::Hit(vertical, 1, 0.9) == 4,
+    Expect(vertical_text::Hit(vertical, 0, 2) == 2 && vertical_text::Hit(vertical, 1, 0.9) == 3,
            "vertical hit uses insertion stops including a wrapped column end");
     const auto breaks = vertical_text::Build(L"甲\r\n乙\n", 10);
     Expect(breaks.columns.size() == 3 && breaks.glyphs.size() == 2 &&
@@ -66,19 +67,49 @@ int main() {
            "vertical layout never splits surrogate pairs or combining kana into separate cells");
     Expect(vertical_text::Build(L"", 0).columns.size() == 1,
            "empty vertical input has a valid first caret even with no available height");
-    const auto noStart = vertical_text::Build(L"甲乙丙。丁", 3);
-    Expect(noStart.columns.size() == 2 && noStart.columns[1].start == 2 &&
-           vertical_text::Caret(noStart, 2).column == 1 && vertical_text::Caret(noStart, 2).row == 0,
-           "a full stop never starts a column: the character before it moves to the next column");
+    const auto hanging = vertical_text::Build(L"甲乙。丙丁", 3);
+    Expect(hanging.columns.size() == 2 && hanging.columns[1].start == 3 &&
+           hanging.glyphs[2].position.column == 0 && hanging.glyphs[2].position.row == 2,
+           "a full stop that would start a column stays in the last cell of the column");
+    const auto closing = vertical_text::Build(L"甲乙。」丙", 3);
+    Expect(closing.columns.size() == 2 && closing.columns[1].start == 4 &&
+           closing.glyphs[3].position.column == 0 && closing.glyphs[3].position.row == 2,
+           "a full stop and closing bracket share the last cell like one square of manuscript paper");
     const auto smallKana = vertical_text::Build(L"甲乙ちょっと", 3);
-    Expect(smallKana.columns.size() == 3 && smallKana.columns[1].start == 2,
-           "small kana do not start a column");
-    const auto opening = vertical_text::Build(L"甲乙「丙」", 3);
+    Expect(smallKana.columns.size() == 3 && smallKana.columns[1].start == 2 && smallKana.columns[2].start == 4,
+           "small kana may start a column, as on manuscript paper");
+    const auto opening = vertical_text::Build(L"甲「乙丙", 3);
     Expect(opening.columns.size() == 2 && opening.columns[1].start == 2,
-           "an opening bracket never ends a column");
+           "an opening bracket may end a column: no character is pushed to the next column");
     const auto unbreakable = vertical_text::Build(L"。。。。", 2);
-    Expect(unbreakable.columns.size() == 2 && unbreakable.columns[1].start == 2,
-           "a run that cannot satisfy the rules still wraps at the box height");
+    Expect(unbreakable.columns.size() == 2 && unbreakable.columns[1].start == 3,
+           "a run of marks still wraps at the box height after two hanging marks");
+    const auto legacyFill = vertical_text::Build(L"甲乙丙丁", 3, false);
+    Expect(legacyFill.columns.size() == 2 && legacyFill.columns[1].start == 3,
+           "boxes sized before the hanging cell fill every cell so their text still fits");
+    const auto shortColumn = vertical_text::Build(L"甲乙丙", 3);
+    Expect(shortColumn.columns.size() == 1 && shortColumn.rows == 3,
+           "a column that fits needs no hanging cell");
+    using annotation_text::MeasuredLineEnd;
+    Expect(MeasuredLineEnd(L"あい うえお", {8, 16, 20, 28, 36, 44}, 0, 28) == 4 &&
+           MeasuredLineEnd(L"A BCD", {8, 12, 20, 28, 36}, 0, 28) == 2,
+           "Japanese breaks at the overflowing character while Latin words back up to a space");
+    Expect(MeasuredLineEnd(L"あい」」」う", {8, 16, 24, 32, 40, 48}, 0, 16) == 4 &&
+           MeasuredLineEnd(L"あい」う", {8, 16, 24, 32}, 0, 16) == 3,
+           "closing brackets hang at the line end, at most two marks");
+    {
+        // Natural advances: あ 80, a 50, space 30, 、 60.
+        std::vector<int> cumulative{80, 130, 160, 220};
+        std::vector<int> offsets;
+        annotation_text::ApplyGrid(L"あa 、", cumulative, 100, &offsets);
+        Expect(cumulative == std::vector<int>({100, 150, 200, 300}) &&
+               offsets[0] == 10 && offsets[3] == 20,
+               "the grid gives full-width characters one centred square, a space half and Latin its width");
+        Expect(text_grid::LinePitch(130, 100) == 150 && text_grid::RowPitch(130, 100) == 100 &&
+               text_grid::GlyphTopInLine(130, 100) == 10 && text_grid::LinePitch(130, 0) == 130 &&
+               text_grid::GlyphTopInLine(130, 0) == 0,
+               "grid lines are one and a half squares apart whatever the font's line height");
+    }
     const auto paragraphs = vertical_text::Build(L"甲乙\n。丙", 3);
     Expect(paragraphs.columns.size() == 2 && paragraphs.columns[1].start == 3,
            "an explicit line break may start with punctuation");
@@ -100,9 +131,9 @@ int main() {
             if(static_cast<DWORD*>(verticalBits)[y*64+x] & 0xffffff) return true;
         return false;
     };
-    Expect(hasInk(44,4,60,20) && hasInk(44,20,60,36) && hasInk(44,36,60,52) &&
-           hasInk(28,4,44,20) && !hasInk(28,20,44,52) && !hasInk(0,0,4,64),
-           "GDI vertical text paints three downward cells then the upper cell to the left, with clipping");
+    Expect(hasInk(44,4,60,20) && hasInk(44,20,60,36) && !hasInk(44,36,60,52) &&
+           hasInk(28,4,44,20) && hasInk(28,20,44,36) && !hasInk(28,36,44,52) && !hasInk(0,0,4,64),
+           "GDI vertical text paints two downward cells, keeps the hanging cell empty, then continues to the left, with clipping");
     SelectObject(verticalDc,verticalOldFont); DeleteObject(verticalFont);
     HFONT japaneseFont = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, DEFAULT_PITCH, L"MS Gothic");
@@ -438,6 +469,56 @@ int main() {
         Expect(!clicks.End(view, hit, 1410, 500), "first click starts a new sequence");
         clicks.Begin(view, hit, 2000, 500);
         Expect(!clicks.End(view, hit, 2010, 500) && clicks.count == 2, "timeout starts a new sequence");
+    }
+    {
+        // The hover preview shows the whole URL: a long one wraps instead of being shortened.
+        HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 420, 300, nullptr, nullptr,
+                                      GetModuleHandleW(nullptr), nullptr);
+        Expect(window != nullptr, "preview test window");
+        const HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        RECT client{};
+        GetClientRect(window, &client);
+        const std::wstring shortUri = L"https" L"://example.invalid/a";
+        std::wstring longUri = L"https" L"://example.invalid/reader-target?q=";
+        longUri.append(400, L'x');
+        embedded_pdf_link::PreviewScroll scroll;
+        const RECT one = embedded_pdf_link::PreviewArea(window, font, 96, shortUri, {20, 20}, scroll);
+        const RECT many = embedded_pdf_link::PreviewArea(window, font, 96, longUri, {20, 20}, scroll);
+        Expect(scroll.limit == 0, "URLs fitting the view do not capture wheel input");
+        Expect(!IsRectEmpty(&one) && one.bottom - one.top == MulDiv(24, 96, 96),
+               "a short URL keeps the one-line preview");
+        Expect(many.bottom - many.top > 2 * (one.bottom - one.top), "a long URL wraps onto more lines");
+        Expect(many.left >= 0 && many.top >= 0 && many.right <= client.right && many.bottom <= client.bottom,
+               "the wrapped preview stays inside the view");
+        const embedded_pdf_link::PreviewMetrics metrics(96);
+        HDC dc = GetDC(window);
+        const HGDIOBJ old = SelectObject(dc, font);
+        RECT needed{0, 0, (many.right - many.left) - 2 * metrics.padX, 0};
+        DrawTextW(dc, longUri.c_str(), static_cast<int>(longUri.size()), &needed,
+                  embedded_pdf_link::kPreviewTextFormat | DT_CALCRECT);
+        SelectObject(dc, old);
+        ReleaseDC(window, dc);
+        Expect(needed.bottom <= (many.bottom - many.top) - 2 * metrics.padY,
+               "every wrapped line of the URL fits in the preview");
+        longUri.append(4096, L'x');
+        const RECT tall = embedded_pdf_link::PreviewArea(window, font, 96, longUri, {20, 20}, scroll);
+        Expect(scroll.limit > 0 && scroll.offset == 0, "overflow starts at the URL prefix");
+        dc = GetDC(window);
+        const HGDIOBJ previous = SelectObject(dc, font);
+        RECT full{0, 0, tall.right - tall.left - 2 * metrics.padX, 0};
+        DrawTextW(dc, longUri.c_str(), static_cast<int>(longUri.size()), &full,
+                  embedded_pdf_link::kPreviewTextFormat | DT_CALCRECT);
+        SelectObject(dc, previous);
+        ReleaseDC(window, dc);
+        scroll.Wheel(-1, 60);
+        scroll.Wheel(-1, 60);
+        Expect(scroll.offset == 1, "fractional wheel movement accumulates");
+        for (int i = 0; i < 100; ++i) scroll.Wheel(-WHEEL_DELTA, 60);
+        Expect(scroll.offset == scroll.limit && full.bottom - scroll.offset == tall.bottom - tall.top - 2 * metrics.padY,
+               "the final wrapped line is reachable");
+        for (int i = 0; i < 100; ++i) scroll.Wheel(WHEEL_DELTA, 60);
+        Expect(scroll.offset == 0, "scrolling back stops at the prefix");
+        DestroyWindow(window);
     }
     FPDF_ClosePage(page);FPDF_CloseDocument(document);FPDF_DestroyLibrary();
     path.coordinateRotation = 1;

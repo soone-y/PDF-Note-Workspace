@@ -543,6 +543,8 @@ extern bool g_textBoxAutoWrap;
 extern HWND g_hChkTextAutoWrap;
 extern HWND g_hChkTextVertical;
 extern bool g_textBoxVertical;
+extern HWND g_hChkTextGrid;
+extern bool g_textBoxGrid; // creation default: manuscript-paper grid spacing
 extern HWND g_hChkPanMouseWheelZoom;
 
 struct SavedToolbarState {
@@ -599,7 +601,8 @@ void LoadUserPaletteColorsForSettings(COLORREF* custom, size_t count);
 [[nodiscard]] bool SaveUserPaletteColorsForSettings(const COLORREF* custom, size_t count);
 bool ApplyActivePaletteColorStep(HWND hwnd, int direction, bool focusPdfView);
 const std::vector<AnnotToolShortcutBinding>& AnnotToolShortcutBindings();
-bool ResolveAnnotToolShortcut(const MSG& msg, AnnotToolShortcutBinding* outBinding);
+[[nodiscard]] bool ResolveAnnotToolShortcut(const MSG& msg, AnnotToolShortcutBinding* outBinding,
+                                            bool* outReverse = nullptr);
 bool ReplaceAnnotToolShortcutBindings(const std::vector<AnnotToolShortcutBinding>& bindings);
 void SyncUserToolShortcutsToRuntime();
 bool LoadThemeConfig(const std::wstring& root);
@@ -663,9 +666,18 @@ void SaveWorkspaceConfig(const std::wstring& root, const WorkspaceConfig& cfg);
 bool SaveWorkspaceConfigToFile(const std::filesystem::path& path, const WorkspaceConfig& cfg);
 void PersistConfig();
 // Explicit settings saves must not report success or close the editor on failure.
+// While IsConfigSavingHeld() it returns true without writing: the change applies
+// to this launch only.
 [[nodiscard]] bool TryPersistConfig();
+// True while workspace settings are not written to the file: the user left an
+// unreadable workspace.json unchanged, or its rebuild failed.  An operation
+// that relies on the setting being on disk (for example after a restart) must
+// check this and stop; one that says "saved" must say this instead.
+[[nodiscard]] bool IsConfigSavingHeld();
+// Tells the user that settings changes are not saved during this launch.
+void ShowConfigSavingHeldNotice(HWND owner);
 void SyncToolbarFontSizeCombo(bool activeSizeOnly = false);
-void SyncToolbarTextWritingMode();
+void SyncToolbarTextLayoutOptions();
 std::filesystem::path WorkspaceClassesPath(const std::wstring& root, const WorkspaceConfig& cfg);
 std::filesystem::path WorkspaceCachePath(const std::wstring& root, const WorkspaceConfig& cfg);
 const UiText& GetUiText();

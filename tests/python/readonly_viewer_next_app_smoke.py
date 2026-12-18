@@ -1855,8 +1855,8 @@ def main():
         wait_for(lambda: '2ページ' in text(u.GetDlgItem(hwnd, 817)) or 'page 2' in text(u.GetDlgItem(hwnd, 817)),
                  'layout fixture searches to the landscape page')
         # A wide page at the retained reading scale extends beyond the viewport.
-        # Navigate intentionally so the complete marker stays visible at both sizes.
-        send(panel, 0x020A, (360 << 16) | 4)
+        # Search brings an off-screen match in horizontally, so the marker drawn
+        # just left of the anchor text is fully visible without manual panning.
         before = pdf_marker(hwnd, 'pdf-landscape-before.png'); old_center = center()
         require(u.SetWindowPos(hwnd, None, 0, 0, 1040, 820, 0x0016), 'resize landscape page viewport')
         stable(before, old_center, pdf_marker(hwnd, 'pdf-landscape-after.png'), 'landscape page resize')
