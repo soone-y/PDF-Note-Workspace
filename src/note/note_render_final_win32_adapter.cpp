@@ -289,7 +289,9 @@ NoteRenderFinalWin32AdapterState::Refresh(
                 const NoteRenderFinalCompleteBuildInput complete = StructuralBuildInput(input);
                 const NoteRenderFinalCompleteBuildResult completeResult =
                     NoteRenderFinalTransaction::BuildComplete(
-                        *input.text_core, complete, measurement, &candidatePublication);
+                        *input.text_core, complete, measurement, &candidatePublication,
+                        SameMeasurementOptions(frame_measurement_options_, input.measurement_options)
+                            ? structural_publication_.get() : nullptr);
                 if (completeResult == NoteRenderFinalCompleteBuildResult::AllocationFailure) {
                     return NoteRenderFinalWin32AdapterStateRefreshResult::AllocationFailure;
                 }

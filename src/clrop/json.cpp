@@ -10,6 +10,7 @@
 #include <new>
 #include <sstream>
 #include <string_view>
+#include <unordered_map>
 #include <cctype>
 #include <windows.h>
 #include <filesystem>
@@ -491,6 +492,39 @@ bool LoadClropFileToSink(const std::wstring& path,
 }
 
 #ifndef CLROP_READ_ONLY_BUILD
+void CarryOverUnreadable(const clrop::Document& previous, clrop::Document* doc) {
+    if (!doc) return;
+    std::unordered_map<std::wstring, const std::string*> fields;
+    for (const auto& page : previous.pages) {
+        for (const auto& item : page.items) {
+            if (!item.unknownFields.empty()) fields.emplace(item.id, &item.unknownFields);
+        }
+        if (page.unreadableItems.empty()) continue;
+        auto target = std::find_if(doc->pages.begin(), doc->pages.end(),
+            [&](const clrop::Page& candidate) { return candidate.page == page.page; });
+        if (target == doc->pages.end()) {
+            target = std::find_if(doc->pages.begin(), doc->pages.end(),
+                [&](const clrop::Page& candidate) { return candidate.page > page.page; });
+            target = doc->pages.insert(target, clrop::Page{});
+            target->page = page.page;
+        }
+        for (const auto& raw : page.unreadableItems) {
+            auto& kept = target->unreadableItems;
+            if (std::find(kept.begin(), kept.end(), raw) == kept.end()) kept.push_back(raw);
+        }
+    }
+    if (fields.empty()) return;
+    for (auto& page : doc->pages) for (auto& item : page.items) {
+        const auto found = fields.find(item.id);
+        if (found != fields.end() && item.unknownFields.empty()) item.unknownFields = *found->second;
+    }
+}
+
+bool HasUnreadableItems(const clrop::Document& doc) {
+    return std::any_of(doc.pages.begin(), doc.pages.end(),
+        [](const clrop::Page& page) { return !page.unreadableItems.empty(); });
+}
+
 bool SerializeClrop(const clrop::Document& doc, std::string& out, std::wstring& err) {
     for (const auto& page : doc.pages) for (const auto& item : page.items) {
         if(item.kind == clrop::Item::Kind::Shape && item.shapeKind == "arc" &&
@@ -671,9 +705,13 @@ bool SerializeClrop(const clrop::Document& doc, std::string& out, std::wstring& 
                 field("quads", true);
                 AppendDoubleArray(oss, it.quads, 8);
             }
-            oss << "}";
+            oss << it.unknownFields << "}";
         }
-        if (!p.items.empty()) oss << "\r\n    ";
+        for (size_t ui = 0; ui < p.unreadableItems.size(); ++ui) {
+            if (ui || !p.items.empty()) oss << ",";
+            oss << "\r\n      " << p.unreadableItems[ui];
+        }
+        if (!p.items.empty() || !p.unreadableItems.empty()) oss << "\r\n    ";
         oss << "]}";
     }
     if (!doc.pages.empty()) oss << "\r\n  ";

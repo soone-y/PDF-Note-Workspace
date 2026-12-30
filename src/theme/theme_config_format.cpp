@@ -6,9 +6,9 @@
 #include "core/text_encoding.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <optional>
-#include <regex>
 #include <sstream>
 #include <utility>
 
@@ -33,26 +33,14 @@ std::string Utf8(const std::wstring& w) {
     return s;
 }
 
-static std::optional<std::uint64_t> ParseJsonU64Field(const std::string& json, const std::string& key) {
-    std::regex re("\"" + key + "\"\\s*:\\s*(\\d+)");
-    std::smatch m;
-    if (std::regex_search(json, m, re)) {
-        try {
-            return static_cast<std::uint64_t>(std::stoull(m[1].str()));
-        } catch (...) {}
-    }
-    return std::nullopt;
-}
-
-static std::optional<std::int64_t> ParseJsonI64Field(const std::string& json, const std::string& key) {
-    std::regex re("\"" + key + "\"\\s*:\\s*(-?\\d+)");
-    std::smatch m;
-    if (std::regex_search(json, m, re)) {
-        try {
-            return static_cast<std::int64_t>(std::stoll(m[1].str()));
-        } catch (...) {}
-    }
-    return std::nullopt;
+template<class Integer>
+std::optional<Integer> ParseJsonInteger(const std::string& json, const std::string& key) {
+    std::size_t start = 0, end = 0;
+    if (!json_fields::FindJsonFieldValueRange(json, key, &start, &end)) return std::nullopt;
+    Integer value = 0;
+    const auto parsed = std::from_chars(json.data() + start, json.data() + end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != json.data() + end) return std::nullopt;
+    return value;
 }
 
 void UppercaseHex(std::wstring& hex) {
@@ -118,8 +106,8 @@ std::vector<VerifiedThemeMeta> ParseVerifiedThemes(const std::string& json) {
         VerifiedThemeMeta v;
         v.file = text_encoding::DecodeUtf8WithReplacement(*file);
         if (!IsSafeThemeFileId(v.file)) continue;
-        if (auto sz = ParseJsonU64Field(block, "size")) v.size = *sz;
-        if (auto mt = ParseJsonI64Field(block, "mtime_ms")) v.mtimeMs = *mt;
+        if (auto sz = ParseJsonInteger<std::uint64_t>(block, "size")) v.size = *sz;
+        if (auto mt = ParseJsonInteger<std::int64_t>(block, "mtime_ms")) v.mtimeMs = *mt;
         if (auto sha = ParseJsonStringField(block, "sha256")) v.sha256 = *sha;
         if (auto disp = ParseJsonStringField(block, "display")) {
             v.displayName = text_encoding::DecodeUtf8WithReplacement(*disp);

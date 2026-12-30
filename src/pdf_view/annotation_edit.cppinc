@@ -199,7 +199,7 @@ bool TryCaptureTextEditSnapshot(TextEditSnapshot* out) {
     }
 }
 
-static bool RestoreTextEditSnapshot(const TextEditSnapshot& snap) {
+static bool RestoreTextEditSnapshot(const TextEditSnapshot& snap, bool moved) {
     // Allocate every fallible string before touching the live edit state.
     // The swaps and scalar assignments below are non-throwing, so a failed
     // restore leaves both the text and the history entry unchanged.
@@ -213,7 +213,7 @@ static bool RestoreTextEditSnapshot(const TextEditSnapshot& snap) {
         g_pdf.editText.swap(nextText);
         g_pdf.editFontName.swap(nextFont);
         g_pdf.editFontPt = (snap.fontPt > 0.0) ? snap.fontPt : g_textFontPt;
-        if (g_pdf.editWritingMode != snap.writingMode || g_pdf.editTextGrid != snap.textGrid) {
+        if (moved || g_pdf.editWritingMode != snap.writingMode || g_pdf.editTextGrid != snap.textGrid) {
             g_pdf.editX1 = snap.bounds.left; g_pdf.editY1 = snap.bounds.top;
             g_pdf.editX2 = snap.bounds.right; g_pdf.editY2 = snap.bounds.bottom;
         }
@@ -235,6 +235,22 @@ static bool RestoreTextEditSnapshot(const TextEditSnapshot& snap) {
     return true;
 }
 
+[[nodiscard]] static bool PushTextEditCommand(const TextEditSnapshot& before, TextEditSnapshot&& after,
+                                              WPARAM moveDirection = 0) {
+    try {
+        g_textEditUndo.reserve(g_textEditUndo.size() + 1);
+        g_textEditUndo.emplace_back(TextEditCommand{before, std::move(after), moveDirection});
+    } catch (...) {
+        return false;
+    }
+    g_textEditRedo.clear();
+    if (g_textEditUndo.size() > kTextEditHistoryLimit) {
+        const size_t drop = g_textEditUndo.size() - kTextEditHistoryLimit;
+        g_textEditUndo.erase(g_textEditUndo.begin(), g_textEditUndo.begin() + drop);
+    }
+    return true;
+}
+
 bool FinalizePendingTextEditChange() {
     if (!g_pendingTextEditBefore.has_value()) return true;
     TextEditSnapshot after;
@@ -246,18 +262,7 @@ bool FinalizePendingTextEditChange() {
         g_pendingTextEditBefore.reset();
         return true;
     }
-    try {
-        g_textEditUndo.reserve(g_textEditUndo.size() + 1);
-        g_textEditUndo.emplace_back(TextEditCommand{
-            *g_pendingTextEditBefore, std::move(after)});
-    } catch (...) {
-        return false;
-    }
-    g_textEditRedo.clear();
-    if (g_textEditUndo.size() > kTextEditHistoryLimit) {
-        const size_t drop = g_textEditUndo.size() - kTextEditHistoryLimit;
-        g_textEditUndo.erase(g_textEditUndo.begin(), g_textEditUndo.begin() + drop);
-    }
+    if (!PushTextEditCommand(*g_pendingTextEditBefore, std::move(after))) return false;
     g_pendingTextEditBefore.reset();
     return true;
 }
@@ -287,6 +292,47 @@ void RecordTextEditChange() {
     g_pendingTextEditBefore = std::move(before);
 }
 
+void MoveEditingTextBox(HWND hwnd, WPARAM direction, double step, bool repeat) {
+    if (!g_pdf.editingText || g_pdf.imeComposing || g_pdf.editPage < 0 ||
+        g_pdf.editPage >= static_cast<int>(g_pdf.pages.size())) return;
+    // The edit origin follows the displayed page, but the logical width and
+    // height can be rotated. Limit movement using the visible rectangle.
+    Annotation box;
+    box.pageIndex = g_pdf.editPage;
+    SetEditingAnnotationBounds(box);
+    const auto& page = g_pdf.pages[box.pageIndex];
+    double dx = 0, dy = 0;
+    switch (direction) {
+    case VK_LEFT:  dx = -std::clamp(box.x1, 0.0, step); break;
+    case VK_RIGHT: dx = std::clamp(page.widthPt - box.x2, 0.0, step); break;
+    case VK_DOWN:  dy = -std::clamp(box.y2, 0.0, step); break;
+    case VK_UP:    dy = std::clamp(page.heightPt - box.y1, 0.0, step); break;
+    default: return;
+    }
+    if (dx == 0 && dy == 0) return;
+    RECT before{};
+    const bool hadBefore = GetEditingTextBoxClientRect(&before);
+    const TextBoxEditBounds next{g_pdf.editX1 + dx, g_pdf.editY1 + dy,
+                                 g_pdf.editX2 + dx, g_pdf.editY2 + dy};
+    // Keep automatic layout adjustments out of history. Only an explicit
+    // move records bounds, and repeats update just the final rectangle.
+    if (!FinalizePendingTextEditChange()) return;
+    if (repeat && g_textEditRedo.empty() && !g_textEditUndo.empty() &&
+        g_textEditUndo.back().moveDirection == direction) {
+        g_textEditUndo.back().after.bounds = next;
+    } else {
+        TextEditSnapshot start, end;
+        if (!TryCaptureTextEditSnapshot(&start) || !TryCaptureTextEditSnapshot(&end)) return;
+        end.bounds = next;
+        if (!PushTextEditCommand(start, std::move(end), direction)) return;
+    }
+    g_pdf.editX1 = next.left; g_pdf.editY1 = next.top;
+    g_pdf.editX2 = next.right; g_pdf.editY2 = next.bottom;
+    EnsureEditingTextBoxVisible(hwnd, L"move_text_box", TextBoxRevealIntent::EditCommand);
+    UpdateImeWindowPosition(hwnd, true);
+    InvalidateEditingTextBoxRect(hwnd, hadBefore ? &before : nullptr);
+}
+
 bool UndoTextEdit(HWND hwnd) {
     if (!g_pdf.editingText || !FinalizePendingTextEditChange() || g_textEditUndo.empty()) return false;
     TextEditSnapshot current;
@@ -307,7 +353,7 @@ bool UndoTextEdit(HWND hwnd) {
     } catch (...) {
         return false;
     }
-    if (!RestoreTextEditSnapshot(destination)) {
+    if (!RestoreTextEditSnapshot(destination, command.moveDirection != 0)) {
         g_textEditRedo.pop_back();
         return false;
     }
@@ -340,7 +386,7 @@ bool RedoTextEdit(HWND hwnd) {
     } catch (...) {
         return false;
     }
-    if (!RestoreTextEditSnapshot(destination)) {
+    if (!RestoreTextEditSnapshot(destination, command.moveDirection != 0)) {
         g_textEditUndo.pop_back();
         return false;
     }
@@ -1179,10 +1225,7 @@ static std::wstring DescribePdfId(const clrop::PdfId& id) {
 }
 
 std::wstring BuildMismatchMessage(const clrop::PdfId& fileId, const clrop::PdfId& current) {
-    std::wstring msg = L"注釈ファイルのpdf_idが現在のPDFと一致しません。\n\n";
-    msg += L"他の経路でPDFの内容や注釈が更新されたときにも起こり得ます。\n\n";
-    msg += L"注釈側: " + DescribePdfId(fileId) + L"\n";
-    msg += L"現在のPDF: " + DescribePdfId(current) + L"\n\n";
+    std::wstring msg = localization::Format(L"annotation.load.pdf_id_mismatch", {{L"file", DescribePdfId(fileId)}, {L"current", DescribePdfId(current)}});
     msg += localization::Text(L"dialog.action.load_mismatch_choices");
     return msg;
 }

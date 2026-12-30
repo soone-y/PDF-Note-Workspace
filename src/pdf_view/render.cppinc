@@ -53,15 +53,174 @@ private:
 
 static PdfPaintBackBuffer g_pdfPaintBackBuffer;
 
-void ReleasePdfPaintBackBuffer() { g_pdfPaintBackBuffer.Release(); }
+static PdfPaintBackBuffer g_pdfScrollLayer;
+static pdf_page_paint::ScrollFrame g_pdfScrollFrame;
+
+static void ReleasePdfScrollLayer() {
+    g_pdfScrollLayer.Release();
+    g_pdfScrollFrame.count = 0;
+}
+
+void ReleasePdfPaintBackBuffer() {
+    ReleasePdfScrollLayer();
+    g_pdfPaintBackBuffer.Release();
+}
+
+static bool PaintPdfPageBase(HDC memDC, int index, const pdf_page_paint::Bounds& bounds,
+                             int currentPage, bool filterLowZoomPdf) {
+    const auto& page = g_pdf.pages[static_cast<size_t>(index)];
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bool complete = true;
+    const RECT pageRect = bounds.page;
+    const int destX = pageRect.left, destY = pageRect.top;
+    const int drawW = page.w, drawH = page.h;
+    const int srcW = page.bmpW, srcH = page.bmpH;
+
+    const bool hasDrawableBitmap =
+        !page.pixels.empty() &&
+        srcW > 0 && srcH > 0;
+    if (g_pdf.kind != DocKind::Pdf) ui::FillSolidRect(memDC, pageRect, g_theme.pdfPageBg);
+    if (hasDrawableBitmap && RectVisible(memDC, &pageRect)) {
+        bmi.bmiHeader.biWidth = srcW;
+        bmi.bmiHeader.biHeight = -srcH;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        int oldMode = 0;
+        POINT oldOrg{};
+        bool scaled = (srcW != drawW) || (srcH != drawH);
+        bool useHalftoneStretch = false;
+        if (scaled) {
+            const bool downsampledFullBitmap =
+                !page.bitmapCoarse && srcW > drawW && srcH > drawH;
+            // Keep the coverage of thin strokes when reducing a low-zoom PDF.
+            useHalftoneStretch = filterLowZoomPdf || !downsampledFullBitmap;
+            oldMode = SetStretchBltMode(memDC, useHalftoneStretch ? HALFTONE : COLORONCOLOR);
+            if (useHalftoneStretch) {
+                SetBrushOrgEx(memDC, 0, 0, &oldOrg);
+            }
+        }
+        const int rows = StretchDIBits(memDC, destX, destY, drawW, drawH,
+                      0, 0, srcW, srcH,
+                      page.pixels.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+        if (rows <= 0) complete = false;
+        if (scaled) {
+            if (useHalftoneStretch) {
+                SetBrushOrgEx(memDC, oldOrg.x, oldOrg.y, nullptr);
+            }
+            SetStretchBltMode(memDC, oldMode);
+        }
+    }
+    if (!complete && g_pdf.kind == DocKind::Pdf) return false;
+    ui::FrameSolidRect(memDC, pageRect, 1, g_theme.splitterLine);
+
+    if (index == currentPage) {
+        ui::FrameSolidRect(memDC, bounds.Expanded(pdf_page_paint::frameOffset),
+                           pdf_page_paint::penWidth, g_theme.accent);
+    }
+    return complete;
+}
+
+static void PaintPdfPages(HWND hwnd, HDC target, const RECT& client, const RECT& paint, int currentPage,
+                          const pdf_page_paint::Range& range, bool clipMissing) {
+    const bool filter = g_pdf.kind == DocKind::Pdf && g_pdf.scale < kPdfRenderMinScale && !g_zoomAnimating;
+    const int w = client.right - client.left, h = client.bottom - client.top;
+    // One extra screen bitmap only during scrolling, capped at 32 MiB at 32 bpp.
+    // Leave partial invalidations and custom host backgrounds on the normal path.
+    const bool scrolling = g_pdf.kind == DocKind::Pdf && PdfScrollPaintActive() &&
+        !g_zoomAnimating && !g_pdfHostBackgroundPainter && int64_t(w) * h <= 8 * 1024 * 1024;
+    if (!scrolling) ReleasePdfScrollLayer();
+    pdf_page_paint::ScrollFrame frame;
+    frame.owner = hwnd;
+    frame.client = client;
+    frame.current = currentPage;
+    frame.filter = filter;
+    frame.background = g_theme.pdfBg;
+    frame.paper = g_theme.pdfPageBg;
+    frame.line = g_theme.splitterLine;
+    frame.accent = g_theme.accent;
+    bool cache = scrolling && EqualRect(&client, &paint);
+    // Custom hosts already painted their own background. In the cached
+    // path the layer supplies it, so avoid clearing the entire target first.
+    if (!cache && !g_pdfHostBackgroundPainter) ui::FillSolidRect(target, paint, g_theme.pdfBg);
+    const auto draw = [&](HDC dc, const RECT& area) {
+        bool complete = true;
+        for (size_t i = 0; i < frame.count; ++i) {
+            const auto& entry = frame.pages[i];
+            if (entry.bounds.Intersects(area, entry.index == currentPage))
+                complete &= PaintPdfPageBase(dc, entry.index, entry.bounds, currentPage, filter);
+        }
+        return complete;
+    };
+    const auto redraw = [&] {
+        ui::FillSolidRect(target, paint, g_theme.pdfBg);
+        draw(target, paint);
+    };
+    const size_t end = std::min(range.end, g_pdf.pages.size());
+    for (size_t i = range.first; i < end; ++i) {
+        const auto& page = g_pdf.pages[i];
+        const int index = static_cast<int>(i);
+        const auto bounds = pdf_page_paint::Make(PageClientLeft(index), PageClientTop(index), page.w, page.h);
+        if (!bounds || !bounds->Intersects(paint, index == currentPage)) continue;
+        const bool waiting = pdf_page_paint::WaitingForBitmap(g_pdf.kind == DocKind::Pdf,
+            page.pixels.empty(), page.bmpW, page.bmpH);
+        if (cache && (waiting || !page.displayedBitmapTicket || frame.count == frame.pages.size())) {
+            redraw();
+            cache = false;
+        }
+        // Keep the host background until real pixels arrive. Never infer
+        // readiness from color: an intentionally white PDF page is valid.
+        if (waiting) {
+            const RECT r = bounds->page;
+            if (clipMissing) ExcludeClipRect(target, r.left, r.top, r.right, r.bottom);
+            continue;
+        }
+        if (cache) frame.pages[frame.count++] = {index, *bounds, page.displayedBitmapTicket};
+        else PaintPdfPageBase(target, index, *bounds, currentPage, filter);
+    }
+    if (!cache) return;
+    if (!frame.count) {
+        redraw();
+        return;
+    }
+
+    HDC layer = g_pdfScrollLayer.Acquire(hwnd, target, w, h);
+    const int saved = layer ? SaveDC(layer) : 0;
+    if (!saved) {
+        ReleasePdfScrollLayer();
+        redraw();
+        return;
+    }
+    RECT exposed = client;
+    if (!frame.CopyOverlap(layer, layer, g_pdfScrollFrame, exposed)) exposed = client;
+    bool complete = true;
+    if (!IsRectEmpty(&exposed)) {
+        if (IntersectClipRect(layer, exposed.left, exposed.top, exposed.right, exposed.bottom) == ERROR)
+            complete = false;
+        else {
+            ui::FillSolidRect(layer, exposed, g_theme.pdfBg);
+            complete = draw(layer, exposed);
+        }
+    }
+    if (!RestoreDC(layer, saved) || !complete || !BitBlt(target, 0, 0, w, h, layer, 0, 0, SRCCOPY)) {
+        ReleasePdfScrollLayer();
+        redraw();
+        return;
+    }
+    g_pdfScrollFrame = frame;
+}
 
 // Paints the whole PDF view scene into `memDC` in client coordinates. Drawing
 // is clipped to `paint`; pixels outside it are never shown by the caller.
-static void PaintPdfScene(HWND hwnd, HDC memDC, const RECT& client, const RECT& paint) {
-    ui::FillSolidRect(memDC, paint, g_theme.pdfBg);
+static void PaintPdfScene(HWND hwnd, HDC memDC, const RECT& client, const RECT& paint,
+                          const pdf_page_paint::Range& range) {
+    if (g_pdf.pages.empty() || g_pdfHostBackgroundPainter) ui::FillSolidRect(memDC, paint, g_theme.pdfBg);
+    if (g_pdf.pages.empty()) ReleasePdfScrollLayer();
     if (g_pdfHostBackgroundPainter) g_pdfHostBackgroundPainter(memDC, client);
 
-    const int currentPage = PageAtCurrentView();
+    const int currentPage = range.current >= 0 && !PdfSinglePageModeActive()
+        ? range.current : PageAtCurrentView();
     // A host guide describes that host's state; the main app's shortcuts and
     // page/zoom readout mean nothing there while no document is shown.
     const bool hostGuide = g_pdfEmptyGuideProvider && g_pdf.pages.empty();
@@ -74,74 +233,13 @@ static void PaintPdfScene(HWND hwnd, HDC memDC, const RECT& client, const RECT& 
             g_hUIFont, g_theme);
     } else empty_view_guide::Clear(hwnd, g_pdf.kind == DocKind::None);
     if (!g_pdf.pages.empty()) {
-        const bool filterLowZoomPdf = g_pdf.kind == DocKind::Pdf &&
-            g_pdf.scale < kPdfRenderMinScale && !g_zoomAnimating;
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        for (size_t i = 0; i < g_pdf.pages.size(); ++i) {
-            const auto& page = g_pdf.pages[i];
-            // Keep page bitmap and annotations aligned by using the same rounding strategy.
-            int destX = static_cast<int>(std::round(PageClientLeft(static_cast<int>(i))));
-            int destY = static_cast<int>(std::round(PageClientTop(static_cast<int>(i))));
-            int drawW = page.w;
-            int drawH = page.h;
-            int srcW = page.bmpW;
-            int srcH = page.bmpH;
+        const int savedPages = SaveDC(memDC);
+        PaintPdfPages(hwnd, memDC, client, paint, currentPage, range, savedPages != 0);
 
-            RECT pageRect = { destX, destY, destX + drawW, destY + drawH };
-            RECT visiblePage{};
-            if (!IntersectRect(&visiblePage, &pageRect, &paint)) continue;
-
-            ui::FillSolidRect(memDC, pageRect, g_theme.pdfPageBg);
-            const bool hasDrawableBitmap =
-                !page.pixels.empty() &&
-                srcW > 0 && srcH > 0;
-            if (hasDrawableBitmap) {
-                bmi.bmiHeader.biWidth = srcW;
-                bmi.bmiHeader.biHeight = -srcH;
-                bmi.bmiHeader.biPlanes = 1;
-                bmi.bmiHeader.biBitCount = 32;
-                bmi.bmiHeader.biCompression = BI_RGB;
-                int oldMode = 0;
-                POINT oldOrg{};
-                bool scaled = (srcW != drawW) || (srcH != drawH);
-                bool useHalftoneStretch = false;
-                if (scaled) {
-                    const bool downsampledFullBitmap =
-                        !page.bitmapCoarse && srcW > drawW && srcH > drawH;
-                    // Keep the coverage of thin strokes when reducing a low-zoom PDF.
-                    useHalftoneStretch = filterLowZoomPdf || !downsampledFullBitmap;
-                    oldMode = SetStretchBltMode(memDC, useHalftoneStretch ? HALFTONE : COLORONCOLOR);
-                    if (useHalftoneStretch) {
-                        SetBrushOrgEx(memDC, 0, 0, &oldOrg);
-                    }
-                }
-                StretchDIBits(memDC, destX, destY, drawW, drawH,
-                              0, 0, srcW, srcH,
-                              page.pixels.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
-                if (scaled) {
-                    if (useHalftoneStretch) {
-                        SetBrushOrgEx(memDC, oldOrg.x, oldOrg.y, nullptr);
-                    }
-                    SetStretchBltMode(memDC, oldMode);
-                }
-            }
-            ui::FrameSolidRect(memDC, pageRect, 1, g_theme.splitterLine);
-
-            if (static_cast<int>(i) == currentPage) {
-                const RECT frameRect = {
-                    pageRect.left - 2,
-                    pageRect.top - 2,
-                    pageRect.right + 2,
-                    pageRect.bottom + 2
-                };
-                ui::FrameSolidRect(memDC, frameRect, 3, g_theme.accent);
-            }
-        }
-
-        DrawReadableTextOverlay(memDC, paint);
+        DrawReadableTextOverlay(memDC, paint, range);
         DrawAnnotations(memDC, paint);
         DrawPdfSearchResultMarker(memDC, paint);
+        if (savedPages) RestoreDC(memDC, savedPages);
         DrawInProgress(memDC, paint);
         DrawTextSelection(memDC);
         DrawMagnifierLens(memDC, client);
@@ -174,7 +272,8 @@ static void PaintPdfScene(HWND hwnd, HDC memDC, const RECT& client, const RECT& 
     DrawTextBoxHoverCaret(memDC, paint);
 }
 
-void RenderPdf(HWND hwnd, HDC hdc, const RECT& client, const RECT& paintRequest) {
+void RenderPdf(HWND hwnd, HDC hdc, const RECT& client, const RECT& paintRequest,
+               const pdf_page_paint::Range& range) {
     RECT paint{};
     if (!IntersectRect(&paint, &client, &paintRequest)) return;
     const int cw = paint.right - paint.left;
@@ -189,14 +288,14 @@ void RenderPdf(HWND hwnd, HDC hdc, const RECT& client, const RECT& paintRequest)
         // undrawn bitmap.
         const int saved = SaveDC(hdc);
         IntersectClipRect(hdc, paint.left, paint.top, paint.right, paint.bottom);
-        PaintPdfScene(hwnd, hdc, client, paint);
+        PaintPdfScene(hwnd, hdc, client, paint, range);
         if (saved) RestoreDC(hdc, saved);
         return;
     }
     // Every paint starts from the DC's pristine state, as a new DC would.
     const int saved = SaveDC(memDC);
     IntersectClipRect(memDC, paint.left, paint.top, paint.right, paint.bottom);
-    PaintPdfScene(hwnd, memDC, client, paint);
+    PaintPdfScene(hwnd, memDC, client, paint, range);
     if (saved) RestoreDC(memDC, saved);
     BitBlt(hdc, paint.left, paint.top, cw, ch, memDC, paint.left, paint.top, SRCCOPY);
 }

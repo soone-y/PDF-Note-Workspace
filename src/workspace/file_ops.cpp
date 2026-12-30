@@ -11,6 +11,7 @@
 #include "workspace/workspace_resource_identity.h"
 #include "ui/dialogs/dialogs.h"
 #include "core/app_core.h"
+#include "core/explorer_path.h"
 #include "core/localization.h"
 #include "core/atomic_write.h"
 #include "core/fault_injection.h"

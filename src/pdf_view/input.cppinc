@@ -416,6 +416,9 @@ static bool ResolvePdfCtrlInsertNavKey(HWND hwnd, WPARAM wParam, WPARAM* outNavK
     case 'K':
         *outNavKey = VK_UP;
         return true;
+    case 'L':
+        *outNavKey = VK_RIGHT;
+        return true;
     default:
         return false;
     }
@@ -2795,7 +2798,8 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     ForwardPdfImeNavigationKey(hwnd, navKey);
                     return 0;
                 }
-                wParam = navKey;
+                MoveEditingTextBox(hwnd, navKey, shiftDown ? 5.0 : 1.0, (lParam & (1LL << 30)) != 0);
+                return 0;
             }
         }
         if ((wParam == 'S' || wParam == 's') && (ctrlDown || altDown)) {
@@ -3546,16 +3550,18 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
              !(g_embeddedLinkPreview.page == EmbeddedLinkPageView(g_embeddedLinkPreview.page.index)))) {
             DismissEmbeddedPdfLinkPreview(hwnd);
         }
+        // Include completed page rectangles in this paint, even when a
+        // small unrelated invalidation beat the worker's completion message.
+        ApplyPdfVirtualRenderResults(hwnd);
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
         RECT rc;
         GetClientRect(hwnd, &rc);
         RECT paintRc = ps.rcPaint;
-        ApplyPdfVirtualRenderResults(nullptr);
         // Keep heavyweight page resources inside the virtualized visible/near-visible window.
-        UpdatePdfVirtualScrollCaches(hwnd, PdfVirtualUpdateMode::Paint);
+        const auto update = UpdatePdfVirtualScrollCaches(hwnd, PdfVirtualUpdateMode::Paint);
         BeginPdfPaintFailureTracking();
-        RenderPdf(hwnd, hdc, rc, paintRc);
+        RenderPdf(hwnd, hdc, rc, paintRc, update.paintRange);
         PaintEmbeddedPdfLinkPreview(hwnd, hdc);
         EndPaint(hwnd, &ps);
         FlushPdfPaintFailureNotices(hwnd);

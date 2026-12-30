@@ -1,0 +1,32 @@
+diff --git a/sw/source/core/layout/paintfrm.cxx b/sw/source/core/layout/paintfrm.cxx
+--- a/sw/source/core/layout/paintfrm.cxx
++++ b/sw/source/core/layout/paintfrm.cxx
+@@ -35,6 +35,8 @@
+ #include <svx/svdouno.hxx>
+ #include <drawdoc.hxx>
+ #include <tgrditem.hxx>
++#include <paratr.hxx>
++#include <editeng/pgrditem.hxx>
+ #include <calbck.hxx>
+ #include <fmtsrnd.hxx>
+ #include <fmtclds.hxx>
+@@ -7045,6 +7047,19 @@
+                     constexpr SwTwips nOutset = 30; // 1.5 pt
+                     aRect.AddLeft(-nOutset);
+                     aRect.AddRight(nOutset);
++
++                    // Word leaves a narrow strip of leading above the first
++                    // shaded grid line. Keep adjoining shaded paragraphs solid.
++                    const auto* pText = static_cast<const SwTextFrame*>(this);
++                    if (IsInDocBody() && !pText->IsFollow() && GetAttrSet()->GetParaGrid().GetValue()
++                        && (!GetPrev() || !lcl_compareFillAttributes(
++                            GetPrev()->getSdrAllFillAttributesHelper(), getSdrAllFillAttributesHelper())))
++                    {
++                        const SwTextGridItem* pGrid = GetGridItem(pPage);
++                        if (pGrid && !pGrid->GetRubyHeight() && aRect.Height() >= pGrid->GetBaseHeight())
++                            aRect.Top(aRect.Top() + std::min<SwTwips>(nOutset / 2,
++                                                                     pGrid->GetBaseHeight() / 16));
++                    }
+                 }
+             }
+             aRect.Intersection( rRect );

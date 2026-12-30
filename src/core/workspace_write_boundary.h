@@ -6,8 +6,11 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <vector>
 
 // Writes into a workspace must stay inside it. A reparse point (junction,
 // symbolic link, mount point) placed inside the workspace could otherwise send
@@ -22,15 +25,38 @@
 // when the caller does not pass a root.
 namespace workspace_write_boundary {
 
+[[nodiscard]] inline std::wstring WithoutExtendedPrefix(const std::filesystem::path& path) {
+    std::wstring raw = path.wstring();
+    std::replace(raw.begin(), raw.end(), L'/', L'\\');
+    if (raw.rfind(L"\\\\?\\", 0) == 0) raw.erase(0, 4);
+    return raw;
+}
+
+// The place Windows would write to, or nullopt when it cannot be judged as a
+// drive path. "." and ".." are resolved first, as Windows does; otherwise
+// "root\\x\\..\\link\\a" would look like a path outside the workspace.
+[[nodiscard]] inline std::optional<std::filesystem::path> ResolvedLocalPath(const std::filesystem::path& path) {
+    return identity_path_scope::LocalPath(
+        std::filesystem::path(WithoutExtendedPrefix(path)).lexically_normal().wstring());
+}
+
+[[nodiscard]] inline bool HasDriveRoot(const std::filesystem::path& path) {
+    const auto raw = WithoutExtendedPrefix(path);
+    return raw.size() >= 3 && raw[1] == L':' && raw[2] == L'\\';
+}
+
 // True when target is not inside root, or when no existing component of
 // target below root is a reparse point. False also when a component cannot be
-// inspected for any reason other than not existing yet.
+// inspected for any reason other than not existing yet, or when a drive path
+// has a form that cannot be compared with root (such as "file:stream").
+// Modelled in tests/lean/PdfNote/WriteBoundary.lean.
 [[nodiscard]] inline bool NoReparseBelowRoot(const std::filesystem::path& root,
                                              const std::filesystem::path& target) {
     if (root.empty() || target.empty()) return true;
-    const auto localRoot = identity_path_scope::LocalPath(root.wstring());
-    const auto localTarget = identity_path_scope::LocalPath(target.wstring());
-    if (!localRoot || !localTarget) return true;
+    const auto localRoot = ResolvedLocalPath(root);
+    const auto localTarget = ResolvedLocalPath(target);
+    if (!localRoot) return true;
+    if (!localTarget) return !HasDriveRoot(target);
     if (!identity_path_scope::Below(*localTarget, *localRoot) || *localTarget == *localRoot) return true;
     auto cursor = *localRoot;
     for (const auto& part : localTarget->lexically_relative(*localRoot)) {
@@ -52,6 +78,22 @@ namespace workspace_write_boundary {
         if (cursor.parent_path() == cursor) break;
     }
     return {};
+}
+
+// True when target lies strictly below one of the roots the user chose (the
+// workspace or a registered external folder) and is not reached through a
+// reparse point below it. Folders the app creates on its own need this:
+// unlike NoReparseBelowRoot, a place outside every root is refused.
+[[nodiscard]] inline bool IsBelowChosenRoot(const std::vector<std::filesystem::path>& roots,
+                                            const std::filesystem::path& target) {
+    const auto localTarget = ResolvedLocalPath(target);
+    if (!localTarget) return false;
+    for (const auto& root : roots) {
+        const auto localRoot = ResolvedLocalPath(root);
+        if (localRoot && identity_path_scope::Below(*localTarget, *localRoot) &&
+            NoReparseBelowRoot(root, target)) return true;
+    }
+    return false;
 }
 
 // Checks the destination and the temporary and quarantine folders a confirmed

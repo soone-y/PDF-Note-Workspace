@@ -2,6 +2,8 @@
 // Painting the view, the paint back buffer and scrollbar tracking. Built as its own translation unit; the body
 // stays in render.cppinc.
 #include "pdf_view/pdf_view_internal.h"
+#include "pdf_view/page_paint.h"
+#include "pdf_view/scroll_frame.h"
 #include "core/workspace_layout.h"
 #include "core/ui_automation_build.h"
 #include "pdf_view/render_queue_policy.h"

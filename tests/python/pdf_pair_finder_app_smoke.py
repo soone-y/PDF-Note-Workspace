@@ -9,7 +9,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
 import uuid
 import readonly_viewer_next_app_smoke as ui
 
@@ -99,6 +98,14 @@ def main():
     startup = subprocess.STARTUPINFO(); startup.dwFlags = subprocess.STARTF_USESHOWWINDOW; startup.wShowWindow = 4
     process = subprocess.Popen([str(runtime / main_exe.name)], cwd=runtime, startupinfo=startup)
     remote_process = remote = None; tool = preview = window = None
+    def close_tool():
+        nonlocal tool
+        ui.require(find('PdfNotePairFinderWindow', process.pid) == tool, 'owned finder before close')
+        ui.require(ui.u.PostMessageW(tool, 0x0010, 0, 0), 'request finder close')
+        ui.wait_for(lambda: not find('PdfNotePairFinderWindow', process.pid), 'tool closes')
+        ui.require(process.poll() is None, 'main app stays open after finder closes')
+        tool = None
+
     evidence = []
     try:
         ui.wait_for(lambda: find('PdfWorkspaceMainWnd', process.pid), 'owned main application')
@@ -168,7 +175,7 @@ def main():
         ui.u.PostMessageW(preview, 0x0010, 0, 0); ui.wait_for(lambda: not find('PdfReadonlyPairPreviewWindow'), 'preview closes'); preview = None
         ui.require(viewer_settings == {path.name: path.read_bytes() for path in runtime.glob('readonly*.json')},
                    'candidate preview does not persist normal viewer settings')
-        ui.u.PostMessageW(tool, 0x0010, 0, 0); ui.wait_for(lambda: not find('PdfNotePairFinderWindow', process.pid), 'tool closes'); tool = None
+        close_tool()
         tool = open_tool(3333)
         ui.require(ui.u.IsWindowEnabled(ui.u.GetDlgItem(tool, 4605)), 'CLROP-focused mode has a separate source input')
         ui.set_text(ui.u.GetDlgItem(tool, 4605), str(focused))
@@ -188,12 +195,14 @@ def main():
         ui.require(ui.send(ui.u.GetDlgItem(tool, 4611), 0x1004) == 0 and
                    not ui.u.IsWindowEnabled(ui.u.GetDlgItem(tool, 4609)), 'editing conditions invalidates stale result actions')
         evidence.append('changed-conditions-discard-old-results')
+        close_tool()
         for path, digest in before.items(): ui.require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, 'scan and preview preserve input bytes')
     finally:
         if remote and remote_process: kernel.VirtualFreeEx(remote_process, remote, 0, 0x8000)
         if remote_process: kernel.CloseHandle(remote_process)
         if preview: ui.u.PostMessageW(preview, 0x0010, 0, 0)
-        if tool: ui.u.PostMessageW(tool, 0x0010, 0, 0); time.sleep(0.3)
+        if tool and find('PdfNotePairFinderWindow', process.pid) == tool:
+            ui.u.PostMessageW(tool, 0x0010, 0, 0)
         if window and process.poll() is None: ui.u.PostMessageW(window, 0x0010, 0, 0)
         try: process.wait(timeout=15)
         except subprocess.TimeoutExpired: process.terminate(); process.wait(timeout=5); raise RuntimeError('Owned application failed to close')

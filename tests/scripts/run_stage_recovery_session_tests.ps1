@@ -76,15 +76,22 @@ try {
     [System.IO.Directory]::Delete($recoveryDir)
     if(Test-Path -LiteralPath $recoveryDir){throw 'Recovery junction fixture was not removed.'}
     $recoveryDirectoryBoundary='recovery-directory-preflight'
-    $log=Run-Host '--app-selftest'
+    $name=(Run-Host '--review-lock-name').Trim()
+    if($name -cnotmatch '^Global\\PdfNoteRecovery_[0-9a-fA-F]+$'){throw 'Unexpected review mutex name'}
+    $mutex=[System.Threading.Mutex]::new($false,$name)
+    try {
+        if(!$mutex.WaitOne(0)){throw 'Cannot reserve test review'}
+        try {$log=Run-Host '--review-busy'} finally {$mutex.ReleaseMutex()}
+    } finally {$mutex.Dispose()}
+    $log+=Run-Host '--app-selftest'
     $required=@('annotation_conflict','note_conflict','annotation_changed','note_changed','truncated_journal','missing_journal','pdf_mismatch','write_locked','commit_failed','annotation_missing','note_missing','pdf_missing','note_external_conflict')
     $actual=@([regex]::Matches($log,'(?m)^PASS app-session (\w+)\r?$') | ForEach-Object {$_.Groups[1].Value})
     if($actual.Count -ne 13 -or (Compare-Object ($required | Sort-Object) ($actual | Sort-Object))){throw 'Required recovery session case set is incomplete.'}
-    $boundaries=@('commit-retry','commit-failed-rescue','published-pdf-stage','empty-pdf-rescue','unreadable-metadata','standalone-note-write')
+    $boundaries=@('commit-retry','commit-failed-rescue','published-pdf-stage','empty-pdf-rescue','unreadable-metadata','standalone-note-write','candidate-commit','recovery-target','candidate-redundancy','legacy-pin','older-app-edit','candidate-number','stale-session','concurrent-process','external-removal')
     foreach($boundary in $boundaries){if($log -notmatch ('(?m)^PASS app-boundary '+[regex]::Escape($boundary)+'\r?$')){throw "Required recovery boundary missing: $boundary"}}
     $after=@(Snapshot)
     if(($before | ConvertTo-Json -Compress) -cne ($after | ConvertTo-Json -Compress)){throw 'Recovery test inputs changed during verification; rerun.'}
     $receipt=@{format='stage-recovery-session-v1';locale=$Locale;cases=$actual;boundaries=($boundaries+@($recoveryDirectoryBoundary));inputs=$after;exeSha256=(Get-FileHash -LiteralPath $exe).Hash;uiVerified=$false}
     [System.IO.File]::WriteAllText((Join-Path $runRoot 'result.json'),($receipt | ConvertTo-Json -Depth 6),$utf8)
-    Write-Host "PASS: 13 production recovery sessions and 7 boundaries ($Locale). Evidence: $runRoot"
+    Write-Host "PASS: 13 production recovery sessions and 16 boundaries ($Locale). Evidence: $runRoot"
 } finally {Pop-Location}

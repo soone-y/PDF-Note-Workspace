@@ -128,7 +128,7 @@
     SendMessageW(g_hPdfView, WM_LBUTTONUP, 0, point);
     if (!g_pdf.editingText) return fail(L"Clicking the image did not start text entry.");
     for (wchar_t ch : std::wstring_view(L"image note")) {
-        SendMessageW(g_hPdfView, WM_CHAR, ch, 1);
+        if (!SendPdfTextboxProbeChar(ch, nullptr, error)) return false;
     }
     CommitActiveTextEditing(true);
     SetFocus(g_hPdfView);
@@ -336,7 +336,7 @@ bool RunUiAutomationAnnotationShortcutScenario(HWND owner, std::wstring* error) 
         if (reverse) keys[VK_SHIFT] = keys[VK_LSHIFT] = 0x80;
         if (!SetKeyboardState(keys.data())) return false;
         MSG key{};
-        key.hwnd = g_hPdfView;
+        key.hwnd = GetFocus();
         key.message = WM_KEYDOWN;
         key.wParam = digit;
         key.lParam = 1;
@@ -401,6 +401,11 @@ bool RunUiAutomationAnnotationShortcutScenario(HWND owner, std::wstring* error) 
             return fail(L"Marker shortcut did not select then advance.");
         }
         const auto nextMarker = g_toolMode;
+        SetFocus(g_hNoteEdit);
+        if (!g_hNoteEdit || GetFocus() != g_hNoteEdit || !pressDigit('5', true) ||
+            GetFocus() != g_hPdfView || g_toolMode != nextMarker) {
+            return fail(L"Returning from the note reset or cycled the current marker detail.");
+        }
         if (!pressDigit('5', false) || g_toolMode == nextMarker ||
             !pressDigit('5', true) || g_toolMode != nextMarker ||
             !pressDigit('5', true) || g_toolMode != ToolMode::MarkerText) {
@@ -412,9 +417,23 @@ bool RunUiAutomationAnnotationShortcutScenario(HWND owner, std::wstring* error) 
             !pressDigit('5', false) || g_toolMode != ToolMode::MarkerText) {
             return fail(L"Returning to the rotated marker via the toolbar resumed an old shortcut.");
         }
-        if (!pressDigit('0', true) || g_toolMode != ToolMode::Eraser) {
+        SetFocus(g_hNoteEdit);
+        if (GetFocus() != g_hNoteEdit || !pressDigit('0', true) || g_toolMode != ToolMode::Eraser ||
+            GetFocus() != g_hPdfView) {
             return fail(L"Ctrl+Shift+0 did not select the eraser.");
         }
+        SetFocus(g_hNoteEdit);
+        if (GetFocus() != g_hNoteEdit || !pressDigit('8', false) || GetFocus() != g_hPdfView) {
+            return fail(L"Ctrl+8 did not select the line group from the note.");
+        }
+        const auto selectedLine = g_shapeDetail;
+        SetFocus(g_hNoteEdit);
+        if (GetFocus() != g_hNoteEdit || !pressDigit('8', false) || GetFocus() != g_hPdfView ||
+            g_shapeDetail != selectedLine || !pressDigit('8', false) || g_shapeDetail == selectedLine ||
+            !pressDigit('8', true) || g_shapeDetail != selectedLine) {
+            return fail(L"Line details must cycle only after focus returns to the PDF.");
+        }
+        AppendUiAutomationTrace(L"annotation_shortcuts:note_focus_ok");
         const auto selectKey = chord('1', AnnotToolShortcutTargetKind::Detail, ToolMode::Select);
         DispatchAnnotToolShortcutForAutomation(owner, selectKey);
         DispatchAnnotToolShortcutForAutomation(owner, selectKey);

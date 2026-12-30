@@ -466,7 +466,8 @@ NoteInfluenceScope ResolveNoteInfluenceScope(const NoteTextModel& source,
         return unknown;
     }
 
-    const std::wstring_view removed = source.raw.substr(edit.start.value, edit.deleted_len);
+    // View the source itself: std::wstring::substr would return a temporary.
+    const auto removed = std::wstring_view(source.raw).substr(edit.start.value, edit.deleted_len);
     if (ContainsPotentialMarkup(removed) || ContainsPotentialMarkup(edit.inserted_text)) {
         return unknown;
     }
@@ -627,7 +628,7 @@ NoteInfluenceScope ResolveNoteInfluenceContinuationScope(
         return unknown;
     }
 
-    const std::wstring_view removed = source.raw.substr(edit.start.value, edit.deleted_len);
+    const auto removed = std::wstring_view(source.raw).substr(edit.start.value, edit.deleted_len);
     if (ContainsPotentialMarkup(removed) || ContainsPotentialMarkup(edit.inserted_text)) {
         return unknown;
     }

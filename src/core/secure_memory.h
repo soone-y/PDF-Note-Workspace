@@ -52,11 +52,13 @@ private:
     std::wstring* value_ = nullptr;
 };
 
+// For a local optional that outlives this guard. Wipe the bytes but leave
+// destruction to the optional itself, even when the string is empty.
 class SecureOptionalStringScope final {
 public:
     explicit SecureOptionalStringScope(std::optional<std::string>* value) noexcept : value_(value) {}
     ~SecureOptionalStringScope() {
-        if (value_) SecureResetOptionalString(*value_);
+        if (value_ && value_->has_value()) SecureClearString(**value_);
     }
     SecureOptionalStringScope(const SecureOptionalStringScope&) = delete;
     SecureOptionalStringScope& operator=(const SecureOptionalStringScope&) = delete;

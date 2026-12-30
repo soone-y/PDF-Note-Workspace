@@ -1,0 +1,37 @@
+diff --git a/sw/source/core/text/guess.cxx b/sw/source/core/text/guess.cxx
+--- a/sw/source/core/text/guess.cxx
++++ b/sw/source/core/text/guess.cxx
+@@ -173,7 +173,32 @@
+     }
+
+     const SwTwips nAccepted = 30 * nPunctuation * nGap / nCount;
+-    return std::min({ nCompressible, nAccepted, nEm - 1 }) - nCompressed;
++    // Adjacent marks share side bearings. Count pairs that come into
++    // reach as the break moves, without looking beyond this text run.
++    if (nEm <= 0)
++        return -nCompressed;
++    sal_Int64 nPairs = 0;
++    bool bOpening = false;
++    for (TextFrameIndex i = nStart; i + TextFrameIndex(1) < nIdx + nMaxLen
++         && sal_Int32(i - nCut) < nPairs / nEm && nPairs < nCompressible; ++i)
++    {
++        const auto a = rInf.GetChar(i);
++        const auto b = rInf.GetChar(i + TextFrameIndex(1));
++        if (IsClosingPunctuation(a) && IsCompressiblePunctuation(b)
++            && b != 0x30FB && b != 0xFF1A && b != 0xFF1B)
++        {
++            const bool bClosing = IsClosingPunctuation(b);
++            bOpening |= !bClosing;
++            nPairs += bClosing ? nEm / 2 : nEm * 2 / 3;
++        }
++    }
++    // A closing mark followed by an opening bracket can share the gap
++    // from both sides. Limit further justification to the next full cell.
++    const SwTwips nOrdinary = std::min(nAccepted, nEm - 1);
++    if (bOpening && nPairs % nEm && nOrdinary > 0)
++        nPairs += std::min<sal_Int64>(nOrdinary, nEm - nPairs % nEm);
++    const sal_Int64 nAllowed = std::max<sal_Int64>(nPairs, nOrdinary);
++    return static_cast<SwTwips>(std::min<sal_Int64>(nCompressible, nAllowed)) - nCompressed;
+ }
+
+ }

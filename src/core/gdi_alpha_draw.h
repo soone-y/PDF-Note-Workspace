@@ -1,4 +1,5 @@
 #pragma once
+#include "core/gdi_polyline.h"
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -58,8 +59,8 @@ inline void FillRectAlpha(HDC hdc, const RECT& r, COLORREF color, BYTE alpha) {
 
 inline std::vector<POINT> BuildWavePointsPx(const POINT& p1, const POINT& p2, double amplitude, double wavelength) {
     std::vector<POINT> pts;
-    double dx = static_cast<double>(p2.x - p1.x);
-    double dy = static_cast<double>(p2.y - p1.y);
+    double dx = static_cast<double>(p2.x) - p1.x;
+    double dy = static_cast<double>(p2.y) - p1.y;
     double len = std::hypot(dx, dy);
     if (len < 1e-3) {
         pts.push_back(p1);
@@ -72,7 +73,9 @@ inline std::vector<POINT> BuildWavePointsPx(const POINT& p1, const POINT& p2, do
     double ny = ux;
     double wl = std::max(4.0, wavelength);
     double amp = std::max(1.0, amplitude);
-    int steps = static_cast<int>(std::max(2.0, std::ceil(len / (wl / 4.0))));
+    // Far beyond any page even at the largest zoom; only damaged coordinates reach it.
+    constexpr double kMaxSteps = 65536.0;
+    int steps = static_cast<int>(std::clamp(std::ceil(len / (wl / 4.0)), 2.0, kMaxSteps));
     pts.reserve(static_cast<size_t>(steps) + 1);
     constexpr double kPi = 3.14159265358979323846;
     for (int i = 0; i <= steps; ++i) {
@@ -100,13 +103,13 @@ inline void DrawStrokeAlphaPx(HDC hdc, const std::vector<POINT>& pts, int penW, 
         maxY = std::max<LONG>(maxY, p.y);
     }
     int margin = penW / 2 + 2;
-    // A dashed arrow can span several pages. Bound the shared mask by
+    // A stroke can span several pages. Bound the shared mask by
     // the visible page, while keeping segment endpoints in the same basis.
     long long left = static_cast<long long>(minX) - margin;
     long long top = static_cast<long long>(minY) - margin;
     long long right = static_cast<long long>(maxX) + margin + 1;
     long long bottom = static_cast<long long>(maxY) + margin + 1;
-    if (layout == StrokeLayout::Segments) {
+    {
         RECT clip{};
         const int region = GetClipBox(hdc, &clip);
         if (region <= NULLREGION) return;
@@ -147,7 +150,7 @@ inline void DrawStrokeAlphaPx(HDC hdc, const std::vector<POINT>& pts, int penW, 
     if (layout == StrokeLayout::Segments) {
         for (size_t i = 0; i + 1 < local.size(); i += 2) Polyline(mem, local.data() + i, 2);
     } else {
-        Polyline(mem, local.data(), static_cast<int>(local.size()));
+        gdi_polyline::Draw(mem, local.data(), local.size());
     }
     GdiFlush(); // Finish writing the DIB before reading its mask on the CPU.
     SelectObject(mem, oldPen);

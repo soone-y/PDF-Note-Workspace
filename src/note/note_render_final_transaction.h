@@ -42,6 +42,19 @@ public:
         const NoteRenderLayoutKey& layout_key,
         NoteRenderFinalMeasuredFrame* out) const noexcept = 0;
 
+    // Same result as Measure. `previous` was measured by an equivalent
+    // provider under the same layout key, so a provider may copy the geometry
+    // of rows whose text and structure did not change instead of measuring
+    // the whole note again for every keystroke.
+    [[nodiscard]] virtual bool MeasureReusing(
+        const NoteRenderFinalPublication& previous,
+        const NoteRenderSourcePlan& source_plan,
+        const NoteRenderLayoutKey& layout_key,
+        NoteRenderFinalMeasuredFrame* out) const noexcept {
+        (void)previous;
+        return Measure(source_plan, layout_key, out);
+    }
+
     [[nodiscard]] virtual bool MeasureReplacement(
         const NoteRenderSourcePlan& source_plan,
         const NoteRenderLayoutKey& layout_key,
@@ -79,13 +92,16 @@ enum class NoteRenderFinalCompleteBuildResult {
 // failure, so callers cannot turn a partial build into a migration path.
 // The Win32 adapter uses this pure core only through its atomic publication
 // boundary; no legacy renderer can observe an individual child candidate.
+// `measured_previous` is optional and only saves measurement: the caller
+// passes it when that publication used equivalent measurement options.
 class NoteRenderFinalTransaction final {
 public:
     [[nodiscard]] static NoteRenderFinalCompleteBuildResult BuildComplete(
         const NoteTextCore& textCore,
         const NoteRenderFinalCompleteBuildInput& input,
         const NoteRenderFinalMeasurementProvider& measurement_provider,
-        std::shared_ptr<const NoteRenderFinalPublication>* out) noexcept;
+        std::shared_ptr<const NoteRenderFinalPublication>* out,
+        const NoteRenderFinalPublication* measured_previous = nullptr) noexcept;
 
     // Replaces a marker-free plain-text row only when the previous complete
     // publication carries the exact checkpoint lineage. Syntax, source plan,

@@ -100,8 +100,8 @@ static std::wstring ExperimentalExportDialogTitle(const std::wstring& base) {
 static void WarnExportOverwriteOriginal(HWND owner, bool isPdf) {
     ShowFileOutputSoftNotice(
         owner,
-        isPdf ? L"元のPDFファイルには上書きできません。別名で保存してください。"
-              : L"元のノートファイルには上書きできません。別名で保存してください。",
+        isPdf ? localization::Text(L"export.overwrite_original.pdf")
+              : localization::Text(L"export.overwrite_original.note"),
         SoftNoticeKind::Warning);
 }
 
@@ -463,7 +463,7 @@ static bool SavePngWic(const std::wstring& path, const uint8_t* bgra,
         stream->Release();
         factory->Release();
         removeTemp();
-        if (err) *err = L"Failed to open output file.";
+        if (err) *err = localization::Text(L"export.error.open_output");
         return false;
     }
     IWICBitmapEncoder* encoder = nullptr;
@@ -532,9 +532,20 @@ static bool SavePngWic(const std::wstring& path, const uint8_t* bgra,
         if (err) *err = L"WIC PNG encoding commit failed.";
         return false;
     }
+    // WIC leaves the data in the file cache. Commit it before the old PNG goes.
+    const HANDLE written = CreateFileW(ToExtendedWin32PathIfAbsoluteLocal(tmp).c_str(), GENERIC_WRITE, 0,
+                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const bool flushed = written != INVALID_HANDLE_VALUE && FlushFileBuffers(written) != FALSE;
+    const DWORD flushError = flushed ? ERROR_SUCCESS : GetLastError();
+    if (written != INVALID_HANDLE_VALUE) CloseHandle(written);
+    if (!flushed) {
+        removeTemp();
+        if (err) *err = atomic_write::Win32ErrorMessage(flushError);
+        return false;
+    }
     std::wstring replaceErr;
     if (!atomic_write::AtomicReplaceFile(dest, tmp, dest.parent_path(), &replaceErr)) {
-        if (err) *err = replaceErr.empty() ? L"Failed to replace PNG output file." : replaceErr;
+        if (err) *err = replaceErr.empty() ? localization::Text(L"export.error.replace_png") : replaceErr;
         return false;
     }
     return true;
@@ -2602,14 +2613,14 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
     std::filesystem::path dest(outPath);
     write_checks::NormalOperation observation(g_workspaceRoot, dest);
     if (dest.empty()) {
-        if (err) *err = L"Invalid output path.";
+        if (err) *err = localization::Text(L"export.error.invalid_path");
         return false;
     }
     if (!dest.parent_path().empty()) {
         std::error_code ec;
         std::filesystem::create_directories(dest.parent_path(), ec);
         if (ec) {
-            if (err) *err = L"Failed to create output folder: " + dest.parent_path().wstring();
+            if (err) *err = localization::Text(L"export.error.create_folder") + dest.parent_path().wstring();
             return false;
         }
     }
@@ -2618,7 +2629,7 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
     std::wstring tmpErr;
     HANDLE hFile = INVALID_HANDLE_VALUE;
     if (!atomic_write::CreateUniqueTempFile(dest, /*preferredTempDir=*/dest.parent_path(), &tmp, &hFile, &tmpErr)) {
-        if (err) *err = tmpErr.empty() ? L"Failed to create temp file." : tmpErr;
+        if (err) *err = tmpErr.empty() ? localization::Text(L"export.error.create_temp") : tmpErr;
         return false;
     }
 
@@ -2643,13 +2654,13 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
         ok = false;
         if (err) {
             DWORD e = GetLastError();
-            *err = L"Failed to flush temp output file (" + std::to_wstring(e) + L") " +
+            *err = localization::Text(L"export.error.flush_temp") + std::to_wstring(e) + L") " +
                    atomic_write::Win32ErrorMessage(e);
         }
     }
     CloseHandle(hFile);
     if (!ok) {
-        if (err && err->empty()) *err = L"Failed to save PDF.";
+        if (err && err->empty()) *err = localization::Text(L"export.error.save_pdf");
         std::error_code rmec;
         std::filesystem::remove(tmp, rmec);
         return false;
@@ -2669,7 +2680,7 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
         if (verifyFile == INVALID_HANDLE_VALUE) {
             if (err) {
                 DWORD e = GetLastError();
-                *err = std::wstring(label) + L" の検証用オープンに失敗しました。(" +
+                *err = std::wstring(label) + localization::Text(L"export.error.verify_open") +
                        std::to_wstring(e) + L") " + atomic_write::Win32ErrorMessage(e);
             }
             return false;
@@ -2678,7 +2689,7 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
         if (!GetFileSizeEx(verifyFile, &verifySize) || verifySize.QuadPart <= 0 ||
             verifySize.QuadPart >
                 static_cast<LONGLONG>(std::numeric_limits<unsigned long>::max())) {
-            if (err) *err = std::wstring(label) + L" の検証サイズが不正です。";
+            if (err) *err = std::wstring(label) + localization::Text(L"export.error.verify_size");
             CloseHandle(verifyFile);
             return false;
         }
@@ -2689,7 +2700,7 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
         std::lock_guard<std::recursive_mutex> pdfiumLock(g_pdfiumMutex);
         FPDF_DOCUMENT verifyDoc = FPDF_LoadCustomDocument(&access, nullptr);
         if (!verifyDoc) {
-            if (err) *err = std::wstring(label) + L" のPDF再読み込み検証に失敗しました。";
+            if (err) *err = std::wstring(label) + localization::Text(L"export.error.verify_reload");
             CloseHandle(verifyFile);
             return false;
         }
@@ -2697,7 +2708,7 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
         const int actualPageCount = FPDF_GetPageCount(verifyDoc);
         if (actualPageCount != expectedPageCount) {
             if (err) {
-                *err = std::wstring(label) + L" のページ数検証に失敗しました。";
+                *err = std::wstring(label) + localization::Text(L"export.error.verify_pages");
             }
             FPDF_CloseDocument(verifyDoc);
             CloseHandle(verifyFile);
@@ -2710,7 +2721,7 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
         }
         FPDF_PAGE verifyPage = FPDF_LoadPage(verifyDoc, 0);
         if (!verifyPage) {
-            if (err) *err = std::wstring(label) + L" の先頭ページ検証に失敗しました。";
+            if (err) *err = std::wstring(label) + localization::Text(L"export.error.verify_first_page");
             FPDF_CloseDocument(verifyDoc);
             CloseHandle(verifyFile);
             return false;
@@ -2720,7 +2731,7 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
         CloseHandle(verifyFile);
         return true;
     };
-    if (!validatePdfFile(tmp, L"一時出力")) {
+    if (!validatePdfFile(tmp, localization::Text(L"export.error.temporary_output").c_str())) {
         std::error_code rmec;
         std::filesystem::remove(tmp, rmec);
         return false;
@@ -2728,7 +2739,7 @@ static bool SavePdfDocument(FPDF_DOCUMENT doc, const std::wstring& outPath, std:
 
     std::wstring repErr;
     if (!atomic_write::AtomicReplaceFile(dest, tmp, /*quarantineDir=*/dest.parent_path(), &repErr)) {
-        if (err) *err = repErr.empty() ? L"Failed to replace output file." : repErr;
+        if (err) *err = repErr.empty() ? localization::Text(L"export.error.replace_output") : repErr;
         return false;
     }
     observation.Success();
@@ -2907,7 +2918,7 @@ static bool ExportPdfDocumentWithParts(const std::vector<PdfExportDocument>& doc
     for (const auto& part : parts) {
         if (part.pages.empty() || !IsValidPdfExportScale(part.exportScale) ||
             part.pages.size() > static_cast<size_t>(std::numeric_limits<int>::max()) - totalPages) {
-            if (err) *err = L"Invalid PDF export segment.";
+            if (err) *err = localization::Text(L"export.error.invalid_segment");
             return false;
         }
         totalPages += part.pages.size();
@@ -2918,7 +2929,7 @@ static bool ExportPdfDocumentWithParts(const std::vector<PdfExportDocument>& doc
         std::lock_guard<std::recursive_mutex> pdfiumLock(g_pdfiumMutex);
         dest = pdf_annotation_export::CreateDocument();
         if (!dest) {
-            if (err) *err = L"Failed to create PDF.";
+            if (err) *err = localization::Text(L"export.error.create_pdf");
             return false;
         }
         int destIndex = 0;
@@ -2950,7 +2961,7 @@ static bool ExportPdfDocumentWithParts(const std::vector<PdfExportDocument>& doc
                 }
                 std::string range = std::to_string(spec.pageIndex + 1);
                 if (!FPDF_ImportPages(dest, srcDoc, range.c_str(), destIndex)) {
-                    if (err) *err = L"Failed to import page.";
+                    if (err) *err = localization::Text(L"export.error.import_page");
                     ClosePdfTextFonts(fontCache);
                     FPDF_CloseDocument(dest);
                     return false;
@@ -2971,7 +2982,7 @@ static bool ExportPdfDocumentWithParts(const std::vector<PdfExportDocument>& doc
                             return false;
                         }
                         if (!ScalePdfPageInPlace(page, exportScale)) {
-                            if (err) *err = L"Failed to scale PDF page.";
+                            if (err) *err = localization::Text(L"export.error.scale_page");
                             ClosePdfTextFonts(fontCache);
                             FPDF_ClosePage(page);
                             FPDF_CloseDocument(dest);
@@ -3014,7 +3025,7 @@ static bool ExportPdfDocumentWithParts(const std::vector<PdfExportDocument>& doc
                     }
                     if (dirty) {
                         if (!FPDFPage_GenerateContent(page)) {
-                            if (err) *err = L"Failed to generate output page content.";
+                            if (err) *err = localization::Text(L"export.error.generate_page");
                             ClosePdfTextFonts(fontCache);
                             FPDF_ClosePage(page);
                             FPDF_CloseDocument(dest);
@@ -3024,7 +3035,7 @@ static bool ExportPdfDocumentWithParts(const std::vector<PdfExportDocument>& doc
                     FPDF_ClosePage(page);
                 }
                 else {
-                    if (err) *err = L"Failed to load output page.";
+                    if (err) *err = localization::Text(L"export.error.load_page");
                     ClosePdfTextFonts(fontCache);
                     FPDF_CloseDocument(dest);
                     return false;

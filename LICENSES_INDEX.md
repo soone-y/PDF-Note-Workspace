@@ -23,7 +23,7 @@ release パッケージを受け取った利用者は、`docs/` と `licenses/` 
 | ライセンス索引 | 同梱しない（公開リポジトリと文書ポータルで参照） | `LICENSES_INDEX.md` | 配布物と license 文書の対応表 |
 | 第三者通知 | `docs/legal/THIRD_PARTY_NOTICES.md`（release 言語版） | `THIRD_PARTY_NOTICES.md` | 第三者コンポーネントの一覧と扱い |
 | PDFium パッケージ | `licenses/pdfium/LICENSE` | `third_party/pdfium/LICENSE` | PDFium 配布パッケージ自体の MIT 系ライセンス |
-| PDFium 本体・依存 | `licenses/pdfium/` | `third_party/pdfium/licenses/*.txt`, `*.md`, `*.ijg` | PDFium と PDFium 同梱コンポーネントのライセンス原文 |
+| PDFium 本体・依存 | `licenses/pdfium/` | `third_party/pdfium/licenses/*.txt`, `*.md`, `*.ijg`, `*.html` | PDFium と PDFium 同梱コンポーネントのライセンス原文 |
 | MinGW-w64 runtime | `licenses/mingw-w64/gcc/` | `COPYING3.txt`, `COPYING.RUNTIME.txt` | GCC runtime / GPLv3 / GCC Runtime Library Exception |
 | MinGW-w64 winpthreads | `licenses/mingw-w64/winpthreads/` | `COPYING.txt` | winpthreads の MIT + BSD 系 notice |
 | zlib runtime | `licenses/zlib/LICENSE` | `third_party/zlib/LICENSE` | zlib1.dll の zlib License |
@@ -36,7 +36,7 @@ release パッケージを受け取った利用者は、`docs/` と `licenses/` 
 
 | コンポーネント | 主な用途 | 同梱/利用形態 | 主なライセンス | 注意度 | 必要な対応 |
 | --- | --- | --- | --- | --- | --- |
-| PDFium package `161.0.8206.0` | PDFium バイナリ/ヘッダのパッケージ | `third_party/pdfium/`、release では `pdfium.dll` | MIT 系 | 低 | `third_party/pdfium/LICENSE` を同梱 |
+| PDFium package `162.0.8244.0` | PDFium バイナリ/ヘッダのパッケージ | `third_party/pdfium/`、release では `pdfium.dll` | MIT 系 | 低 | `third_party/pdfium/LICENSE` を同梱 |
 | PDFium 本体 | PDF 読み込み、描画、テキスト抽出、書き出し | `pdfium.dll` | BSD 3-Clause + Apache 2.0 系 | 中 | `pdfium.txt` と関連 license 群を同梱 |
 | Abseil | PDFium 依存 | PDFium 同梱 | Apache License 2.0 | 中 | LICENSE、NOTICE がある場合は NOTICE、改変表示 |
 | Anti-Grain Geometry / AGG 2.3 | PDFium 依存 | PDFium 同梱 | permissive notice | 低 | 著作権表示を保持 |
@@ -49,7 +49,10 @@ release パッケージを受け取った利用者は、`docs/` と `licenses/` 
 | Little CMS / lcms2 | 色管理 | PDFium / LibreOffice 依存で含まれる可能性 | MIT 系 | 低 | 著作権表示とライセンス文を保持 |
 | libjpeg-turbo / IJG | JPEG 画像処理 | PDFium / LibreOffice 依存で含まれる可能性 | IJG License + Modified BSD 3-Clause + zlib | 中 | IJG 表示文、BSD 文、改変時表示を保持 |
 | libopenjpeg | JPEG 2000 関連 | PDFium 依存 | BSD 2-Clause | 低 | 著作権表示と免責文を保持 |
-| libpng | PNG 画像処理 | PDFium / LibreOffice 依存で含まれる可能性 | PNG Reference Library License / zlib 系 | 低 | 出所詐称禁止、改変表示、通知保持 |
+| libpng | PNG 画像処理 | LibreOffice 依存で含まれる可能性 | PNG Reference Library License / zlib 系 | 低 | 出所詐称禁止、改変表示、通知保持 |
+| Brotli | 圧縮 | PDFium 同梱 | MIT License | 低 | 著作権表示とライセンス文を保持 |
+| libyuv | 画像の色変換 | PDFium 同梱 | BSD 3-Clause | 低 | 著作権表示、免責文、名称の広告利用禁止 |
+| Rust 標準ライブラリ・crate | PNG 画像処理など | PDFium 同梱 | Apache License 2.0 / MIT License など | 中 | `rust-library.html` を同梱し、著作権表示とライセンス文を保持 |
 | libtiff | TIFF 画像処理 | PDFium / LibreOffice 依存で含まれる可能性 | permissive / BSD 風 | 低 | 著作権表示、名称の広告利用禁止 |
 | LLVM libc | PDFium 依存 | PDFium 同梱 | Apache 2.0 with LLVM Exceptions | 中 | Apache 文、LLVM 例外、NOTICE がある場合は保持 |
 | simdutf | PDFium 依存 | PDFium 同梱 | MIT License | 低 | 著作権表示とライセンス文を保持 |
@@ -73,6 +76,7 @@ PDFium を配布する場合、少なくとも次を release の `licenses/pdfiu
 | `pdfium.txt` | PDFium 本体 | BSD 3-Clause + Apache 2.0 |
 | `abseil.txt` | Abseil | Apache License 2.0 |
 | `agg23.txt` | Anti-Grain Geometry | permissive notice |
+| `brotli.txt` | Brotli | MIT License |
 | `dragonbox-Apache2-LLVM.txt` / `dragonbox-Boost.txt` | Dragonbox | Apache 2.0 with LLVM Exceptions / Boost Software License 1.0 |
 | `fast_float.txt` | fast_float | MIT License |
 | `freetype.txt` | FreeType | FreeType Project License |
@@ -83,8 +87,9 @@ PDFium を配布する場合、少なくとも次を release の `licenses/pdfiu
 | `libjpeg_turbo.md` | libjpeg-turbo | IJG / Modified BSD 3-Clause / zlib の整理 |
 | `libjpeg_turbo.ijg` | IJG JPEG | IJG notice |
 | `libopenjpeg.txt` | libopenjpeg | BSD 2-Clause |
-| `libpng.txt` | PNG | PNG Reference Library License |
+| `libyuv.txt` | libyuv | BSD 3-Clause |
 | `llvm-libc.txt` | LLVM libc | Apache 2.0 with LLVM Exceptions |
+| `rust-library.html` | Rust 標準ライブラリと依存 crate | Apache License 2.0 / MIT License など |
 | `simdutf.txt` | simdutf | MIT License |
 | `zlib.txt` | zlib | zlib License |
 
@@ -214,6 +219,7 @@ PDF Note Workspace release/
       LICENSE
       abseil.txt
       agg23.txt
+      brotli.txt
       fast_float.txt
       freetype.txt
       icu.txt
@@ -221,9 +227,10 @@ PDF Note Workspace release/
       libjpeg_turbo.md
       libjpeg_turbo.ijg
       libopenjpeg.txt
-      libpng.txt
+      libyuv.txt
       llvm-libc.txt
       pdfium.txt
+      rust-library.html
       zlib.txt
     mingw-w64/
       gcc/

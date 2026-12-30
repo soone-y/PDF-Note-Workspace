@@ -120,7 +120,8 @@ inline LRESULT Dispatch(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         if (state->dragging) ChangeAt(window, *state, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return 0;
     case WM_MOUSEMOVE:
-        if (state->dragging) ChangeAt(window, *state, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+        if (state->dragging) ChangeAt(window, *state, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        return 0;
     case WM_LBUTTONUP:
         if (state->dragging) {
             ChangeAt(window, *state, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));

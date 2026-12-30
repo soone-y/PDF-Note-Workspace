@@ -1,5 +1,7 @@
 #include "file_output/pdf_page_spec.h"
 
+#include "core/localization.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
@@ -41,7 +43,7 @@ bool ExtractPdfCropRectFromPageToken(std::wstring* token,
     if (open == std::wstring::npos) return true;
     const size_t close = token->rfind(L']');
     if (close == std::wstring::npos || close != token->size() - 1 || token->find(L'[', open + 1) != std::wstring::npos) {
-        if (err) *err = L"切り出し矩形は page[left:bottom:right:top] の形式で指定してください。";
+        if (err) *err = localization::Text(L"export.pages.crop_format");
         return false;
     }
     const std::wstring cropText = token->substr(open + 1, close - open - 1);
@@ -56,7 +58,7 @@ bool ExtractPdfCropRectFromPageToken(std::wstring* token,
                                                                     : next - pos));
         double value = 0.0;
         if (!TryParseFinitePdfNumber(part, &value)) {
-            if (err) *err = L"切り出し矩形は数値の left:bottom:right:top で指定してください。";
+            if (err) *err = localization::Text(L"export.pages.crop_numbers");
             return false;
         }
         values.push_back(value);
@@ -64,7 +66,7 @@ bool ExtractPdfCropRectFromPageToken(std::wstring* token,
         pos = next + 1;
     }
     if (values.size() != 4 || values[2] <= values[0] || values[3] <= values[1]) {
-        if (err) *err = L"切り出し矩形は left < right かつ bottom < top にしてください。";
+        if (err) *err = localization::Text(L"export.pages.crop_order");
         return false;
     }
     if (outCrop) {
@@ -121,7 +123,7 @@ std::vector<PdfPageSpec> ParsePdfPageSpec(const std::wstring& spec, int pageCoun
             return {};
         }
         if (token.empty()) {
-            if (err) *err = L"ページ指定が不正です。";
+            if (err) *err = localization::Text(L"export.page_spec_invalid");
             return {};
         }
 
@@ -140,18 +142,18 @@ std::vector<PdfPageSpec> ParsePdfPageSpec(const std::wstring& spec, int pageCoun
             const std::wstring firstText = TrimSpaces(token.substr(0, dash));
             const std::wstring lastText = TrimSpaces(token.substr(dash + 1));
             if (firstText.empty() || lastText.empty()) {
-                if (err) *err = L"ページ範囲の指定が不正です。";
+                if (err) *err = localization::Text(L"export.pages.range_invalid");
                 return {};
             }
             int first = 0;
             int last = 0;
             if (!parsePage(firstText, first) || !parsePage(lastText, last) || first > last) {
-                if (err) *err = L"ページ範囲の指定が不正です。";
+                if (err) *err = localization::Text(L"export.pages.range_invalid");
                 return {};
             }
             for (int page = first;; ++page) {
                 if (!appendPage(page)) {
-                    if (err) *err = L"ページ番号が不正です。";
+                    if (err) *err = localization::Text(L"export.page_number_invalid");
                     return {};
                 }
                 if (page == last) break;
@@ -161,7 +163,7 @@ std::vector<PdfPageSpec> ParsePdfPageSpec(const std::wstring& spec, int pageCoun
 
         int pageNo = 0;
         if (!parsePage(token, pageNo) || !appendPage(pageNo)) {
-            if (err) *err = L"ページ番号が不正です。";
+            if (err) *err = localization::Text(L"export.page_number_invalid");
             return {};
         }
     }

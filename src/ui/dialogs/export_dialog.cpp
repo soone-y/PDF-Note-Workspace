@@ -9,6 +9,7 @@
 #include "ui/transient_display.h"
 #include "ui/themed_push_buttons.h"
 #include "core/localization.h"
+#include "core/explorer_path.h"
 #include "core/save_operation_state.h"
 #include "pdf_view/pdf_view.h"
 #include "core/browser_handoff.h"
@@ -237,7 +238,7 @@ static void OpenExportResultInViewer(HWND owner, const std::wstring& path) {
 static void OpenExportResultFolder(HWND owner, const std::wstring& path) {
     if (path.empty()) return;
     const std::wstring params = L"/select,\"" + path + L"\"";
-    const HINSTANCE result = ShellExecuteW(owner, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+    const HINSTANCE result = ShellExecuteW(owner, L"open", WindowsExplorerPath().c_str(), params.c_str(), nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(result) <= 32) ShowExportResultLaunchFailure(owner, path);
 }
 
@@ -934,20 +935,21 @@ static double MmToPt(double mm) {
 
 struct PaperPreset {
     int id = 0;
-    const wchar_t* label = L"";
+    const wchar_t* label = L""; // locale ID of the orientation follows
+    const wchar_t* orientationId = L"";
     double wMm = 0.0;
     double hMm = 0.0;
 };
 
 static constexpr PaperPreset kPaperPresets[] = {
-    { 101, L"A4 縦", 210.0, 297.0 },
-    { 102, L"A4 横", 297.0, 210.0 },
-    { 111, L"A5 縦", 148.0, 210.0 },
-    { 112, L"A5 横", 210.0, 148.0 },
-    { 121, L"B5 縦", 176.0, 250.0 },
-    { 122, L"B5 横", 250.0, 176.0 },
-    { 131, L"Letter 縦", 215.9, 279.4 },
-    { 132, L"Letter 横", 279.4, 215.9 },
+    { 101, L"A4 ", L"export.paper.portrait", 210.0, 297.0 },
+    { 102, L"A4 ", L"export.paper.landscape", 297.0, 210.0 },
+    { 111, L"A5 ", L"export.paper.portrait", 148.0, 210.0 },
+    { 112, L"A5 ", L"export.paper.landscape", 210.0, 148.0 },
+    { 121, L"B5 ", L"export.paper.portrait", 176.0, 250.0 },
+    { 122, L"B5 ", L"export.paper.landscape", 250.0, 176.0 },
+    { 131, L"Letter ", L"export.paper.portrait", 215.9, 279.4 },
+    { 132, L"Letter ", L"export.paper.landscape", 279.4, 215.9 },
 };
 
 static bool LookupPaperPresetMm(int id, double& outWmm, double& outHmm) {
@@ -978,13 +980,14 @@ static void PopulatePaperPresetCombo(ExportDialogState* ctx, double pageRatio) {
     if (!ctx || !ctx->comboPaper) return;
 
     SendMessageW(ctx->comboPaper, CB_RESETCONTENT, 0, 0);
-    int idxNone = static_cast<int>(SendMessageW(ctx->comboPaper, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"なし")));
+    int idxNone = static_cast<int>(SendMessageW(ctx->comboPaper, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(localization::Text(L"note.assist.target.none").c_str())));
     SendMessageW(ctx->comboPaper, CB_SETITEMDATA, idxNone, 0);
 
     for (const auto& p : kPaperPresets) {
         double r = p.wMm / p.hMm;
         if (!RatioClose(pageRatio, r, 0.01)) continue;
-        int idx = static_cast<int>(SendMessageW(ctx->comboPaper, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(p.label)));
+        const std::wstring label = p.label + localization::Text(p.orientationId);
+        int idx = static_cast<int>(SendMessageW(ctx->comboPaper, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str())));
         if (idx != CB_ERR) {
             SendMessageW(ctx->comboPaper, CB_SETITEMDATA, idx, p.id);
         }
@@ -1149,8 +1152,7 @@ static void UpdateExportDialogSizeUi(ExportDialogState* ctx, int changedId) {
             double baseHmm = PtToMm(baseHPt);
             double outWmm = PtToMm(outWPt > 0.0 ? outWPt : baseWPt);
             double outHmm = PtToMm(outHPt > 0.0 ? outHPt : baseHPt);
-            std::wstring msg = L"推奨(元): ≒ " + FormatDoubleCompact(baseWmm, 1) + L"×" + FormatDoubleCompact(baseHmm, 1) +
-                               L" mm / 出力: ≒ " + FormatDoubleCompact(outWmm, 1) + L"×" + FormatDoubleCompact(outHmm, 1) + L" mm";
+            std::wstring msg = localization::Format(L"export.size.pdf_hint", {{L"base", FormatDoubleCompact(baseWmm, 1) + L"×" + FormatDoubleCompact(baseHmm, 1)}, {L"output", FormatDoubleCompact(outWmm, 1) + L"×" + FormatDoubleCompact(outHmm, 1)}});
             SetWindowTextW(ctx->labelOutSizeMm, msg.c_str());
         }
         return;
@@ -1217,10 +1219,7 @@ static void UpdateExportDialogSizeUi(ExportDialogState* ctx, int changedId) {
         if (ctx->labelOutSizeMm) {
             const double dpi = (wPt > 0.0) ? (static_cast<double>(outW) * 72.0 / wPt) : kBaseDpi;
             const double megapixels = static_cast<double>(outW) * static_cast<double>(outH) / 1'000'000.0;
-            std::wstring msg = L"可逆PNG / 約 " + FormatDoubleCompact(dpi, 0) + L" DPI / 約 " +
-                               FormatDoubleCompact(megapixels, 1) + L" MP（上限 " +
-                               FormatDoubleCompact(static_cast<double>(file_output::kPdfPngMaxPixels) / 1'000'000.0, 0) +
-                               L" MP）";
+            std::wstring msg = localization::Format(L"export.size.png_hint", {{L"dpi", FormatDoubleCompact(dpi, 0)}, {L"size", FormatDoubleCompact(megapixels, 1)}, {L"limit", FormatDoubleCompact(static_cast<double>(file_output::kPdfPngMaxPixels) / 1'000'000.0, 0)}});
             SetWindowTextW(ctx->labelOutSizeMm, msg.c_str());
         }
     }

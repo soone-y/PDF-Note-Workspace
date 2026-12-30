@@ -1012,7 +1012,7 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
         }
 
         std::filesystem::path target(g_workspaceRoot);
-        if (target.wstring().rfind(L"\\\\", 0) == 0) {
+        if (HasNetworkOrDevicePrefix(target.wstring())) {
             const std::wstring msg = localization::Text(L"app.command.fdb3da0b190c");
             ShowMainSoftNotice(hWnd, msg, SoftNoticeKind::Warning);
             break;
@@ -1045,7 +1045,7 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
         }
 
         std::filesystem::path target(g_currentLecturePath);
-        if (target.wstring().rfind(L"\\\\", 0) == 0) {
+        if (HasNetworkOrDevicePrefix(target.wstring())) {
             const std::wstring msg = localization::Text(L"app.command.fdb3da0b190c");
             ShowMainSoftNotice(hWnd, msg, SoftNoticeKind::Warning);
             break;
@@ -1078,7 +1078,7 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
         }
 
         std::filesystem::path target(g_currentSessionPath);
-        if (target.wstring().rfind(L"\\\\", 0) == 0) {
+        if (HasNetworkOrDevicePrefix(target.wstring())) {
             const std::wstring msg = localization::Text(L"app.command.fdb3da0b190c");
             ShowMainSoftNotice(hWnd, msg, SoftNoticeKind::Warning);
             break;
@@ -1157,6 +1157,10 @@ static void OnCommand(HWND hWnd, int id, UINT code, HWND from) {
     }
     case ID_OP_CREATE_BLANK_PDF:
         CreateBlankPdfInCurrentSession(hWnd);
+        break;
+    case ID_TOOLS_SLIDE_EDITOR:
+        if (!slide_editor::Launch())
+            ShowSoftNotice(hWnd, localization::Text(L"slides.launch_error"), SoftNoticeKind::Warning);
         break;
     case ID_TOOLS_DETACH_PDF_ANNOTATIONS:
         (void)file_output::DetachPdfAnnotationsToCopy(hWnd);

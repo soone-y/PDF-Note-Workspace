@@ -10,15 +10,15 @@ foreach ($directory in @('workspace', 'registered', 'outside')) {
 }
 [IO.File]::WriteAllText((Join-Path $fixture 'outside/escape.pdf'), 'outside bytes')
 New-Item -ItemType Junction -Path (Join-Path $fixture 'registered/junction') -Target (Join-Path $fixture 'outside') | Out-Null
+. (Join-Path $PSScriptRoot 'test_build_cache.ps1')
 $compiler = (Get-Command g++ -ErrorAction Stop).Source
 $exe = Join-Path $fixture 'identity_scope_tests.exe'
 Push-Location -LiteralPath $repoRoot
 try {
-    & $compiler -std=gnu++17 -O2 -Wall -Wextra -Isrc -Ithird_party/pdfium/include `
-        tests/unit/workspace_identity_scope_tests.cpp src/workspace/workspace_resource_identity.cpp `
-        src/note/note_identity.cpp src/note/note_identity_store.cpp src/clrop/hash.cpp `
-        third_party/pdfium/lib/pdfium.dll.lib -lole32 -o $exe
-    if ($LASTEXITCODE -ne 0) { throw 'Identity scope tests failed to compile.' }
+    Invoke-TestBuild -Name "workspace_identity_scope_tests" -RepoRoot $repoRoot -Compiler $compiler `
+        -CxxFlags @("-std=gnu++17", "-O2", "-Wall", "-Wextra", "-Isrc", "-Ithird_party/pdfium/include") `
+        -Sources @("tests/unit/workspace_identity_scope_tests.cpp", "src/workspace/workspace_resource_identity.cpp", "src/note/note_identity.cpp", "src/note/note_identity_store.cpp", "src/clrop/hash.cpp") `
+        -LinkArguments @("third_party/pdfium/lib/pdfium.dll.lib", "-lole32") -Output $exe
     $previousPath = $env:PATH
     try {
         $env:PATH = "$(Join-Path $repoRoot 'third_party/pdfium/bin');$(Split-Path -Parent $compiler);$previousPath"

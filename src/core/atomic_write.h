@@ -246,6 +246,54 @@ inline bool CreateUniqueTempFile(const std::filesystem::path& dest,
     return false;
 }
 
+#if defined(PDF_NOTE_ATOMIC_WRITE_TESTING)
+using PublishHook = bool (*)(const std::wstring& dest, const std::wstring& tmp, bool destExists, DWORD* error);
+inline PublishHook publishForTesting = nullptr;
+#endif
+
+// One attempt to put tmp in place of dest. Failure is not always "nothing
+// changed": without a backup name, ReplaceFileW can fail after dest is gone
+// (ERROR_UNABLE_TO_MOVE_REPLACEMENT), leaving tmp as the only complete copy.
+inline bool PublishOnce(const std::wstring& dest, const std::wstring& tmp, bool destExists, DWORD* error) {
+#if defined(PDF_NOTE_ATOMIC_WRITE_TESTING)
+    if (publishForTesting) return publishForTesting(dest, tmp, destExists, error);
+#endif
+    if (destExists && ReplaceFileW(dest.c_str(), tmp.c_str(),
+                                   /*lpBackupFileName=*/nullptr,
+                                   REPLACEFILE_WRITE_THROUGH,
+                                   /*lpExclude=*/nullptr,
+                                   /*lpReserved=*/nullptr)) {
+        return true;
+    }
+    if (MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    *error = GetLastError();
+    return false;
+}
+
+inline bool KnownAbsent(const std::wstring& path) {
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+    const DWORD error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+// Clean up tmp after a failed replacement. It is deleted only when that cannot
+// lose the last copy: dest is still there, or there was never one to lose.
+// Modelled in tests/lean/PdfNote/AtomicReplace.lean.
+inline void RetireUnpublishedTemp(const std::wstring& dest, const std::filesystem::path& tmp,
+                                  const std::filesystem::path& quarantineDir, bool destWasSeen,
+                                  std::wstring* err) {
+    std::filesystem::path moved;
+    if (QuarantineFileBestEffort(tmp, quarantineDir, &moved)) {
+        if (err && !moved.empty()) *err += L"\nQuarantined temp file: " + moved.wstring();
+        return;
+    }
+    if (destWasSeen && GetFileAttributesW(dest.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        if (err) *err += L"\nThe destination is missing.\nQuarantined temp file: " + tmp.wstring();
+        return;
+    }
+    DeleteFileW(ToExtendedWin32PathIfAbsoluteLocal(tmp).c_str());
+}
+
 inline bool AtomicReplaceFile(const std::filesystem::path& dest,
                               const std::filesystem::path& tmp,
                               const std::filesystem::path& quarantineDir,
@@ -262,43 +310,21 @@ inline bool AtomicReplaceFile(const std::filesystem::path& dest,
     DWORD destAttrs = GetFileAttributesW(wDest.c_str());
     if (destAttrs != INVALID_FILE_ATTRIBUTES && (destAttrs & FILE_ATTRIBUTE_READONLY)) {
         if (err) *err = L"Destination file is read-only: " + wDest;
-        std::filesystem::path moved;
-        if (!QuarantineFileBestEffort(tmp, quarantineDir, &moved)) {
-            DeleteFileW(ToExtendedWin32PathIfAbsoluteLocal(tmp).c_str());
-        } else if (err && !moved.empty()) {
-            *err += L"\nQuarantined temp file: " + moved.wstring();
-        }
+        RetireUnpublishedTemp(wDest, tmp, quarantineDir, /*destWasSeen=*/true, err);
         return false;
     }
 
     DWORD lastErr = 0;
+    // Unreadable counts as seen: only a confirmed absence allows discarding tmp.
+    bool destWasSeen = false;
     constexpr int kMaxReplaceAttempts = 8;
     for (int attempt = 0; attempt < kMaxReplaceAttempts; ++attempt) {
+        destWasSeen = destWasSeen || !KnownAbsent(wDest);
         destAttrs = GetFileAttributesW(wDest.c_str());
         const bool destExists = (destAttrs != INVALID_FILE_ATTRIBUTES);
         document_source_protection::Mutation protection(dest, dest);
         if (!protection.ready()) { lastErr = protection.error(); break; }
-        bool replaced = false;
-        if (destExists) {
-            if (ReplaceFileW(wDest.c_str(), wTmp.c_str(),
-                             /*lpBackupFileName=*/nullptr,
-                             REPLACEFILE_WRITE_THROUGH,
-                             /*lpExclude=*/nullptr,
-                             /*lpReserved=*/nullptr)) {
-                replaced = true;
-            }
-            if (!replaced && MoveFileExW(wTmp.c_str(), wDest.c_str(),
-                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                replaced = true;
-            }
-            lastErr = GetLastError();
-        } else {
-            if (MoveFileExW(wTmp.c_str(), wDest.c_str(),
-                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                replaced = true;
-            }
-            lastErr = GetLastError();
-        }
+        const bool replaced = PublishOnce(wDest, wTmp, destExists, &lastErr);
         DWORD protectionError = 0;
         if (!protection.Finish(replaced, &protectionError)) {
             // Keep the caller's stage/backup on failure, but do not describe
@@ -322,21 +348,10 @@ inline bool AtomicReplaceFile(const std::filesystem::path& dest,
             *err = L"Failed to replace destination file: " + wDest + L" (" + std::to_wstring(lastErr) + L") " +
                    Win32ErrorMessage(lastErr);
         }
-        std::filesystem::path moved;
-        if (!QuarantineFileBestEffort(tmp, quarantineDir, &moved)) {
-            DeleteFileW(ToExtendedWin32PathIfAbsoluteLocal(tmp).c_str());
-        } else if (err && !moved.empty()) {
-            *err += L"\nQuarantined temp file: " + moved.wstring();
-        }
-        return false;
+    } else if (err) {
+        *err = L"Failed to replace destination file: " + wDest + L" (unknown error)";
     }
-    if (err) *err = L"Failed to replace destination file: " + wDest + L" (unknown error)";
-    std::filesystem::path moved;
-    if (!QuarantineFileBestEffort(tmp, quarantineDir, &moved)) {
-        DeleteFileW(ToExtendedWin32PathIfAbsoluteLocal(tmp).c_str());
-    } else if (err && !moved.empty()) {
-        *err += L"\nQuarantined temp file: " + moved.wstring();
-    }
+    RetireUnpublishedTemp(wDest, tmp, quarantineDir, destWasSeen, err);
     return false;
 }
 

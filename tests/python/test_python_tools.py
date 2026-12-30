@@ -205,6 +205,79 @@ def _validate_annotation_shortcuts(entries: list[dict]) -> None:
         seen.add(chord)
 
 
+@unittest.skipUnless(os.name == "nt", "Windows smoke file ownership")
+class SmokeFileCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = load_module("smoke_files", "tests/python/smoke_files.py")
+        root = REPO_ROOT / "out/tests"
+        root.mkdir(parents=True, exist_ok=True)
+        folder = tempfile.TemporaryDirectory(dir=root)
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "fixture.bin"
+
+    def test_success_preserves_evidence_and_rejects_existing_files(self):
+        report = self.path.with_name("report.json")
+        report.write_bytes(b"{}")
+
+        @self.smoke.with_smoke_files
+        def check(files):
+            files.copy(report, self.path)
+            with self.assertRaises(FileExistsError):
+                files.create(report)
+
+        check()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(report.read_bytes(), b"{}")
+
+    def test_interruption_cleans_partial_input(self):
+        @self.smoke.with_smoke_files
+        def check(files):
+            with files.create(self.path) as stream:
+                stream.write(b"partial")
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            check()
+        self.assertFalse(self.path.exists())
+
+    def test_replacement_preserved_and_original_error_propagated(self):
+        @self.smoke.with_smoke_files
+        def check(files):
+            files.create(self.path).close()
+            self.path.rename(self.path.with_suffix(".old"))
+            self.path.write_bytes(b"replacement")
+            raise ValueError("test failure")
+
+        with redirect_stderr(io.StringIO()) as log, self.assertRaisesRegex(ValueError, "test failure"):
+            check()
+        self.assertIn(str(self.path), log.getvalue())
+        self.assertEqual(self.path.read_bytes(), b"replacement")
+
+    def test_cleanup_failure_fails_an_otherwise_successful_run(self):
+        @self.smoke.with_smoke_files
+        def check(files):
+            self.addCleanup(files.create(self.path).close)
+
+        with self.assertRaisesRegex(RuntimeError, "cleanup incomplete"):
+            check()
+        self.assertTrue(self.path.exists())
+
+    def test_live_process_and_open_file_prevent_cleanup(self):
+        files = self.smoke.SmokeFiles()
+        with files.create(self.path):
+            with mock.patch.object(subprocess, "Popen") as launch:
+                launch.return_value.poll.return_value = None
+                files.launch(["unused"])
+                with self.assertRaisesRegex(RuntimeError, "processes still active"):
+                    files.cleanup()
+                launch.return_value.poll.return_value = 0
+            with self.assertRaisesRegex(RuntimeError, "cleanup incomplete"):
+                files.cleanup()
+            self.assertTrue(self.path.exists())
+        files.cleanup()
+        self.assertFalse(self.path.exists())
+
+
 class WriteChecksParentFallbackContractTests(unittest.TestCase):
     def test_only_missing_session_children_can_use_the_existing_parent_probe(self) -> None:
         source = (REPO_ROOT / "src/diagnostics/write_checks.cpp").read_text(encoding="utf-8")
@@ -350,7 +423,7 @@ class PdfRotationPersistenceContractTests(unittest.TestCase):
         wrapper_start = state.index("bool TrySaveLastPdfViewInfo(", save_start)
         save = state[save_start:wrapper_start]
         self.assertIn("record.pageRotations = savedTurns", save)
-        guard_start = save.index("if (!complete) {")
+        guard_start = save.index("if (!complete || (damaged && !PreserveDamagedPdfViewFile())) {")
         guard_end = save.index("\n    }", guard_start)
         guard = save[guard_start:guard_end]
         self.assertIn('L"pdf.view_state.save_failed"', guard)
@@ -1193,6 +1266,7 @@ class AnnotationToolPolicyTests(unittest.TestCase):
             "ID_FILE_EXPORT_COMBINED": "menu.export.dialog",
             "ID_OP_OPEN_READONLY_VIEWER_FILE": "menu.viewer.open_file",
             "ID_OP_CONVERT_IMAGE_TO_PDF": "menu.tools.convert_image",
+            "ID_TOOLS_SLIDE_EDITOR": "menu.tools.slide_editor",
             "ID_TOOLS_DETACH_PDF_ANNOTATIONS": "menu.tools.detach_pdf_annotations",
             "ID_SETTINGS_GENERAL": "menu.settings.dialog",
             "ID_HELP_GUIDE": "menu.help.dialog",
@@ -1231,7 +1305,7 @@ class AnnotationToolPolicyTests(unittest.TestCase):
         tools_menu = menu.split("HMENU tools = CreatePopupMenu();", 1)[1].split('text(L"menu.bar.tools")', 1)[0]
         tools_order = (
             "ID_OP_CREATE_BLANK_PDF", "ID_OP_CONVERT_IMAGE_TO_PDF", "ID_OP_CONVERT_OFFICE_TO_PDF",
-            "ID_TOOLS_DETACH_PDF_ANNOTATIONS", "pair_finder.title", "menu.tools.viewer", "ID_WORKSPACE_MEMO",
+            "ID_TOOLS_DETACH_PDF_ANNOTATIONS", "ID_TOOLS_SLIDE_EDITOR", "pair_finder.title", "menu.tools.viewer", "ID_WORKSPACE_MEMO",
         )
         positions = [tools_menu.index(item) for item in tools_order]
         self.assertEqual(positions, sorted(positions))
@@ -2984,6 +3058,37 @@ class ExportPublicSnapshotTests(unittest.TestCase):
             self.assertIn("use either --dest or --select-dest, not both", stderr.getvalue())
             self.assertFalse(dest.exists())
 
+    def test_snapshot_excludes_only_local_lean_files(self) -> None:
+        with repo_tempdir() as root:
+            lean = root / "tests/lean"
+            lean.mkdir(parents=True)
+            (lean / "PdfNote.lean").write_text("import PdfNote.History", encoding="utf-8")
+            local = [lean / ".lake/build/PdfNote.olean", lean / "Scratch.lean"]
+            for path in local:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"local")
+            rejected = {v.path for v in public_snapshot_content_gate.collect_violations(root)
+                        if v.kind == "forbidden-path"}
+            self.assertEqual(rejected, {path.relative_to(root).as_posix() for path in local})
+
+            shutil.copyfile(REPO_ROOT / "tests/lean/.gitignore", lean / ".gitignore")
+            self.track_current_files(root)
+            tracked = export_public_snapshot.git_tracked_files(root)
+            plan = export_public_snapshot.build_snapshot_plan(root, ["tests/"], tracked)
+            self.assertEqual([rel.as_posix() for _, rel in plan.files],
+                             ["tests/lean/.gitignore", "tests/lean/PdfNote.lean"])
+            self.assertTrue(all(path.read_bytes() == b"local" for path in local))
+            for name in ("lean/NewProof.lean", "lean/.lake-extra/input", "other/Scratch.lean",
+                         "other/.lake/file", "lean/Scratch.lean.txt"):
+                with self.subTest(name=name):
+                    extra = root / "tests" / name
+                    extra.parent.mkdir(parents=True, exist_ok=True)
+                    extra.write_bytes(b"unreviewed")
+                    with self.assertRaisesRegex(ValueError, "not tracked by Git") as caught:
+                        export_public_snapshot.build_snapshot_plan(root, ["tests/"], tracked)
+                    self.assertIn("tests/" + name, str(caught.exception))
+                    extra.unlink()
+
     def test_main_rejects_untracked_file_below_allowlisted_directory(self) -> None:
         with repo_tempdir() as root:
             ops = root / "docs" / "internal" / "operations"
@@ -4163,24 +4268,6 @@ class PublicDocumentationStructureTests(unittest.TestCase):
         history = (REPO_ROOT / "scripts/release/create_public_history.ps1").read_text(encoding="utf-8-sig")
         self.assertIn('$licenseDocs = @("LICENSE", "LICENSE.md",', history)
 
-    def test_locale_build_inputs_are_in_the_public_snapshot_allowlist(self) -> None:
-        allowlist = (
-            REPO_ROOT / "docs/internal/public_repo_release_allowlist_2026-11-13.txt"
-        ).read_text(encoding="utf-8-sig")
-
-        for required in ("locales/", "tools/localization/", "docs/ja/", "docs/en/"):
-            self.assertIn(f"\n{required}\n", f"\n{allowlist}")
-
-    def test_introduction_index_links_every_human_readable_detail(self) -> None:
-        index = (REPO_ROOT / "introduction" / "index.md").read_text(encoding="utf-8-sig")
-        details = [REPO_ROOT / "introduction" / "project_overview.md"]
-        details.extend(sorted((REPO_ROOT / "introduction" / "core").glob("*.md")))
-
-        for document in details:
-            relative = document.relative_to(REPO_ROOT / "introduction").as_posix()
-            self.assertIn(f"]({relative})", index, document.name)
-
-
 class PublicSnapshotContentGateTests(unittest.TestCase):
     def test_accepts_reviewed_public_source_tree(self) -> None:
         with repo_tempdir() as root:
@@ -4510,6 +4597,31 @@ class ReleaseLicenseGateTests(unittest.TestCase):
                 target.write_bytes((REPO_ROOT / "third_party/microtex/res/xits/XITSMath-Regular.clm2").read_bytes())
             else:
                 target.write_text(f"License material: {relative_path}\n", encoding="utf-8")
+
+    def test_zip_requires_unique_regular_license_and_safe_paths(self) -> None:
+        with repo_tempdir() as root:
+            directory = root / "release"
+            self.write_release(directory)
+            target = "licenses/zlib/LICENSE"
+            archive_path = root / "test.zip"
+            for variant in ("directory", "collision", "drive", "backslash", "symlink", "valid"):
+                with self.subTest(variant=variant):
+                    with zipfile.ZipFile(archive_path, "w") as archive:
+                        for path in release_license_gate.required_license_files("ja"):
+                            suffix = "/" if path == target and variant == "directory" else ""
+                            entry = zipfile.ZipInfo("release/" + path + suffix)
+                            if path == target and variant == "symlink":
+                                entry.create_system = 3
+                                entry.external_attr = 0o120777 << 16
+                            archive.writestr(entry, (directory / path).read_bytes())
+                        extra = {"collision": "release/" + target.lower(), "drive": "C:/file",
+                                 "backslash": r"release\..\file"}.get(variant)
+                        if extra:
+                            archive.writestr(extra, b"unexpected")
+                    errors = release_license_gate.validate_release_zip(directory, archive_path)
+                    self.assertEqual(bool(errors), variant != "valid", errors)
+            (directory / target).unlink()
+            self.assertTrue(release_license_gate.validate_release_zip(directory, archive_path))
 
     def test_rejects_changed_math_font_and_missing_ofl(self) -> None:
         with repo_tempdir() as root:

@@ -37,6 +37,7 @@ struct AnnotationLoadCacheEntry {
     std::int64_t mtimeMs = 0;
     clrop::PdfId loadedId;
     std::vector<Annotation> annots;
+    size_t unreadableItems = 0;
 };
 
 std::mutex g_annotationLoadCacheMutex;
@@ -66,13 +67,15 @@ bool TryGetCachedAnnotationLoad(const std::wstring& key,
                                 std::uint64_t size,
                                 std::int64_t mtimeMs,
                                 clrop::PdfId* loadedId,
-                                std::vector<Annotation>* annots) {
+                                std::vector<Annotation>* annots,
+                                size_t* unreadableItems) {
     std::lock_guard<std::mutex> lock(g_annotationLoadCacheMutex);
     for (size_t i = 0; i < g_annotationLoadCache.size(); ++i) {
         const auto& entry = g_annotationLoadCache[i];
         if (entry.key != key || entry.size != size || entry.mtimeMs != mtimeMs) continue;
         if (loadedId) *loadedId = entry.loadedId;
         if (annots) *annots = entry.annots;
+        if (unreadableItems) *unreadableItems = entry.unreadableItems;
         if (i + 1 < g_annotationLoadCache.size()) {
             AnnotationLoadCacheEntry hot = entry;
             g_annotationLoadCache.erase(g_annotationLoadCache.begin() + static_cast<std::ptrdiff_t>(i));
@@ -87,7 +90,8 @@ void StoreCachedAnnotationLoad(const std::wstring& key,
                                std::uint64_t size,
                                std::int64_t mtimeMs,
                                const clrop::PdfId& loadedId,
-                               const std::vector<Annotation>& annots) {
+                               const std::vector<Annotation>& annots,
+                               size_t unreadableItems) {
     if (key.empty()) return;
     if (size > kAnnotationLoadCacheMaxFileSize) return;
     if (annots.size() > kAnnotationLoadCacheMaxAnnotations) return;
@@ -98,6 +102,7 @@ void StoreCachedAnnotationLoad(const std::wstring& key,
         if (entry.key != key || entry.size != size || entry.mtimeMs != mtimeMs) continue;
         entry.loadedId = loadedId;
         entry.annots = annots;
+        entry.unreadableItems = unreadableItems;
         if (i + 1 < g_annotationLoadCache.size()) {
             AnnotationLoadCacheEntry hot = std::move(entry);
             g_annotationLoadCache.erase(g_annotationLoadCache.begin() + static_cast<std::ptrdiff_t>(i));
@@ -623,6 +628,9 @@ public:
         return true;
     }
 
+    void OnClropItemUnreadable() override { ++unreadableItems; }
+    size_t unreadableItems = 0;
+
 private:
     std::vector<Annotation>& out;
 };
@@ -646,7 +654,30 @@ void ComputeLoadMismatch(const clrop::PdfId& actualLoadedId,
             : !clrop::PdfIdFastMatches(actualLoadedId, expected);
 }
 
+// A file that does not parse has nothing to carry over; its own handling
+// (quarantine, backup) is separate. A file that cannot be read stops the save.
+bool CarryOverFromReplacedFile(const std::filesystem::path& path, clrop::Document* doc, std::wstring& err) {
+    if (path.empty() || !PathExistsWin32(path)) return true;
+    clrop::Document previous;
+    std::wstring loadError;
+    clrop::LoadFileFailureKind failure = clrop::LoadFileFailureKind::None;
+    if (!clrop::LoadClropFile(path.wstring(), previous, loadError, &failure)) {
+        if (failure == clrop::LoadFileFailureKind::Parse) return true;
+        err = loadError;
+        return false;
+    }
+    clrop::CarryOverUnreadable(previous, doc);
+    return true;
+}
+
 } // namespace
+
+bool MayHoldUnreadableAnnotations(const std::filesystem::path& clropPath) {
+    if (!PathExistsWin32(clropPath)) return false;
+    clrop::Document document;
+    std::wstring error;
+    return !clrop::LoadClropFile(clropPath.wstring(), document, error) || clrop::HasUnreadableItems(document);
+}
 
 std::wstring ClropPathForPdf(const std::wstring& pdfPath) {
     if (pdfPath.empty()) return {};
@@ -691,8 +722,10 @@ bool LoadAnnotations(const std::wstring& clropPath,
                      std::wstring& err,
                      LoadAnnotationsValidation validation,
                      const clrop::PdfId* expectedPdfId,
-                     CorruptFileHandling corruptFile) {
+                     CorruptFileHandling corruptFile,
+                     size_t* unreadableItems) {
     out.clear();
+    if (unreadableItems) *unreadableItems = 0;
     mismatch = false;
     const bool isImage = annotation_sidecar::IsImageSource(pdfPath);
     const std::wstring cacheKey = isImage || corruptFile == CorruptFileHandling::KeepOriginal
@@ -701,7 +734,8 @@ bool LoadAnnotations(const std::wstring& clropPath,
     std::int64_t cacheMtimeMs = 0;
     clrop::PdfId cachedLoadedId;
     if (!cacheKey.empty() && TryGetFileMeta(clropPath, &cacheFileSize, &cacheMtimeMs) &&
-        TryGetCachedAnnotationLoad(cacheKey, cacheFileSize, cacheMtimeMs, &cachedLoadedId, &out)) {
+        TryGetCachedAnnotationLoad(cacheKey, cacheFileSize, cacheMtimeMs, &cachedLoadedId, &out,
+                                   unreadableItems)) {
         if (loadedId) *loadedId = cachedLoadedId;
         ComputeLoadMismatch(cachedLoadedId, pdfPath, validation, expectedPdfId, mismatch);
         return true;
@@ -734,8 +768,10 @@ bool LoadAnnotations(const std::wstring& clropPath,
     if (loadedId) *loadedId = filePdfId;
     ComputeLoadMismatch(filePdfId, pdfPath, validation, expectedPdfId, mismatch);
     out = std::move(loadedAnnots);
+    if (unreadableItems) *unreadableItems = sink.unreadableItems;
     if (!cacheKey.empty() && TryGetFileMeta(clropPath, &cacheFileSize, &cacheMtimeMs)) {
-        StoreCachedAnnotationLoad(cacheKey, cacheFileSize, cacheMtimeMs, filePdfId, out);
+        StoreCachedAnnotationLoad(cacheKey, cacheFileSize, cacheMtimeMs, filePdfId, out,
+                                  sink.unreadableItems);
     }
     return true;
 }
@@ -837,6 +873,7 @@ bool SaveAnnotations(const std::wstring& clropPath,
 
     clrop::Document doc;
     if (!buildDocument(&doc)) return false;
+    if (publishedPdfPath.empty() && !CarryOverFromReplacedFile(clropPath, &doc, err)) return false;
     std::filesystem::path preferredTmp;
     std::filesystem::path quarantineDir;
     if (!publishedPdfPath.empty()) {
@@ -852,7 +889,10 @@ bool SaveAnnotations(const std::wstring& clropPath,
     std::uint64_t writtenSize = 0;
     std::int64_t writtenMtimeMs = 0;
     if (!isImage && publishedPdfPath.empty() && TryGetFileMeta(clropPath, &writtenSize, &writtenMtimeMs)) {
-        StoreCachedAnnotationLoad(NormalizePathKey(clropPath), writtenSize, writtenMtimeMs, doc.pdfId, annots);
+        size_t unreadableItems = 0;
+        for (const auto& page : doc.pages) unreadableItems += page.unreadableItems.size();
+        StoreCachedAnnotationLoad(NormalizePathKey(clropPath), writtenSize, writtenMtimeMs, doc.pdfId, annots,
+                                  unreadableItems);
     }
     return true;
 }
@@ -860,7 +900,8 @@ bool SaveAnnotations(const std::wstring& clropPath,
 bool SerializeAnnotations(const std::wstring& pdfPath,
                           const std::vector<Annotation>& annots,
                           std::string& outJson,
-                          std::wstring& err) {
+                          std::wstring& err,
+                          const std::filesystem::path& replacedClropPath) {
     clrop::Document doc;
     std::map<int, std::vector<clrop::Item>> perPage;
     doc.version = 2;
@@ -940,6 +981,7 @@ bool SerializeAnnotations(const std::wstring& pdfPath,
         p.items = std::move(kv.second);
         doc.pages.push_back(std::move(p));
     }
+    if (!CarryOverFromReplacedFile(replacedClropPath, &doc, err)) return false;
     return clrop::SerializeClrop(doc, outJson, err);
 }
 

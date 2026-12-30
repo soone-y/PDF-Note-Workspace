@@ -123,10 +123,11 @@ inline constexpr int kAutoSaveModeOff = 0;
 inline constexpr int kAutoSaveModeEveryStep = -1;      // legacy import only
 inline constexpr int kAutoSaveModeStep20Or1Min = -2;   // legacy import only
 inline constexpr int kDefaultAutoSaveSeconds = 5;
+inline constexpr int kMaxAutoSaveSeconds = 3600;
 inline int NormalizeAutoStageSaveSeconds(int seconds) {
     if (seconds == kAutoSaveModeOff) return kAutoSaveModeOff;
     if (seconds <= 0) return kDefaultAutoSaveSeconds;
-    return seconds;
+    return seconds > kMaxAutoSaveSeconds ? kMaxAutoSaveSeconds : seconds;
 }
 // Auto integrate modes for WorkspaceConfig::autoIntegrateSeconds.
 // Zero keeps staged diffs until an explicit save or exit flow. Positive values
@@ -136,6 +137,11 @@ inline constexpr int kAutoIntegrateModeCustom = -2;
 inline constexpr int kAutoIntegrateCustomMinutesMin = 1;
 inline constexpr int kAutoIntegrateCustomMinutesMax = 1440;
 inline constexpr int kAutoIntegrateCustomMinutesDefault = 10;
+inline int NormalizeAutoIntegrateSeconds(int seconds) {
+    if (seconds == kAutoIntegrateModeCustom) return seconds;
+    if (seconds <= 0) return kAutoIntegrateModeOffSwitchExit;
+    return seconds > kAutoIntegrateCustomMinutesMax * 60 ? kAutoIntegrateCustomMinutesMax * 60 : seconds;
+}
 
 // ---------------------------------------------------------------------
 // ノートカスタムタグ定数

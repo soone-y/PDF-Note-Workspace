@@ -242,22 +242,6 @@ MapPostEditEditorSelectionToCanonical(HWND hEdit,
     return note::NoteTextSelection{{*canonicalStart}, {*canonicalEnd}};
 }
 
-static note::NoteTextSelection CaptureCurrentNoteSelection(HWND hEdit, size_t textLength) {
-    DWORD start = 0;
-    DWORD end = 0;
-    SendMessageW(hEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&start),
-                 reinterpret_cast<LPARAM>(&end));
-    const note::NoteTextCore* core = CurrentNoteTextCore();
-    if (core && core->valid() && core->text_length() == textLength) {
-        const auto canonical = EditorTransportSelectionToCanonical(hEdit, *core, start, end);
-        if (canonical.has_value()) return *canonical;
-    }
-    // This call is also used by the non-RichEdit test seam.  Preserve its
-    // direct coordinate contract when no current source-map proof exists.
-    return {{std::min(static_cast<size_t>(start), textLength)},
-            {std::min(static_cast<size_t>(end), textLength)}};
-}
-
 note::NoteHistoryOperationKind ClassifyNoteHistoryOperation(
     const note::TextEdit& edit,
     note::NoteTextSelection before,
@@ -2060,6 +2044,7 @@ static void ApplyStagedNoteRestoreViewState(HWND hEdit,
     if (g_hPdfView && g_pdf.kind == DocKind::None) InvalidateRect(g_hPdfView, nullptr, FALSE);
     g_noteNeedsIntegrate = candidate.needsIntegration;
     g_currentNoteStorageEncoding = candidate.decoded.encoding;
+    g_currentNoteStorageForm = candidate.storageForm;
     note::LocalNoteKernel* cachedKernel = CurrentNoteKernel();
     // Disk/stage resolution and native text equality are still checked on every
     // open. Reuse only this note's canonical syntax, never another view's metrics.
@@ -2206,6 +2191,7 @@ void ClearNoteEditorSilently(HWND hWnd, const std::wstring& nextNotePath) {
     if (g_hPdfView && g_pdf.kind == DocKind::None) InvalidateRect(g_hPdfView, nullptr, FALSE);
     BeginNoteViewActivation(g_hNoteEdit, note::NoteNavigationPathKey(nextNotePath));
     ResetCurrentNoteTextCore(CurrentActiveNoteViewIdentity().note_id, L"", 0);
+    g_currentNoteStorageForm = {};
 
     struct NoteSwitchRedrawGuard {
         NoteSwitchRedrawGuard() { BeginNoteRenderSwitch(); }
@@ -2414,7 +2400,7 @@ static bool CurrentNoteContentMatchesLinkTarget(
     note::SnapshotIdentity currentIdentity = CaptureCurrentNoteSnapshotIdentity();
     if (!currentIdentity.note_id.valid()) return false;
     std::string bytes;
-    if (!text_encoding::EncodeText(note::NormalizeNoteIndexingText(GetEditText(g_hNoteEdit)),
+    if (!text_encoding::EncodeText(note::NormalizeNoteIndexingText(CurrentNoteStorageText(GetEditText(g_hNoteEdit))),
                                    text_encoding::Encoding::Utf8, &bytes)) return false;
     currentIdentity = note::BuildSnapshotIdentity(
         currentIdentity.note_id,
@@ -3309,7 +3295,7 @@ static HeadingsPaneProjection BuildHeadingsPaneProjection(
         BuildSemanticHeadingListText(&projection.positions, &projection.ranges, &projection.headingLevels);
     if (projection.text.empty()) {
         projection.empty = true;
-        projection.text = L"(見出しがありません)";
+        projection.text = localization::Text(L"note.headings.empty");
         return projection;
     }
 
@@ -3382,7 +3368,7 @@ static BottomPaneProjection BuildCurrentBottomPaneProjection(BottomNoteMode mode
     if (projection.text.empty()) {
         projection.empty = true;
         projection.muted = true;
-        projection.text = L"(ノートをクリック/キー入力するとここに表示します)";
+        projection.text = localization::Text(L"note.preview.empty");
     }
     return projection;
 }

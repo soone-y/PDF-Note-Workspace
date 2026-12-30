@@ -282,7 +282,7 @@ static void WarnAnnotHistoryLoadFailure(const std::wstring& detail) {
     if (g_annotHistoryLoadWarned) return;
     g_annotHistoryLoadWarned = true;
     HWND owner = g_hPdfView ? GetParent(g_hPdfView) : nullptr;
-    std::wstring msg = L"注釈履歴の読み込みに失敗しました。";
+    std::wstring msg = localization::Text(L"annotation.store.history.load_failed");
     if (!detail.empty()) msg += L"\n" + detail;
     ShowPdfSoftNotice(owner, msg, SoftNoticeKind::Warning);
 }
@@ -295,9 +295,9 @@ static bool IsPathUnderRootForAnnotHistory(const std::filesystem::path& child, c
     std::error_code ec2;
     auto rel = std::filesystem::relative(childCanon, rootCanon, ec2);
     if (ec2 || rel.empty()) return false;
-    auto native = rel.native();
-    if (native.empty()) return false;
-    return native[0] != L'.';
+    // Only "." and ".." leave the root; a folder name may start with a dot.
+    const auto first = *rel.begin();
+    return !rel.is_absolute() && first != L"." && first != L"..";
 }
 
 static bool IsAnnotHistoryEnabledForPdf(const std::wstring& pdfPath) {
@@ -944,7 +944,7 @@ bool LoadAnnotHistoryForCurrentPdf() {
     std::error_code existsEc;
     if (!std::filesystem::exists(path, existsEc)) {
         if (existsEc) {
-            WarnAnnotHistoryLoadFailure(L"ファイルの存在確認に失敗しました: " + path.wstring());
+            WarnAnnotHistoryLoadFailure(localization::Text(L"annotation.store.history.check_failed") + path.wstring());
             return false;
         }
         return true;
@@ -952,20 +952,20 @@ bool LoadAnnotHistoryForCurrentPdf() {
     std::string json;
     if (!ReadFileBytesNoFollowLimitedWin32(path, kMaxAnnotHistoryJsonBytes, json)) {
         WarnAnnotHistoryLoadFailure(
-            L"注釈履歴が大きすぎる、reparse point である、または安全に読み込めません: " + path.wstring());
+            localization::Text(L"annotation.store.history.unsafe") + path.wstring());
         return false;
     }
     if (!json.empty() &&
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, json.data(),
                             static_cast<int>(json.size()), nullptr, 0) == 0) {
-        WarnAnnotHistoryLoadFailure(L"注釈履歴が正しい UTF-8 ではありません: " + path.wstring());
+        WarnAnnotHistoryLoadFailure(localization::Text(L"annotation.store.history.not_utf8") + path.wstring());
         return false;
     }
     AnnotHistoryJsonValue root;
     AnnotHistoryJsonParser parser(json);
     if (!parser.Parse(root)) {
         WarnAnnotHistoryLoadFailure(
-            L"注釈履歴JSONを解析できません。元ファイルを保持したため、自動では変更しません: " +
+            localization::Text(L"annotation.store.history.parse_failed") +
             path.wstring());
         return false;
     }
@@ -975,7 +975,7 @@ bool LoadAnnotHistoryForCurrentPdf() {
     // delete, quarantine, or overwrite it; start a new session history.
     g_annotHistoryDirty = false;
     WarnAnnotHistoryLoadFailure(
-        L"既存の注釈履歴は対応する注釈内容を検証できないため復元しません。元ファイルは保持されています: " +
+        localization::Text(L"annotation.store.history.not_restored") +
         path.wstring());
     return false;
 }
@@ -1066,7 +1066,7 @@ static bool RewriteClropPdfIdForCurrentPdf(HWND owner,
 
     std::wstring err;
     if (!clrop_bridge::SaveAnnotations(clropPath, g_pdf.path, annots, err)) {
-        std::wstring msg = L"clrop の pdf_id 更新に失敗しました。\n";
+        std::wstring msg = localization::Text(L"annotation.store.pdf_id_update_failed");
         if (!err.empty()) msg += L"\n\n" + err;
         ShowPdfMessageDialog(owner, L"clrop", msg, SoftNoticeKind::Error,
                              {{L"", clropPath}, {L"", g_pdf.path}});
@@ -1159,7 +1159,7 @@ static bool StageMergeAnnotationEquals(const Annotation& a, const Annotation& b)
     ApplyLoadedAnnotationsForCurrentPdf(std::move(stagedLoaded), /*needsIntegrate=*/true, &loadedId,
                                         /*requireStrongValidation=*/false);
     if (notifyRecovered) {
-        ShowPdfSoftNotice(owner, L"未統合の注釈差分から復元しました。", SoftNoticeKind::Info);
+        ShowPdfSoftNotice(owner, localization::Text(L"annotation.store.recovered"), SoftNoticeKind::Info);
     }
     return true;
 }
@@ -1176,7 +1176,7 @@ static bool StageMergeAnnotationEquals(const Annotation& a, const Annotation& b)
     std::wstring err;
     std::vector<Annotation> stagedLoaded;
     if (!file_output::LoadResolvedStagedAnnotations(g_pdf.path, stage, &stagedLoaded, &err)) {
-        std::wstring msg = L"未統合の注釈差分の読み込みに失敗しました。";
+        std::wstring msg = localization::Text(L"annotation.store.recovery_failed");
         if (!err.empty()) msg += L"\n\n" + err;
         ShowPdfMessageDialog(owner, L"clrop recovery", msg, SoftNoticeKind::Error,
                              {{L"", g_pdf.path},
@@ -1328,11 +1328,13 @@ bool LoadAnnotationsForCurrentPdf(HWND owner) {
         return true;
     }
     const clrop::PdfId expectedId = isImage ? clrop::ComputePdfId(g_pdf.path) : BuildCurrentOpenPdfFastId();
+    size_t unreadableItems = 0;
     const auto validation = isImage ? clrop_bridge::LoadAnnotationsValidation::Strong
                                     : clrop_bridge::LoadAnnotationsValidation::Fast;
     if (!useVerifiedFallback &&
         !clrop_bridge::LoadAnnotations(clropPath, g_pdf.path, loaded, mismatch, &loadedId, err,
-                                       validation, &expectedId)) {
+                                       validation, &expectedId, clrop_bridge::CorruptFileHandling::Quarantine,
+                                       &unreadableItems)) {
         bool recovered = false;
         if (!TryRecoverStagedAnnotationsForCurrentPdf(owner, /*promptBeforeApply=*/false,
                                                       /*notifyRecovered=*/true, &recovered)) {
@@ -1348,7 +1350,7 @@ bool LoadAnnotationsForCurrentPdf(HWND owner) {
                 L"end recovered_after_load_error elapsed_ms=" + preview_trace::ElapsedMs(startTick));
             return true;
         }
-        std::wstring msg = L"注釈の読み込みに失敗しました。\n";
+        std::wstring msg = localization::Text(L"annotation.store.load_failed");
         if (!err.empty()) msg += err;
         ShowPdfMessageDialog(owner, L"clrop", msg, SoftNoticeKind::Error,
                              {{L"", g_pdf.path}, {L"", clropPath}});
@@ -1413,6 +1415,10 @@ bool LoadAnnotationsForCurrentPdf(HWND owner) {
     }
     ApplyLoadedAnnotationsForCurrentPdf(std::move(loaded), /*needsIntegrate=*/false, &loadedId,
                                         /*requireStrongValidation=*/true);
+    if (unreadableItems > 0) {
+        ShowSoftNotice(owner, localization::Format(L"clrop.load.items_unreadable",
+                           {{L"COUNT", std::to_wstring(unreadableItems)}}), SoftNoticeKind::Warning);
+    }
 
     // If a staged .clrop diff exists (e.g. after a crash), let the user recover it.
     {

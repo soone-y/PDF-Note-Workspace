@@ -402,6 +402,11 @@ static std::string AsciiLower(std::string_view value) {
 static bool IsAsciiXmlSpace(char ch);
 
 static bool HasExternalRelationshipTarget(std::string_view xml) {
+    // The search below reads ASCII-compatible text. Refuse other encodings,
+    // which the converter would still understand.
+    if (StartsWith(xml, "\xEF\xBB\xBF")) xml.remove_prefix(3);
+    if (!xml.empty() && xml.front() != '<' && !IsAsciiXmlSpace(xml.front())) return true;
+    if (xml.find('\0') != std::string_view::npos) return true;
     const std::string lower = AsciiLower(xml);
     size_t search = 0;
     while ((search = lower.find("targetmode", search)) != std::string::npos) {
@@ -420,7 +425,9 @@ static bool HasExternalRelationshipTarget(std::string_view xml) {
         const char quote = lower[cursor++];
         const size_t end = lower.find(quote, cursor);
         if (end == std::string::npos) return true;
-        if (lower.substr(cursor, end - cursor) == "external") return true;
+        // Anything but a plain "Internal" may still read as "External" after
+        // XML decoding, for example "Ext&#101;rnal".
+        if (lower.substr(cursor, end - cursor) != "internal") return true;
         search = end + 1;
     }
     return false;

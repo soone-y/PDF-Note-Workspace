@@ -115,6 +115,30 @@ fs::path Directory(const fs::path &stage) {
        IsSamePath(stage.parent_path(), StageDir(StagedDiffKind::Clrop)));
   return WorkspaceRecoveryRoot() / StagePathHash(stage);
 }
+// All cooperating readers and writers use the same stage key, including
+// while a completed directory is being moved. Nested saves are recursive.
+std::wstring ReviewMutexName(const fs::path &stage) {
+  return L"Global\\PdfNoteRecovery_" + StagePathHash(stage);
+}
+class ReviewLock {
+  HANDLE handle_ = nullptr;
+public:
+  explicit ReviewLock(const fs::path &stage) {
+    handle_ = CreateMutexW(nullptr, FALSE, ReviewMutexName(stage).c_str());
+    Need(handle_ != nullptr);
+    const auto status = WaitForSingleObject(handle_, 0);
+    if (status != WAIT_OBJECT_0 && status != WAIT_ABANDONED) {
+      CloseHandle(handle_);
+      throw std::runtime_error("recovery in use");
+    }
+  }
+  ReviewLock(const ReviewLock &) = delete;
+  ReviewLock &operator=(const ReviewLock &) = delete;
+  ~ReviewLock() {
+    ReleaseMutex(handle_);
+    CloseHandle(handle_);
+  }
+};
 void EnsureRecoveryDirectory(const fs::path &directory) {
   // Creating a directory is itself a write. Use the same local-path contract
   // as recovery records before creating the workspace's recovery directory.
@@ -226,6 +250,323 @@ void ValidateLabels(const recovery::Review &review,
          label == recovery::ReviewLabel::NeedsReview);
   }
 }
+// The head is published last. A failed mirror write (including read-back
+// failure after replacement) must never select an uncommitted version.
+bool HasHead(const fs::path &head) {
+  const auto attrs = GetFileAttributesW(ToExtendedWin32PathIfAbsoluteLocal(head).c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    Need(GetLastError() == ERROR_FILE_NOT_FOUND);
+    return false;
+  }
+  Need(!(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)));
+  return true;
+}
+bool VersionName(std::string_view name) {
+  constexpr std::string_view prefix = "candidate_";
+  if (name.size() <= prefix.size() + 4 || name.substr(0, prefix.size()) != prefix ||
+      name.substr(name.size() - 4) != ".bin")
+    return false;
+  name.remove_prefix(prefix.size());
+  name.remove_suffix(4);
+  return name.find_first_not_of("0123456789_") == std::string_view::npos &&
+         std::count(name.begin(), name.end(), '_') == 2 &&
+         name.front() != '_' && name.back() != '_' && name.find("__") == std::string_view::npos;
+}
+struct CandidateHead {
+  std::string name, digest;
+};
+CandidateHead ParseHead(std::string_view fields) {
+  CandidateHead result{Take(fields), Take(fields)};
+  Need(fields.empty() && VersionName(result.name) && result.digest.size() == 64 &&
+       result.digest.find_first_not_of("0123456789abcdef") == std::string::npos);
+  return result;
+}
+std::optional<std::string> CandidateRecord(const fs::path &directory) {
+  const auto head = directory / L"candidate.head";
+  const auto backup = directory / L"candidate.confirmed";
+  if (HasHead(head)) {
+    try {
+      auto record = Bytes(head);
+      (void)ParseHead(record);
+      return record;
+    } catch (...) {
+      Need(HasHead(backup));
+    }
+  }
+  if (!HasHead(backup))
+    return std::nullopt;
+  const auto bytes = Bytes(backup);
+  std::string_view fields(bytes);
+  const auto pending = Take(fields);
+  auto record = Take(fields);
+  Need(fields.empty());
+  (void)ParseHead(record);
+  if (!pending.empty()) {
+    // The previous head is authoritative only while the exact rename source
+    // still exists. A missing source may mean that the new head was committed.
+    Need(VersionName("candidate_" + pending + ".bin"));
+    Need(HasHead(directory / (L"pending_" + fs::u8path(pending).wstring() + L".tmp")));
+  }
+  return record;
+}
+void BackupHead(const fs::path &directory, std::string_view record,
+                std::string_view pending) {
+  std::string bytes;
+  Put(bytes, pending);
+  Put(bytes, record);
+  Write(directory / L"candidate.confirmed", bytes);
+}
+// Suffix of candidate_<suffix>.bin, or empty for any other name.
+std::string VersionSuffix(std::string_view name) {
+  return VersionName(name) ? std::string(name.substr(10, name.size() - 14)) : std::string();
+}
+// A transaction file exists only until its rename publishes the head.
+bool HasTransaction(const fs::path &directory, const std::string &suffix) {
+  const auto wide = fs::u8path(suffix).wstring();
+  return HasHead(directory / (L"pending_" + wide + L".tmp")) ||
+         HasHead(directory / (L"pin_" + wide + L".tmp"));
+}
+// v0.9.715 and earlier ignore candidate.head. They commit an edit by writing
+// a version and then the mirror, with no transaction file. Such an edit is
+// newer than the head, so never hide it behind the head: stop, keep every file.
+// A mirror written by this writer always has a version with a live transaction
+// file (it is speculative) or equals the committed content.
+void RejectForeignMirror(const recovery::Review &review,
+                         const recovery::Candidate &committed, bool writing) {
+  const auto mirror = review.directory / L"candidate.bin";
+  if (!HasHead(mirror))
+    return;
+  std::string bytes, normalized;
+  try {
+    bytes = Bytes(mirror);
+    normalized = Encode(Decode(bytes));
+  } catch (...) {
+    // Reading can continue from the verified version. A write cannot
+    // assume an unreadable mirror is safe to replace.
+    Need(!writing);
+    return;
+  }
+  if (normalized == Encode(committed))
+    return;
+  bool foreign = false;
+  for (const auto &entry : fs::directory_iterator(review.directory)) {
+    const auto suffix = VersionSuffix(entry.path().filename().u8string());
+    if (suffix.empty())
+      continue;
+    std::string version;
+    try {
+      version = Bytes(entry.path());
+    } catch (...) {
+      continue;
+    }
+    if (version != bytes)
+      continue;
+    if (HasTransaction(review.directory, suffix))
+      return;
+    foreign = true;
+  }
+  // Reading can still use the verified head. Never overwrite a different,
+  // decodable mirror with no live transaction explaining it.
+  Need(!foreign && !writing);
+}
+recovery::Candidate LoadCandidate(const recovery::Review &review, bool writing = false) {
+  const auto mirror = review.directory / L"candidate.bin";
+  auto checked = [&](const fs::path &path) {
+    auto result = Decode(Bytes(path));
+    ValidateLabels(review, result);
+    return result;
+  };
+  if (const auto record = CandidateRecord(review.directory)) {
+    const auto head = ParseHead(*record);
+    const auto version = review.directory / fs::u8path(head.name);
+    auto matching = [&](const fs::path &path) -> std::optional<recovery::Candidate> {
+      try {
+        if (Hash(path) == head.digest)
+          return checked(path);
+      } catch (...) {
+        // A missing, locked or invalid copy must not mask a verified sibling.
+      }
+      return std::nullopt;
+    };
+    auto result = [&] {
+      if (auto found = matching(version))
+        return std::move(*found);
+      if (auto found = matching(mirror))
+        return std::move(*found);
+      for (const auto &entry : fs::directory_iterator(review.directory)) {
+        if (VersionName(entry.path().filename().u8string()) && entry.path() != version)
+          if (auto found = matching(entry.path()))
+            return std::move(*found);
+      }
+      throw std::runtime_error("No matching committed recovery version");
+    }();
+    RejectForeignMirror(review, result, writing);
+    return result;
+  }
+  // A marked directory has already used the record protocol. Even after
+  // external removal of both selectors and the pending marker, its mirror
+  // cannot become a legacy commit.
+  Need(!HasHead(review.directory / L"candidate.required"));
+  // Older head-based writers left a pending file across interrupted writes.
+  // Without either selector, never promote their speculative mirror.
+  // A legacy pin leaves pin_<suffix>.tmp instead. It never writes the mirror
+  // or an existing version, and a remaining pin was never renamed to the head,
+  // so it committed nothing. Only keep its version out of the agreement below.
+  std::vector<fs::path> pinVersions;
+  for (const auto &entry : fs::directory_iterator(review.directory)) {
+    const auto name = entry.path().filename().u8string();
+    if (entry.path().extension() != L".tmp")
+      continue;
+    Need(name.compare(0, 8, "pending_") != 0);
+    if (name.compare(0, 4, "pin_") == 0 &&
+        VersionName("candidate_" + name.substr(4, name.size() - 8) + ".bin"))
+      pinVersions.push_back(review.directory /
+                            fs::u8path("candidate_" + name.substr(4, name.size() - 8) + ".bin"));
+  }
+  const auto pinned = [&](const fs::path &path) {
+    return std::any_of(pinVersions.begin(), pinVersions.end(),
+                       [&](const fs::path &pin) { return IsSamePath(pin, path); });
+  };
+  // Legacy reviews have no commit record. Never guess by mtime or PID.
+  // If the primary is unavailable, require all readable versions to agree.
+  try {
+    return checked(mirror);
+  } catch (...) {
+    std::optional<std::string> agreed;
+    for (const auto &entry : fs::directory_iterator(review.directory)) {
+      if (!VersionName(entry.path().filename().u8string()) || pinned(entry.path()))
+        continue;
+      const auto bytes = Bytes(entry.path());
+      if (agreed)
+        Need(*agreed == bytes);
+      else
+        agreed = bytes;
+    }
+    Need(agreed.has_value());
+    auto result = Decode(*agreed);
+    ValidateLabels(review, result);
+    return result;
+  }
+}
+// A guarded backup may outlive its version. Recreating pending_<id>.tmp
+// would make that obsolete backup eligible before the next BackupHead.
+bool CandidateNumberAvailable(const fs::path &directory, const std::string &id) {
+  Need(VersionName("candidate_" + id + ".bin"));
+  if (HasTransaction(directory, id) ||
+      HasHead(directory / fs::u8path("candidate_" + id + ".bin")))
+    return false;
+  const auto backup = directory / L"candidate.confirmed";
+  if (HasHead(backup)) {
+    const auto bytes = Bytes(backup);
+    std::string_view fields(bytes);
+    try {
+      return Take(fields) != id;
+    } catch (const std::runtime_error &) {
+      // A malformed first field cannot authorize any pending file.
+      return true;
+    }
+  }
+  return true;
+}
+std::wstring NextCandidateNumber(const fs::path &directory) {
+  static thread_local uint64_t sequence = 0;
+  for (;;) {
+    Need(sequence != UINT64_MAX);
+    const auto id = std::to_wstring(GetCurrentProcessId()) + L"_" +
+                    std::to_wstring(GetTickCount64()) + L"_" + std::to_wstring(++sequence);
+    if (CandidateNumberAvailable(directory, WideToUTF8(id)))
+      return id;
+  }
+}
+
+// A recovered session may have only candidate.bin left. Preserve its
+// verified bytes independently before the next edit overwrites the mirror.
+void EnsureStoredVersion(const fs::path &directory, const CandidateHead &prior) {
+  auto matches = [&](const fs::path &path) {
+    try {
+      return Hash(path) == prior.digest;
+    } catch (...) {
+      return false;
+    }
+  };
+  if (matches(directory / fs::u8path(prior.name)))
+    return;
+  for (const auto &entry : fs::directory_iterator(directory))
+    if (VersionName(entry.path().filename().u8string()) && matches(entry.path()))
+      return;
+  const auto mirror = directory / L"candidate.bin";
+  Need(matches(mirror));
+  const auto copy = directory / (L"candidate_" + NextCandidateNumber(directory) + L".bin");
+  Write(copy, Bytes(mirror));
+  Need(Hash(copy) == prior.digest);
+}
+
+void PublishCandidate(recovery::Review &review, const std::string &bytes,
+                      bool updateMirror) {
+  Need(bytes.size() <= limit);
+  std::optional<std::string> prior;
+  if (updateMirror) {
+    prior = CandidateRecord(review.directory);
+    Need(prior.value_or("") == review.candidateRecord);
+    if (prior) {
+      const auto required = review.directory / L"candidate.required";
+      if (!HasHead(required))
+        Write(required, "1");
+      EnsureStoredVersion(review.directory, ParseHead(*prior));
+    }
+  }
+  const auto suffix = NextCandidateNumber(review.directory);
+  const auto version = review.directory / (L"candidate_" + suffix + L".bin");
+  // A legacy pin (updateMirror == false) uses its own name. LoadCandidate can
+  // then tolerate its leftovers without trusting a writer's speculative mirror.
+  const auto pending =
+      review.directory / ((updateMirror ? L"pending_" : L"pin_") + suffix + L".tmp");
+  const auto head = review.directory / L"candidate.head";
+  // Reserve the migration version before creating it. Even an interruption
+  // between the two writes must leave the legacy agreement set unchanged.
+  if (!updateMirror)
+    Write(pending, "");
+  Write(version, bytes);
+  std::string record;
+  Put(record, version.filename().u8string());
+  const auto digest = Hash(version);
+  Put(record, digest);
+  Write(pending, record);
+  if (prior)
+    BackupHead(review.directory, *prior, WideToUTF8(suffix));
+  const auto mirror = review.directory / L"candidate.bin";
+  try {
+    if (updateMirror)
+      Write(mirror, bytes);
+    // The atomic rename is the commit point. The same-directory
+    // rename publishes a previously flushed and verified record.
+    Need(workspace_write_boundary::Allows(fs::path(g_workspaceRoot), head,
+                                         review.directory, {}, nullptr) &&
+         write_checks::IsSafeLocalPath(pending) && write_checks::IsSafeLocalPath(head));
+    Need(Bytes(pending) == record && Bytes(version) == bytes && Hash(version) == digest &&
+         CandidateRecord(review.directory) == prior &&
+         (!updateMirror || Bytes(mirror) == bytes));
+    Need(MoveFileExW(ToExtendedWin32PathIfAbsoluteLocal(pending).c_str(),
+                     ToExtendedWin32PathIfAbsoluteLocal(head).c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE);
+  } catch (...) {
+    // Also repair the legacy mirror if our attempted bytes reached it.
+    // Even if this repair fails, the old head still selects the prior version.
+    if (prior && Bytes(mirror) == bytes && CandidateRecord(review.directory) == prior) {
+      const auto restored = Encode(LoadCandidate(review));
+      if (restored != bytes)
+        Write(mirror, restored);
+    }
+    throw;
+  }
+  review.candidateRecord.swap(record);
+  // Do not report a committed operation as failed if refreshing redundancy fails.
+  try {
+    BackupHead(review.directory, review.candidateRecord, {});
+  } catch (...) {
+    // The primary head is valid. The guarded old record cannot be promoted.
+  }
+}
 void Observe(recovery::Candidate &candidate) {
   Need(CaptureStageDestinationObservation(
       candidate.destination, &candidate.destinationExists, nullptr));
@@ -234,8 +575,13 @@ void Observe(recovery::Candidate &candidate) {
 }
 void SaveIntent(const recovery::Review &review,
                 const recovery::Candidate &candidate) {
-  static uint64_t sequence = 0;
-  const auto bytes = Encode(candidate);
+  static thread_local uint64_t sequence = 0;
+  std::string bytes = "recovery-intent-v2\n";
+  Put(bytes, review.candidate.pdf.generic_u8string());
+  Put(bytes, review.candidate.destination.generic_u8string());
+  Put(bytes, review.candidate.pdfHash);
+  Put(bytes, Encode(candidate));
+  Need(bytes.size() <= limit);
   const auto version =
       review.directory /
       (L"save_intent_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
@@ -297,6 +643,40 @@ bool OutputMatches(const recovery::Review &review,
     return false;
   }
 }
+// Save As may publish to a different destination. Bind that intent to
+// the source selection as well as the output, even for identical PDFs.
+std::optional<recovery::Candidate> MatchingIntent(const recovery::Review &review) {
+  const auto path = review.directory / L"save_intent.bin";
+  if (!PathExistsWin32(path))
+    return std::nullopt;
+  const auto bytes = Bytes(path);
+  std::string_view fields(bytes);
+  constexpr std::string_view magic = "recovery-intent-v2\n";
+  const auto &current = review.candidate;
+  const auto same = [&](const fs::path &pdf, const fs::path &dest, const std::string &hash) {
+    return (pdf.empty() ? current.pdf.empty() : IsSamePath(pdf, current.pdf)) &&
+           (dest.empty() ? current.destination.empty() : IsSamePath(dest, current.destination)) &&
+           hash == current.pdfHash;
+  };
+  bool sourceMatches = false;
+  recovery::Candidate saved;
+  if (fields.substr(0, magic.size()) == magic) {
+    fields.remove_prefix(magic.size());
+    const auto pdf = fs::u8path(Take(fields));
+    const auto dest = fs::u8path(Take(fields));
+    const auto hash = Take(fields);
+    sourceMatches = same(pdf, dest, hash);
+    saved = Decode(Take(fields));
+    Need(fields.empty());
+  } else {
+    saved = Decode(fields);
+  }
+  if ((!sourceMatches && !same(saved.pdf, saved.destination, saved.pdfHash)) ||
+      saved.note != current.note || Annots(saved.annotations) != Annots(current.annotations) ||
+      !OutputMatches(review, saved))
+    return std::nullopt;
+  return saved;
+}
 std::string Manifest(const recovery::Review &review);
 void PreserveArtifact(recovery::Review &review, const fs::path &path) {
   if (!PathExistsWin32(path) ||
@@ -318,12 +698,9 @@ void PreserveArtifact(recovery::Review &review, const fs::path &path) {
 void ResumeSaveChecked(recovery::Review &review) {
   // The intent is durable before any destination write. It lets a restart
   // recognize a completed write even if the saved receipt could not be written.
-  const auto intent = review.directory / L"save_intent.bin";
-  if (!review.candidate.saved && PathExistsWin32(intent)) {
-    auto saved = Decode(Bytes(intent));
-    if (saved.note == review.candidate.note &&
-        Annots(saved.annotations) == Annots(review.candidate.annotations) &&
-        OutputMatches(review, saved)) {
+  if (!review.candidate.saved) {
+    if (auto intent = MatchingIntent(review)) {
+      auto saved = std::move(*intent);
       const auto pending = review.directory / L"save_stage.bin";
       if (PathExistsWin32(pending)) {
         const auto path = fs::u8path(Bytes(pending));
@@ -536,21 +913,25 @@ bool WriteRecoveryNoteInProcess(const std::filesystem::path &destination,
   return true;
 }
 
-bool ProtectStageRecovery(const recovery::Review &review,
+bool ProtectStageRecovery(recovery::Review &review,
                           const recovery::Candidate &candidate) {
   try {
-    recovery_store::Validate(review);
-    recovery_store::ValidateLabels(review, candidate);
-    const auto bytes = recovery_store::Encode(candidate);
-    static uint64_t sequence = 0;
-    const auto version =
-        review.directory /
-        (L"candidate_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
-         std::to_wstring(GetTickCount64()) + L"_" +
-         std::to_wstring(++sequence) + L".bin");
-    recovery_store::Need(!PathExistsWin32(version));
-    recovery_store::Write(version, bytes);
-    recovery_store::Write(review.directory / L"candidate.bin", bytes);
+    using namespace recovery_store;
+    const ReviewLock lock(review.primaryStage);
+    Validate(review);
+    ValidateLabels(review, candidate);
+    const auto bytes = Encode(candidate);
+    Need(HasHead(review.directory / L"review.bin"));
+    const auto observed = CandidateRecord(review.directory);
+    if (observed)
+      Need(*observed == review.candidateRecord);
+    // Re-run foreign edit detection even when the head did not change.
+    const auto prior = LoadCandidate(review, true);
+    if (!observed) {
+      Need(Encode(prior) == review.candidateRecord);
+      PublishCandidate(review, review.candidateRecord, false);
+    }
+    recovery_store::PublishCandidate(review, bytes, true);
     return true;
   } catch (...) {
     return false;
@@ -565,6 +946,7 @@ bool PrepareStageRecovery(const std::filesystem::path &stage,
     using namespace recovery_store;
     recovery::Review review;
     review.primaryStage = stage;
+    const ReviewLock lock(stage);
     review.directory = Directory(stage);
     EnsureRecoveryDirectory(review.directory);
     bool reused = PathExistsWin32(review.directory / L"completed.bin") &&
@@ -575,31 +957,23 @@ bool PrepareStageRecovery(const std::filesystem::path &stage,
       previous.primaryStage = stage;
       previous.directory = review.directory;
       LoadManifest(previous, Bytes(review.directory / L"review.bin"));
-      previous.candidate = Decode(Bytes(review.directory / L"candidate.bin"));
-      ValidateLabels(previous, previous.candidate);
-      bool published = previous.candidate.saved;
-      if (!published &&
-          PathExistsWin32(review.directory / L"save_intent.bin")) {
-        const auto intent =
-            Decode(Bytes(review.directory / L"save_intent.bin"));
-        published = intent.note == previous.candidate.note &&
-                    Annots(intent.annotations) ==
-                        Annots(previous.candidate.annotations) &&
-                    OutputMatches(previous, intent);
-      }
-      if (published)
-        for (const auto &artifact : previous.artifacts)
-          if ((IsSamePath(artifact.original, stage) ||
-               IsSamePath(artifact.original, StageMetaPath(stage))) &&
-              PathExistsWin32(artifact.original) &&
-              Hash(artifact.original) != artifact.hash)
-            reused = true;
+      previous.candidate = LoadCandidate(previous);
+      // Only consult a pending receipt if a different stage actually occupies
+      // the same path. Otherwise ResumeSave handles damaged or busy intents.
+      for (const auto &artifact : previous.artifacts)
+        if ((IsSamePath(artifact.original, stage) ||
+             IsSamePath(artifact.original, StageMetaPath(stage))) &&
+            PathExistsWin32(artifact.original) &&
+            Hash(artifact.original) != artifact.hash) {
+          reused = previous.candidate.saved || MatchingIntent(previous).has_value();
+          break;
+        }
     }
     if (reused) {
       // Normal stage revision numbers can restart after all active stages
       // have been consumed. Never reuse a completed review for a new file at
       // the same stage path; preserve its entire history under a new name.
-      static uint64_t sequence = 0;
+      static thread_local uint64_t sequence = 0;
       fs::path history;
       do {
         history = review.directory.wstring() + L"_completed_" +
@@ -618,12 +992,16 @@ bool PrepareStageRecovery(const std::filesystem::path &stage,
     }
     if (PathExistsWin32(review.directory / L"review.bin")) {
       LoadManifest(review, Bytes(review.directory / L"review.bin"));
-      review.candidate = Decode(Bytes(review.directory / L"candidate.bin"));
-      ValidateLabels(review, review.candidate);
+      const auto observed = CandidateRecord(review.directory);
+      review.candidate = LoadCandidate(review);
+      Need(CandidateRecord(review.directory) == observed);
+      review.candidateRecord = observed ? *observed : Encode(review.candidate);
       ResumeSave(review);
       *output = std::move(review);
       return true;
     }
+    // Do not initialize over a previously edited review whose manifest vanished.
+    Need(!HasHead(review.directory / L"candidate.required"));
     auto inspection = InspectStagedDiff(stage);
     review.isNote = inspection.isNote;
     review.incomplete = inspection.incomplete;
@@ -715,7 +1093,12 @@ bool PrepareStageRecovery(const std::filesystem::path &stage,
     if (review.isNote && !review.candidate.destinationExists &&
         review.candidate.note.empty() && review.sources.size() > 1)
       review.candidate.note = review.sources[1].note;
-    Need(ProtectStageRecovery(review, review.candidate));
+    Validate(review);
+    ValidateLabels(review, review.candidate);
+    review.candidateRecord = CandidateRecord(review.directory).value_or("");
+    if (!review.candidateRecord.empty() || HasHead(review.directory / L"candidate.bin"))
+      Need(Encode(LoadCandidate(review, true)) == Encode(review.candidate));
+    PublishCandidate(review, Encode(review.candidate), true);
     Write(review.directory / L"review.bin", Manifest(review));
     *output = std::move(review);
     return true;
@@ -786,6 +1169,7 @@ bool SelectStageRecoveryPdf(recovery::Review &review,
 bool CompleteStageRecovery(recovery::Review &review) {
   try {
     using namespace recovery_store;
+    const ReviewLock lock(review.primaryStage);
     Validate(review);
     Need(review.candidate.saved && DestinationMatches(review.candidate) &&
          OutputMatches(review, review.candidate) && SourcesMatch(review));
@@ -821,12 +1205,16 @@ bool CompleteStageRecovery(recovery::Review &review) {
 
 bool SaveStageRecovery(recovery::Review &review, recovery::Candidate &candidate,
                        const std::filesystem::path &newDestination) {
+  std::optional<recovery_store::ReviewLock> lock;
+  bool protectedHere = false;
   try {
+    lock.emplace(review.primaryStage);
     using namespace recovery_store;
     Validate(review);
     Need(review.recoverable &&
          (!review.incomplete || candidate.partialAccepted));
     Need(ProtectStageRecovery(review, candidate) && SourcesMatch(review));
+    protectedHere = true;
     review.candidate = candidate;
     if (newDestination.empty()) {
       ResumeSave(review);
@@ -956,6 +1344,8 @@ bool SaveStageRecovery(recovery::Review &review, recovery::Candidate &candidate,
     Need(ProtectStageRecovery(review, next));
     return CompleteStageRecovery(review);
   } catch (...) {
+    if (!protectedHere)
+      return false;
     try {
       review.candidate = candidate;
       recovery_store::ResumeSave(review);

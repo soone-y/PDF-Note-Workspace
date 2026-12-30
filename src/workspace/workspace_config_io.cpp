@@ -1260,10 +1260,10 @@ void SaveSettingsPreset(HWND hWnd) {
                             {{localization::Text(L"dialog.path.destination"), presetPath.wstring()}});
     } catch (const std::exception& ex) {
         AppendMainOperationExceptionLog("SaveSettingsPreset", ex.what());
-        ReportMainOperationException(hWnd, L"設定プリセット保存");
+        ReportMainOperationException(hWnd, localization::Text(L"main.operation.preset_save").c_str());
     } catch (...) {
         AppendMainOperationExceptionLog("SaveSettingsPreset", nullptr);
-        ReportMainOperationException(hWnd, L"設定プリセット保存");
+        ReportMainOperationException(hWnd, localization::Text(L"main.operation.preset_save").c_str());
     }
 }
 
@@ -1323,10 +1323,10 @@ void LoadSettingsPreset(HWND hWnd) {
     ShowSoftNotice(hWnd, localization::Text(L"workspace.config_io.bb59d199ea60").c_str());
     } catch (const std::exception& ex) {
         AppendMainOperationExceptionLog("LoadSettingsPreset", ex.what());
-        ReportMainOperationException(hWnd, L"設定プリセット読込");
+        ReportMainOperationException(hWnd, localization::Text(L"main.operation.preset_load").c_str());
     } catch (...) {
         AppendMainOperationExceptionLog("LoadSettingsPreset", nullptr);
-        ReportMainOperationException(hWnd, L"設定プリセット読込");
+        ReportMainOperationException(hWnd, localization::Text(L"main.operation.preset_load").c_str());
     }
 }
 
@@ -2004,11 +2004,11 @@ void SaveAllManual(HWND hWnd) {
     } catch (const std::exception& ex) {
         AppendMainOperationExceptionLog("SaveAllManual", ex.what());
         preview_trace::Append(L"SaveAllManual", L"exception=std");
-        ReportMainOperationException(hWnd, L"統合保存");
+        ReportMainOperationException(hWnd, localization::Text(L"main.operation.merge_save").c_str());
     } catch (...) {
         AppendMainOperationExceptionLog("SaveAllManual", nullptr);
         preview_trace::Append(L"SaveAllManual", L"exception=unknown");
-        ReportMainOperationException(hWnd, L"統合保存");
+        ReportMainOperationException(hWnd, localization::Text(L"main.operation.merge_save").c_str());
     }
 }
 
@@ -2035,10 +2035,10 @@ void SaveCurrentNoteManual(HWND hWnd) {
     ShowSoftNotice(hWnd, msg);
     } catch (const std::exception& ex) {
         AppendMainOperationExceptionLog("SaveCurrentNoteManual", ex.what());
-        ReportMainOperationException(hWnd, L"ノート直接保存");
+        ReportMainOperationException(hWnd, localization::Text(L"main.operation.note_save").c_str());
     } catch (...) {
         AppendMainOperationExceptionLog("SaveCurrentNoteManual", nullptr);
-        ReportMainOperationException(hWnd, L"ノート直接保存");
+        ReportMainOperationException(hWnd, localization::Text(L"main.operation.note_save").c_str());
     }
 }
 

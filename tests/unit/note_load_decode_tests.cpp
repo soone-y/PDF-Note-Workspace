@@ -70,6 +70,35 @@ int main() {
           "a byte-identical stage is redundant even for an editor cached by this process");
     Check(ChooseNoteLoadSource({false, true, false, false, false}) == NoteLoadChoice::Stage,
           "a stage is used without prompting when it is the only readable candidate");
+    {
+        using note_load_decode::StorageForm;
+        const auto roundTrip = [](const std::wstring& stored, StorageForm::Newline newline) {
+            std::wstring editor;
+            StorageForm form;
+            return note_load_decode::ToEditorText(stored, &editor, &form) && form.newline == newline &&
+                note_load_decode::ToStorageText(editor, form) == stored;
+        };
+        Check(roundTrip(L"a\nb\n", StorageForm::Newline::Lf), "LF notes keep LF");
+        Check(roundTrip(L"a\rb\r", StorageForm::Newline::Cr), "CR notes keep CR");
+        Check(roundTrip(L"a\r\nb", StorageForm::Newline::CrLf), "CRLF notes keep CRLF");
+        Check(roundTrip(L"no break", StorageForm::Newline::CrLf), "a note without line breaks uses CRLF");
+        const std::wstring special = std::wstring(L"one") + L'\0' + L"two\u2028\u2029\x0007\x000B\uFFFC\uFDD0\uFDEF\uFFF9\uFFFF";
+        Check(roundTrip(special, StorageForm::Newline::CrLf), "characters the editor cannot hold survive");
+        std::wstring editor;
+        StorageForm form;
+        Check(note_load_decode::ToEditorText(special + L"\uF800", &editor, &form) &&
+              form.placeholderBase != 0xF800 && note_load_decode::ToStorageText(editor, form) == special + L"\uF800" &&
+              editor.find(L'\0') == std::wstring::npos && editor.find(L'\u2028') == std::wstring::npos,
+              "placeholders avoid private-use characters already in the note");
+        Check(note_load_decode::ToEditorText(L"\uF800x", &editor, &form) && form.placeholderBase == 0 &&
+              note_load_decode::ToStorageText(editor, form) == L"\uF800x",
+              "private-use text alone is left as it is");
+        Check(note_load_decode::ToEditorText(L"one\r\r\ntwo", &editor, &form) && editor == L"one\r\n\r\ntwo",
+              "CR CR LF reaches the editor as line breaks instead of being dropped");
+        std::wstring everyBlock(1, L'\0');
+        for (wchar_t ch = 0xE000; ch < 0xF900; ch += 0x20) everyBlock += ch;
+        Check(!note_load_decode::ToEditorText(everyBlock, &editor, &form), "no free placeholder block refuses the note");
+    }
     Check(ChooseNoteLoadSource({true, true, false, true, false}) == NoteLoadChoice::Stage,
           "a cached editor uses a resolved stage without prompting");
     Check(ChooseNoteLoadSource({true, true, false, false, true}) == NoteLoadChoice::Stage,

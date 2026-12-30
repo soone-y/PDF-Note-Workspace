@@ -428,8 +428,7 @@ bool IsPathUnderRoot(const std::filesystem::path &path,
 }
 
 bool IsUnsupportedPath(const std::filesystem::path &path) {
-  const std::wstring w = path.wstring();
-  return w.rfind(L"\\\\", 0) == 0;
+  return HasNetworkOrDevicePrefix(path.wstring());
 }
 
 std::wstring SanitizeNoteFileNamePart(std::wstring name) {
@@ -818,7 +817,7 @@ CaptureCurrentNoteBytes(note::SnapshotIdentity *outIdentity = nullptr) {
   if (!g_lastNoteTextEncodingError.empty()) return {};
   std::string bytes;
   text_encoding::ErrorCode encodingCode = text_encoding::ErrorCode::None;
-  if (!text_encoding::EncodeText(ReadCurrentNoteText(), CurrentNoteStorageEncoding(),
+  if (!text_encoding::EncodeText(CurrentNoteStorageText(ReadCurrentNoteText()), CurrentNoteStorageEncoding(),
                                  &bytes, &g_lastNoteTextEncodingError, &encodingCode)) {
     g_lastNoteTextEncodingError = localization::Text(text_encoding::ErrorTextId(encodingCode));
     return {};
@@ -1564,7 +1563,8 @@ std::filesystem::path DestinationPathFor(file_output::StagedDiffKind kind,
   // An empty file can still be authoritative when a second copy is present.
   return !(IsPdfFile(meta.targetPath) &&
            PathExistsWin32(annotation_sidecar::LegacyPdfPathFor(meta.targetPath)) &&
-           PathExistsWin32(annotation_sidecar::PathFor(meta.targetPath)));
+           PathExistsWin32(annotation_sidecar::PathFor(meta.targetPath))) &&
+         !clrop_bridge::MayHoldUnreadableAnnotations(meta.destPath);
 }
 
 std::filesystem::path BuildStagePath(file_output::StagedDiffKind kind,
@@ -1592,7 +1592,7 @@ bool WriteStageMetaFile(const StageMeta &meta, std::wstring *outErr = nullptr) {
        meta.annotationNumericPrecision != AnnotNumericPrecision::Legacy12 &&
        meta.annotationNumericPrecision != AnnotNumericPrecision::RoundTrip17)) {
     if (outErr)
-      *outErr = L"Invalid stage meta path.";
+      *outErr = localization::Text(L"stage.error.invalid_meta_path");
     return false;
   }
   std::ostringstream oss;
@@ -1893,18 +1893,42 @@ bool RemoveStageAndMeta(const std::filesystem::path &stagePath) {
   return true;
 }
 
+// A backup counts only when its bytes are on disk and equal to the source.
+bool FlushAndCompareCopy(const std::filesystem::path &src,
+                         const std::filesystem::path &copy) {
+  const HANDLE handle = CreateFileW(
+      ToExtendedWin32PathIfAbsoluteLocal(copy).c_str(), GENERIC_WRITE,
+      FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE)
+    return false;
+  const bool flushed = FlushFileBuffers(handle) != FALSE;
+  CloseHandle(handle);
+  if (!flushed)
+    return false;
+  std::ifstream left(src, std::ios::binary), right(copy, std::ios::binary);
+  std::vector<char> a(1 << 16), b(1 << 16);
+  while (left && right) {
+    left.read(a.data(), static_cast<std::streamsize>(a.size()));
+    right.read(b.data(), static_cast<std::streamsize>(b.size()));
+    if (left.gcount() != right.gcount() ||
+        !std::equal(a.begin(), a.begin() + left.gcount(), b.begin()))
+      return false;
+  }
+  return left.eof() && right.eof();
+}
+
 bool CopyFileWithDirs(const std::filesystem::path &src,
                       const std::filesystem::path &dest,
                       std::wstring *outErr = nullptr) {
   if (src.empty() || dest.empty()) {
     if (outErr)
-      *outErr = L"Invalid copy path.";
+      *outErr = localization::Text(L"stage.error.invalid_copy_path");
     return false;
   }
   write_checks::NormalOperation observation({}, dest); // Managed backup path identifies its owner.
   if (!dest.parent_path().empty() && !EnsureDir(dest.parent_path())) {
     if (outErr)
-      *outErr = L"Failed to create destination directory.";
+      *outErr = localization::Text(L"stage.error.create_destination");
     return false;
   }
   std::error_code ec;
@@ -1913,7 +1937,17 @@ bool CopyFileWithDirs(const std::filesystem::path &src,
   if (ec) {
     if (outErr)
       *outErr =
-          L"Failed to copy file: " + src.wstring() + L" -> " + dest.wstring();
+          localization::Text(L"stage.error.copy_file") + src.wstring() + L" -> " + dest.wstring();
+    return false;
+  }
+  // A read-only source makes a read-only copy, which cannot be flushed.
+  std::filesystem::permissions(dest, std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::add, ec);
+  if (!FlushAndCompareCopy(src, dest)) {
+    std::filesystem::remove(dest, ec);
+    if (outErr)
+      *outErr =
+          localization::Text(L"stage.error.verify_copy") + src.wstring() + L" -> " + dest.wstring();
     return false;
   }
   observation.Success();
@@ -2049,7 +2083,12 @@ void TrimBackupGenerationsForDestination(
   if (!std::filesystem::exists(backupDir, ec) || ec)
     return;
 
-  std::vector<BackupMetaInfo> matches;
+  struct Generation {
+    std::filesystem::path metaPath;
+    std::filesystem::file_time_type time;
+  };
+  std::vector<Generation> matches;
+  size_t retained = 0; // never deleted, but they still count as generations
   for (const auto &entry : std::filesystem::directory_iterator(backupDir, ec)) {
     if (ec)
       break;
@@ -2067,30 +2106,26 @@ void TrimBackupGenerationsForDestination(
       continue;
     if (!IsSamePath(meta.destPath, destPath))
       continue;
-    matches.push_back(std::move(meta));
+    // Read each age once so the order cannot change while sorting. A backup of
+    // unknown age is never deleted: it might be the newest one.
+    std::error_code timeError;
+    const auto time = std::filesystem::last_write_time(path, timeError);
+    if (!keepMetaPath.empty() && IsSamePath(path, keepMetaPath)) {
+      ++retained;
+    } else if (!timeError) {
+      matches.push_back({path, time});
+    }
   }
 
   std::sort(matches.begin(), matches.end(),
-            [&](const BackupMetaInfo &lhs, const BackupMetaInfo &rhs) {
-              const bool lhsKeep = !keepMetaPath.empty() &&
-                                   IsSamePath(lhs.metaPath, keepMetaPath);
-              const bool rhsKeep = !keepMetaPath.empty() &&
-                                   IsSamePath(rhs.metaPath, keepMetaPath);
-              if (lhsKeep != rhsKeep)
-                return lhsKeep;
-
-              std::error_code lhsEc;
-              std::error_code rhsEc;
-              const auto lhsTime =
-                  std::filesystem::last_write_time(lhs.metaPath, lhsEc);
-              const auto rhsTime =
-                  std::filesystem::last_write_time(rhs.metaPath, rhsEc);
-              if (!lhsEc && !rhsEc && lhsTime != rhsTime)
-                return lhsTime > rhsTime;
+            [](const Generation &lhs, const Generation &rhs) {
+              if (lhs.time != rhs.time)
+                return lhs.time > rhs.time;
               return lhs.metaPath.wstring() > rhs.metaPath.wstring();
             });
 
-  for (size_t i = kMaxBackupGenerationsPerFile; i < matches.size(); ++i) {
+  for (size_t i = kMaxBackupGenerationsPerFile - std::min<size_t>(retained, kMaxBackupGenerationsPerFile);
+       i < matches.size(); ++i) {
     DeleteBackupMetaFiles(matches[i].metaPath, nullptr);
   }
 }
@@ -2133,7 +2168,7 @@ void TrimBackupGenerationsForDestination(
   const auto backupDir = BackupDir(kind);
   if (!EnsureDir(backupDir)) {
     if (outErr)
-      *outErr = L"Failed to create backup directory.";
+      *outErr = localization::Text(L"stage.error.create_backup");
     return false;
   }
   std::filesystem::path bak = atomic_write::MakeUniqueDestInDir(
@@ -2395,7 +2430,6 @@ bool LoadResolvedStageAnnotationsForMeta(
     if (seg.baseRevision != baseRevision || seg.revision <= baseRevision)
       continue;
     std::vector<AnnotCommand> commands;
-    std::wstring parseErr;
     size_t lastByteCount = 0;
     bool loadedCommands = false;
     bool readFailed = false;
@@ -2406,8 +2440,7 @@ bool LoadResolvedStageAnnotationsForMeta(
       } else {
         readFailed = false;
         lastByteCount = bytes->size();
-        parseErr.clear();
-        if (DeserializeAnnotCommandsJson(*bytes, &commands, &parseErr)) {
+        if (DeserializeAnnotCommandsJson(*bytes, &commands)) {
           loadedCommands = true;
           break;
         }
@@ -2420,9 +2453,7 @@ bool LoadResolvedStageAnnotationsForMeta(
       if (outErr) {
         *outErr = readFailed
                       ? localization::Text(L"file_output.stage.annotation_journal_read_failed")
-                      : (parseErr.empty()
-                             ? localization::Text(L"file_output.stage.annotation_journal_parse_failed")
-                             : parseErr);
+                      : localization::Text(L"file_output.stage.annotation_journal_parse_failed");
         *outErr += L"\njournal path: " + seg.path.wstring();
         *outErr += L"\nbytes: " + std::to_wstring(lastByteCount);
         *outErr +=
@@ -3529,7 +3560,8 @@ bool IntegrateStageMetaToDestination(HWND owner, const StageMeta &meta,
       std::wstring serializeErr;
       const ULONGLONG serializeStartTick = preview_trace::TickNow();
       if (!clrop_bridge::SerializeAnnotations(meta.targetPath, resolved,
-                                              bytesToWrite, serializeErr)) {
+                                              bytesToWrite, serializeErr,
+                                              meta.destPath)) {
         if (outErr)
           *outErr = serializeErr;
         TraceSaveFailure(L"IntegrateStage", L"serialize_clrop_failed",
@@ -3746,7 +3778,8 @@ bool WriteStageMetaToDestinationOnWorker(const StageMeta &meta,
     if (!deleteEmptyClrop) {
       std::wstring serializeErr;
       if (!clrop_bridge::SerializeAnnotations(meta.targetPath, resolved,
-                                              bytesToWrite, serializeErr)) {
+                                              bytesToWrite, serializeErr,
+                                              meta.destPath)) {
         if (outErr)
           *outErr = serializeErr;
         TraceSaveFailure(L"BackgroundSave", L"serialize_clrop_failed",
@@ -4021,6 +4054,7 @@ constexpr std::uint64_t kAutoMergeSidecarLimit = 32ull * 1024 * 1024;
       }
     }
   }
+  clrop::CarryOverUnreadable(incoming, &destination);
   return true;
 }
 

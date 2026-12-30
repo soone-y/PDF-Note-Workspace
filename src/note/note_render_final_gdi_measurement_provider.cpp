@@ -14,6 +14,7 @@
 #include <iterator>
 #include <limits>
 #include <new>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -1500,11 +1501,129 @@ struct MeasuredTableRow {
     }
 }
 
+// Copies geometry for rows an edit left alone. Rows outside the changed text
+// can still change structure (a fence opened above, a renumbered list), so
+// text equality only nominates a row; its resolved plan must match as well.
+class PreviousLineGeometry final {
+public:
+    PreviousLineGeometry(const NoteRenderFinalPublication& previous,
+                         const NoteRenderSourcePlan& current)
+        : previous_(previous), current_(current) {
+        const NoteSyntaxSnapshot& before = *previous.source_plan()->syntax();
+        const NoteSyntaxSnapshot& after = *current.syntax();
+        old_length_ = before.source_root().text_length();
+        new_length_ = after.source_root().text_length();
+        const std::wstring oldText = before.CopySourceRange({0}, old_length_);
+        const std::wstring newText = after.CopySourceRange({0}, new_length_);
+        const size_t shared = std::min(oldText.size(), newText.size());
+        while (prefix_ < shared && oldText[prefix_] == newText[prefix_]) ++prefix_;
+        while (suffix_ < shared - prefix_ &&
+               oldText[oldText.size() - 1 - suffix_] == newText[newText.size() - 1 - suffix_]) {
+            ++suffix_;
+        }
+        usable_ = oldText.size() == old_length_ && newText.size() == new_length_ &&
+            previous.placement()->line_count() == previous.source_plan()->line_count();
+    }
+
+    [[nodiscard]] bool TryCopy(LineIndex index, NoteRenderLineLayout* outLayout,
+                               NoteRenderLinePlacement* outPlacement) const {
+        if (!usable_) return false;
+        const auto location = NoteSourceLineMap::LineAt(current_.syntax()->source_line_map(), index);
+        if (!location) return false;
+        const size_t start = location->start.value;
+        const size_t end = location->content_end.value;
+        const NoteRenderSourcePlan& before = *previous_.source_plan();
+        LineIndex oldIndex = index;
+        size_t oldStart = start;
+        if (end > prefix_) {
+            if (start < new_length_ - suffix_) return false;
+            const size_t following = current_.line_count() - index.value;
+            if (following > before.line_count()) return false;
+            oldIndex = {before.line_count() - following};
+            oldStart = old_length_ - (new_length_ - start);
+        }
+        const auto oldLocation = NoteSourceLineMap::LineAt(before.syntax()->source_line_map(), oldIndex);
+        if (!oldLocation || oldLocation->start.value != oldStart ||
+            oldLocation->content_end.value - oldStart != end - start) return false;
+        NoteRenderAtomicGroupPlacement group;
+        NoteRenderSourceLinePlan oldLine;
+        NoteRenderSourceLinePlan newLine;
+        if (previous_.placement()->ResolveAtomicGroupContaining(oldIndex, &group) ||
+            !before.ResolveLine(oldIndex, &oldLine) || !current_.ResolveLine(index, &newLine) ||
+            UnsupportedExactGroup(newLine) || !SameLine(oldLine, oldStart, newLine, start)) return false;
+        const auto layout = NoteRenderLineLayoutMap::LineAt(
+            previous_.layout()->line_layouts(), oldIndex);
+        NoteRenderLinePlacement placement;
+        if (!layout || layout->layout.collapsed_into_atomic_group ||
+            !previous_.placement()->ResolveLine(oldIndex, &placement)) return false;
+        const auto move = [&](Utf16CodeUnitOffset* offset) {
+            offset->value = offset->value - oldStart + start;
+        };
+        if (oldStart != start) {
+            for (NoteRenderRunPlacement& run : placement.runs) {
+                move(&run.source_span.start);
+                move(&run.source_span.end);
+                for (NoteRenderPlacementBoundary& boundary : run.boundaries) move(&boundary.source_offset);
+                for (NoteRenderRunPlacementFragment& fragment : run.fragments) {
+                    move(&fragment.source_span.start);
+                    move(&fragment.source_span.end);
+                }
+            }
+            for (NoteRenderVisualDecoration& decoration : placement.decorations) {
+                move(&decoration.source_span.start);
+                move(&decoration.source_span.end);
+            }
+        }
+        *outLayout = layout->layout;
+        *outPlacement = std::move(placement);
+        return true;
+    }
+
+private:
+    [[nodiscard]] static bool SameSpan(Span a, size_t aStart, Span b, size_t bStart) noexcept {
+        return a.start.value - aStart == b.start.value - bStart &&
+               a.end.value - aStart == b.end.value - bStart;
+    }
+
+    [[nodiscard]] static bool SameLine(const NoteRenderSourceLinePlan& a, size_t aStart,
+                                       const NoteRenderSourceLinePlan& b, size_t bStart) noexcept {
+        const NoteRenderSourceLineDecoration& x = a.decoration;
+        const NoteRenderSourceLineDecoration& y = b.decoration;
+        if (x.flags != y.flags || x.heading_level != y.heading_level || x.list_depth != y.list_depth ||
+            x.ordered_list_number != y.ordered_list_number || x.task_checked != y.task_checked ||
+            x.container_depth != y.container_depth || x.list_continuation != y.list_continuation ||
+            !SameSpan(a.content_span, aStart, b.content_span, bStart)) return false;
+        return std::equal(a.runs.begin(), a.runs.end(), b.runs.begin(), b.runs.end(),
+            [&](const NoteRenderSourceRun& p, const NoteRenderSourceRun& q) {
+                return p.kind == q.kind && p.heading_level == q.heading_level &&
+                    p.decodes_markdown_escapes == q.decodes_markdown_escapes &&
+                    p.table_block == NoteRenderSourceRun::kNoTableBlock &&
+                    q.table_block == NoteRenderSourceRun::kNoTableBlock &&
+                    SameSpan(p.source_span, aStart, q.source_span, bStart) &&
+                    SameSpan(p.display_source_span, aStart, q.display_source_span, bStart) &&
+                    p.link_target == q.link_target &&
+                    std::equal(p.styles.begin(), p.styles.end(), q.styles.begin(), q.styles.end(),
+                        [](const NoteRenderSourceStyleAttribute& s, const NoteRenderSourceStyleAttribute& t) {
+                            return s.kind == t.kind && s.value == t.value;
+                        });
+            });
+    }
+
+    const NoteRenderFinalPublication& previous_;
+    const NoteRenderSourcePlan& current_;
+    size_t old_length_ = 0;
+    size_t new_length_ = 0;
+    size_t prefix_ = 0;
+    size_t suffix_ = 0;
+    bool usable_ = false;
+};
+
 [[nodiscard]] bool MeasureCompleteImpl(
     const NoteRenderSourcePlan& sourcePlan,
     const NoteRenderLayoutKey& layoutKey,
     const NoteRenderFinalGdiMeasurementOptions& options,
     HDC hdc,
+    const NoteRenderFinalPublication* previous,
     NoteRenderFinalMeasuredFrame* out) noexcept {
     if (!out || !hdc || !options.valid() || !sourcePlan.valid() || !layoutKey.valid()) return false;
     TEXTMETRICW baseMetrics{};
@@ -1527,6 +1646,8 @@ struct MeasuredTableRow {
         candidate.line_layouts.resize(sourcePlan.line_count());
         candidate.line_placements.resize(sourcePlan.line_count());
         candidate.atomic_group_placements.reserve(measuredGroups.size());
+        std::optional<PreviousLineGeometry> reusable;
+        if (previous) reusable.emplace(*previous, sourcePlan);
         size_t nextGroup = 0;
         for (size_t line = 0; line < sourcePlan.line_count();) {
             if (nextGroup < measuredGroups.size() &&
@@ -1555,7 +1676,9 @@ struct MeasuredTableRow {
                 measuredGroups[nextGroup].first_line.value < line) {
                 return false;
             }
-            if (!MeasureLine(sourcePlan, layoutKey, options, hdc, baseMetrics, spaceWidth, {line},
+            if (!(reusable && reusable->TryCopy({line}, &candidate.line_layouts[line],
+                                                &candidate.line_placements[line])) &&
+                !MeasureLine(sourcePlan, layoutKey, options, hdc, baseMetrics, spaceWidth, {line},
                              &candidate.line_layouts[line], &candidate.line_placements[line])) {
                 return false;
             }
@@ -1816,7 +1939,15 @@ bool NoteRenderFinalGdiMeasurementProvider::Measure(
     const NoteRenderSourcePlan& sourcePlan,
     const NoteRenderLayoutKey& layoutKey,
     NoteRenderFinalMeasuredFrame* out) const noexcept {
-    return MeasureCompleteImpl(sourcePlan, layoutKey, options_, hdc_, out);
+    return MeasureCompleteImpl(sourcePlan, layoutKey, options_, hdc_, nullptr, out);
+}
+
+bool NoteRenderFinalGdiMeasurementProvider::MeasureReusing(
+    const NoteRenderFinalPublication& previous,
+    const NoteRenderSourcePlan& sourcePlan,
+    const NoteRenderLayoutKey& layoutKey,
+    NoteRenderFinalMeasuredFrame* out) const noexcept {
+    return MeasureCompleteImpl(sourcePlan, layoutKey, options_, hdc_, &previous, out);
 }
 
 bool NoteRenderFinalGdiMeasurementProvider::MeasureReplacement(

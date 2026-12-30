@@ -68,6 +68,31 @@ int wmain(int argc, wchar_t** argv) {
     Check(workspace_write_boundary::NoReparseBelowRoot(workspace, settings / L"not" / L"yet" / L"here.txt"),
           "missing folders below plain folders are allowed");
 
+    Check(!workspace_write_boundary::NoReparseBelowRoot(workspace, settings / L".." / L"__recent__" / L"x.txt") &&
+          !workspace_write_boundary::NoReparseBelowRoot(workspace, workspace / L"." / L"__pdf_note_workspace__" / L"__recent__" / L"x.txt"),
+          "dot parts do not hide a junction");
+    Check(workspace_write_boundary::NoReparseBelowRoot(workspace, settings / L"." / L"x.txt"),
+          "dot parts inside plain folders are allowed");
+    Check(!workspace_write_boundary::NoReparseBelowRoot(workspace, planted / L"x.txt:stream"),
+          "a drive path that cannot be compared is refused");
+    Check(workspace_write_boundary::NoReparseBelowRoot(workspace, workspace / L".." / L"outside" / L"x.txt"),
+          "a path that leaves the workspace is judged as outside");
+
+    using workspace_write_boundary::IsBelowChosenRoot;
+    const std::vector<fs::path> chosen{workspace, base / L"registered"};
+    Check(IsBelowChosenRoot(chosen, workspace / L"classes" / L"lecture") &&
+          IsBelowChosenRoot(chosen, base / L"registered" / L"lecture"),
+          "folders may be created in the workspace and in a registered external folder");
+    Check(!IsBelowChosenRoot(chosen, workspace / L".." / L"other" / L"lecture") &&
+          !IsBelowChosenRoot(chosen, workspace / fs::path(outside) / L"lecture") &&
+          !IsBelowChosenRoot(chosen, base / L"workspace2" / L"lecture") &&
+          !IsBelowChosenRoot(chosen, workspace), "no folder is created outside the chosen folders");
+    Check(!IsBelowChosenRoot(chosen, workspace / L"\\\\server\\share" / L"lecture") &&
+          !IsBelowChosenRoot(chosen, L"\\\\server\\share\\lecture") &&
+          !IsBelowChosenRoot(chosen, L"//server/share/lecture"), "a network name does not become a local folder");
+    Check(!IsBelowChosenRoot(chosen, planted / L"lecture") && !IsBelowChosenRoot({}, workspace / L"x") &&
+          !IsBelowChosenRoot({fs::path{}}, workspace / L"x"), "a junction or a missing root refuses creation");
+
     const fs::path appDir = base / L"app_link";
     if (!MakeJunction(appDir, outside)) return 2;
     Check(Write(workspace, appDir / L"setup.json", {}, {}, &error) && fs::exists(outside / L"setup.json"),

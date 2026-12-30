@@ -14,6 +14,8 @@ public:
     // Called after full validation, even when metadata follows the pages.
     // Unspecified marker modes use Legacy in document v1 and Multiply in v2.
     virtual bool OnClropDocumentVersion(int, std::wstring&) { return true; }
+    // Called for each item that was left out because this version cannot read it.
+    virtual void OnClropItemUnreadable() {}
 };
 
 enum class LoadFileFailureKind {
@@ -42,6 +44,10 @@ bool LoadClropFileToSink(const std::wstring& path,
                          std::wstring& err,
                          LoadFileFailureKind* failureKind = nullptr);
 bool SerializeClrop(const clrop::Document& doc, std::string& out, std::wstring& err);
+// Copies what this version could not read in previous (whole items, and unknown
+// fields of items that still exist) into doc, so replacing the file keeps it.
+void CarryOverUnreadable(const clrop::Document& previous, clrop::Document* doc);
+[[nodiscard]] bool HasUnreadableItems(const clrop::Document& doc);
 bool SaveClropFile(const std::wstring& path, const clrop::Document& doc, std::wstring& err);
 bool SaveClropFile(const std::wstring& path,
                    const clrop::Document& doc,

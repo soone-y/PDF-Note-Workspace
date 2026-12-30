@@ -11,6 +11,7 @@
 // variable when a unit only needs to look.
 
 #include "pdf_view/pdf_view.h"
+#include "pdf_view/page_paint.h"
 #include "core/ui_prompts.h"
 #include "clrop/types.h"
 #include "pdf_view/text_edit_view_follow.h"
@@ -42,6 +43,7 @@ struct PdfViewRestorePoint {
 
 // Result of one pass of the page cache over the current viewport.
 struct PdfVirtualUpdateResult {
+    pdf_page_paint::Range paintRange;
     bool changed = false;
     bool pending = false;
     bool invalidated = false;
@@ -87,6 +89,7 @@ struct TextEditSnapshot {
 struct TextEditCommand {
     TextEditSnapshot before;
     TextEditSnapshot after;
+    WPARAM moveDirection = 0; // Arrow corresponding to a held Ctrl+H/J/K/L.
 };
 
 // Why an editing text box is scrolled into view.
@@ -208,6 +211,7 @@ bool LoadPdfPageReadablePaths(int pageIndex, std::vector<PageCache::ReadablePath
 void EvictPageBitmap(PageCache& page);
 void EvictPageCharBoxes(PageCache& page);
 extern bool g_pdfVirtualRenderTimerArmed;
+[[nodiscard]] bool PdfScrollPaintActive() noexcept;
 extern HWND g_pdfVirtualRenderTimerHwnd;
 extern ULONGLONG g_pdfBitmapRetentionDeadline;
 extern HWND g_pdfBitmapRetentionTimerHwnd;
@@ -271,6 +275,7 @@ void RecordAnnotAdd(int index, const Annotation& ann, bool revealLatest = true);
 void RecordAnnotRemove(int index, const Annotation& ann);
 void RecordAnnotUpdate(int beforeIndex, int afterIndex, const Annotation& before, const Annotation& after);
 void RecordTextEditChange();
+void MoveEditingTextBox(HWND hwnd, WPARAM direction, double step, bool repeat);
 bool RedoAnnotCommand(HWND owner);
 bool RedoTextEdit(HWND hwnd);
 bool TryCaptureTextEditSnapshot(TextEditSnapshot* out);
@@ -304,7 +309,8 @@ void DrawShapeRotationHandles(HDC dc);
 // render.cppinc
 void CancelPdfScrollbarTrack(HWND hwnd);
 void ReleasePdfPaintBackBuffer();
-void RenderPdf(HWND hwnd, HDC hdc, const RECT& client, const RECT& paintRequest);
+void RenderPdf(HWND hwnd, HDC hdc, const RECT& client, const RECT& paintRequest,
+               const pdf_page_paint::Range& range);
 void StartPdfScrollbarTrack(HWND hwnd, int bar, double target);
 bool TryGetPdfScrollbarPointTarget(HWND hwnd, int bar, double minPos, double maxPos, double* outTarget);
 extern PdfScrollbarTrackState g_pdfScrollbarTrack;
@@ -343,7 +349,7 @@ void DrawEraserHitVisualization(HDC hdc, const RECT& client);
 void DrawInProgress(HDC hdc, const RECT& client);
 void DrawMagnifierLens(HDC hdc, const RECT& client);
 void DrawPdfSearchResultMarker(HDC hdc, const RECT& client);
-void DrawReadableTextOverlay(HDC hdc, const RECT& client);
+void DrawReadableTextOverlay(HDC hdc, const RECT& client, pdf_page_paint::Range range = {});
 void DrawTextBoxHoverCaret(HDC hdc, const RECT& client);
 void DrawTextSelection(HDC hdc);
 bool HitTestAnnotationForMove(const POINT& pt, Annotation::Type preferred, int& outIndex);

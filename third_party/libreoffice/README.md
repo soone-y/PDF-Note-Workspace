@@ -41,6 +41,41 @@ Word-reference distances stayed within 0.01 of the previous runtime. Seven of
 the 11 official quick samples are PDF-equal and four differ by under 0.6% of
 pixels with identical text. Upstream removed the Gentium Basic fonts.
 
+On 2026-12-24 `0055` and `0056` were added and only Writer was rebuilt
+(`swlo.dll` and `sw_writerfilterlo.dll`). With `w:leftChars="0"`, `0055` uses
+the indent of the numbering applied to the paragraph instead of the `w:left`
+of its style, which shifted numbered headings to the right. `0056` paints the
+character shading of trailing spaces in PDF export, as Word does. `0057`
+paints hanging punctuation when the text before it fills the line completely;
+upstream dropped that character from the PDF. `0058` imports
+`w:characterSpacingControl` and compresses punctuation in justified lines by
+a rule measured with Word to reduce line-break differences.
+
+On 2026-12-26 Writer was rebuilt with three more patches. `0059` combines
+character-based left margins with physical hanging indents and preserves zero
+list indents, including numbering inherited from a paragraph style. `0060`
+paints borders, underlines and strikeouts on the trailing spaces that fit
+on the line. `0061` allows adjacent punctuation to share space in justified
+text with `compressPunctuation`. The change is bounded by the compression
+available in the font. These rules do not reproduce every Word line break.
+
+The follow-up build on 2026-12-26 adds `0062` for OOXML paragraph settings
+and hanging indents, `0063` for CJK line breaks, direct character spacing
+and dotted right tabs, and `0064` for PDF shading and emphasis dot spacing.
+Writer has one switch for automatic spacing between scripts. It disables
+that spacing when both `autoSpaceDE` and `autoSpaceDN` are off in the same
+property map. Emphasis dots remain drawing objects in the PDF. The two
+changed DLLs and comparison results are recorded in section 10 of the
+26.8.3 migration log.
+
+The 2026-12-27 build adds `0065` to lower the top of a shaded paragraph
+on the text grid, preserving the join between matching fills. Patch `0066`
+adjusts Japanese emphasis dots above horizontal text. Writer retains
+fractional spacing for justified runs and passes the width of hanging
+punctuation to the PDF renderer. The shared PDF renderer centers these
+dots on wide or fullwidth character cells. See section 11 of the migration
+log for the measurements and the changes to `swlo.dll` and `vcllo.dll`.
+
 On 2026-11-25 the runtime moved to 26.2.7.3 for the 22 security advisories
 fixed after 26.2.6.3. Upstream libxml2 2.15.4 removed its HTTP client and now
 builds with CMake, so patch `0017` was withdrawn (its number stays reserved),
@@ -115,7 +150,7 @@ disabled the libxml2 HTTP client and was withdrawn for 26.2.7.3 because
 libxml2 2.15 no longer contains one; `0045` and `0050` were withdrawn for
 26.8.3.1 because upstream contains their fixes. Do not recreate or renumber
 them during future rebases. The applied series is `0001`-`0016`,
-`0018`-`0041`, `0043`, `0044`, `0046`-`0049` and `0051`-`0054`.
+`0018`-`0041`, `0043`, `0044`, `0046`-`0049` and `0051`-`0066`.
 
 The generated source tree, external tarball cache, downloaded source archives,
 detached signatures, and built `instdir` remain outside Git unless a later

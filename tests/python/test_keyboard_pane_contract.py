@@ -35,7 +35,7 @@ class KeyboardPaneContractTests(unittest.TestCase):
                         "PaneNavContext::NotePane")
         self.assertNotIn("g_noteNormalMode", guard)
 
-    def test_insert_ctrl_hjkl_keeps_caret_movement(self):
+    def test_note_insert_ctrl_hjkl_keeps_caret_movement(self):
         # Pane movement starts from the operation state; typing keeps Ctrl+h/j/k/l
         # as caret movement, including IME candidate navigation.
         proc = source("src/note_view/note_view_input_proc.cppinc")
@@ -83,7 +83,7 @@ class KeyboardPaneContractTests(unittest.TestCase):
         self.assertIn("bool noteVimModeEnabled = true;", source("src/core/workspace_config.h"))
         core = source("src/core/app_core.cpp")
         self.assertIn("bool g_noteVimModeEnabled = true;", core)
-        self.assertIn("cfg.noteVimModeEnabled = true;", core)
+        self.assertIn("cfg.noteVimModeEnabled = true;", source("src/workspace/workspace_config_defaults.cpp"))
         # Saved configs keep their explicit value.
         self.assertIn('ParseJsonBoolField(json, "noteVimModeEnabled")', source("src/workspace/workspace_config_json.cpp"))
         pdf = source("src/pdf_view/input.cppinc")

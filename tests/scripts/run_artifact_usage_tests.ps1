@@ -5,12 +5,13 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $outputDir = Join-Path $repoRoot "out/tests"
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+. (Join-Path $PSScriptRoot 'test_build_cache.ps1')
 $compiler = (Get-Command g++ -ErrorAction Stop).Source
 $testExe = Join-Path $outputDir "artifact_usage_tests.exe"
-& $compiler -std=c++17 -Wall -Wextra -Werror -static-libgcc -static-libstdc++ -I (Join-Path $repoRoot "src") `
-    (Join-Path $repoRoot "tests/unit/artifact_usage_tests.cpp") `
-    (Join-Path $repoRoot "src/diagnostics/artifact_usage.cpp") -o $testExe
-if ($LASTEXITCODE -ne 0) { throw "Artifact capacity test compilation failed." }
+Invoke-TestBuild -Name "artifact_usage_tests" -RepoRoot $repoRoot -Compiler $compiler `
+    -CxxFlags @("-std=c++17", "-Wall", "-Wextra", "-Werror", "-Isrc") `
+    -Sources @("tests/unit/artifact_usage_tests.cpp", "src/diagnostics/artifact_usage.cpp") `
+    -LinkArguments @("-static-libgcc", "-static-libstdc++") -Output $testExe
 Push-Location $repoRoot
 try {
     & $testExe

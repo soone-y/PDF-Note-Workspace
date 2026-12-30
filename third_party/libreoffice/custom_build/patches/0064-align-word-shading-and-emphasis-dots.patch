@@ -1,0 +1,55 @@
+diff --git a/sw/source/core/layout/paintfrm.cxx b/sw/source/core/layout/paintfrm.cxx
+--- a/sw/source/core/layout/paintfrm.cxx
++++ b/sw/source/core/layout/paintfrm.cxx
+@@ -7031,6 +7031,22 @@
+                     }
+                 }
+             }
++            // Word extends plain paragraph shading slightly into both margins.
++            // Keep the text frame, border geometry and page clip unchanged.
++            if (bBack && IsTextFrame() && !IsVertical() && !IsInTab() && !IsInFly()
++                && pViewOptions->IsPDFExport() && aFillAttributes && aFillAttributes->isUsed()
++                && GetAttrSet()->Get(XATTR_FILLSTYLE).GetValue() == drawing::FillStyle_SOLID
++                && pSh->GetDoc()->getIDocumentSettingAccess().get(
++                    DocumentSettingId::MS_WORD_COMP_TRAILING_BLANKS))
++            {
++                const SvxBoxItem& rBox = rAttrs.GetBox();
++                if (!rBox.GetLeft() && !rBox.GetRight() && !rBox.GetTop() && !rBox.GetBottom())
++                {
++                    constexpr SwTwips nOutset = 30; // 1.5 pt
++                    aRect.AddLeft(-nOutset);
++                    aRect.AddRight(nOutset);
++                }
++            }
+             aRect.Intersection( rRect );
+
+             OutputDevice *pOut = pSh->GetOut();
+diff --git a/sw/source/core/text/itrform2.cxx b/sw/source/core/text/itrform2.cxx
+--- a/sw/source/core/text/itrform2.cxx
++++ b/sw/source/core/text/itrform2.cxx
+@@ -2397,8 +2397,24 @@
+                        ( nLineHeight - m_pCurr->Height() + nRubyHeight ) / 2 :
+                        ( nLineHeight - m_pCurr->Height() - nRubyHeight ) / 2 );
+
++        // Word reserves additional space above a gridded line of CJK
++        // text with emphasis dots, without advancing a whole grid row.
++        const SwFont* pFont = GetInfo().GetFont();
++        SwTwips nDotSpace = 0;
++        if (pFont && (pFont->GetEmphasisMark() & FontEmphasisMark::Style) == FontEmphasisMark::Dot
++            && !(pFont->GetEmphasisMark() & FontEmphasisMark::PosBelow)
++            && pFont->GetActual() == SwFontScript::CJK
++            && !m_pFrame->IsVertical() && !m_pFrame->IsInTab() && !nRubyHeight
++            && nAmpRatio == 1 && !m_pCurr->IsDummy()
++            && (!pSpace || pSpace->GetLineSpaceRule() == SvxLineSpaceRule::Auto)
++            && m_pFrame->GetDoc().getIDocumentSettingAccess().get(
++                DocumentSettingId::MS_WORD_COMP_GRID_METRICS))
++        {
++            nDotSpace = pFont->GetHeight(SwFontScript::CJK) * 3 / 10;
++            nLineHeight += nDotSpace;
++        }
+         m_pCurr->Height( nLineHeight, false );
+-        m_pCurr->SetAscent( nAsc );
++        m_pCurr->SetAscent( nAsc + nDotSpace );
+         m_pInf->GetParaPortion()->SetFixLineHeight();
+
+         // we ignore any line spacing options except from ...

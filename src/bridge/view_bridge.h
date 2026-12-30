@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 // Persistence may need a view-local restore point, but must not depend on a
 // concrete editor control or on note_view implementation details.
@@ -47,6 +48,8 @@ bool CaptureCurrentNoteTextCoreForStorage(const std::wstring& expectedPath,
                                           note::SnapshotIdentity* outIdentity = nullptr,
                                           std::wstring* outError = nullptr);
 text_encoding::Encoding CurrentNoteStorageEncoding();
+// Editor text with the line endings and characters of the loaded file.
+std::wstring CurrentNoteStorageText(std::wstring_view editorText);
 note::SnapshotIdentity CaptureCurrentNoteSnapshotIdentity();
 bool HasCurrentNoteEditorForPath(const std::wstring& expectedPath);
 bool CurrentNoteEditorIsModified();

@@ -15,6 +15,7 @@
 #include "core/localization.h"
 #include "core/private_fonts.h"
 #include "core/ui_notify.h"
+#include "core/windows_command_line.h"
 #include "diagnostics/write_checks.h"
 #include "file_output/file_output.h"
 #include "note/note_identity_store.h"
@@ -56,26 +57,6 @@ std::wstring ExecutablePath() {
     return {};
   path.resize(n);
   return path;
-}
-
-std::wstring QuoteArg(const std::wstring &value) {
-  std::wstring out = L"\"";
-  size_t slashes = 0;
-  for (const wchar_t ch : value) {
-    if (ch == L'\\') {
-      ++slashes;
-      continue;
-    }
-    if (ch == L'"')
-      out.append(slashes * 2 + 1, L'\\');
-    else
-      out.append(slashes, L'\\');
-    slashes = 0;
-    out += ch;
-  }
-  out.append(slashes * 2, L'\\');
-  out += L'"';
-  return out;
 }
 
 bool MainAppRunning() {
@@ -653,9 +634,9 @@ bool LaunchStandaloneRecoveryAfterExit(const std::filesystem::path &workspace,
   const std::wstring executable = ExecutablePath();
   if (executable.empty() || workspace.empty())
     return false;
-  std::wstring command = QuoteArg(executable) + L" --recovery " + QuoteArg(workspace.wstring());
+  std::wstring command = QuoteWindowsCommandLineArg(executable) + L" --recovery " + QuoteWindowsCommandLineArg(workspace.wstring());
   if (!stage.empty())
-    command += L" --stage " + QuoteArg(stage.wstring());
+    command += L" --stage " + QuoteWindowsCommandLineArg(stage.wstring());
   command += L" --wait-pid " + std::to_wstring(GetCurrentProcessId());
   const std::wstring directory = std::filesystem::path(executable).parent_path().wstring();
   STARTUPINFOW startup{};

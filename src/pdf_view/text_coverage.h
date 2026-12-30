@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pdf_view/bgra_pixels.h"
 #include <windows.h>
 #include "fpdfview.h"
 #include "fpdf_edit.h"
@@ -109,7 +110,7 @@ template<class Draw>
         // annotations or opaque page background belong in this plane.
         if (!draw(bitmap.value, page.value, width, height, rotation)) return false;
         std::vector<uint8_t> coverage(static_cast<size_t>(width) * height);
-        for (size_t i = 0; i < coverage.size(); ++i) coverage[i] = rgba[i * 4 + 3];
+        pdf_bgra::ExtractAlpha(rgba.data(), coverage.data(), coverage.size());
         output = std::move(coverage);
         return true;
     } catch (...) {

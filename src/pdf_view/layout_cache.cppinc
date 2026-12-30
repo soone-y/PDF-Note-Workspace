@@ -230,13 +230,17 @@ void UpdatePageLayout(HWND pdfWnd) {
 
 static bool RenderPdfPageBitmap(int pageIndex, int targetW, int targetH, std::vector<uint8_t>& outPixels, int& outStride) {
     if (!g_pdf.doc || pageIndex < 0 || pageIndex >= g_pdf.pageCount) return false;
-    if (targetW <= 0 || targetH <= 0) return false;
+    const int stride = pdf_worker_render::BitmapStride(targetW, targetH);
+    if (!stride) return false;
+    std::vector<uint8_t> pixels;
+    try {
+        pixels.assign(static_cast<size_t>(stride) * targetH, 255);
+    } catch (...) {
+        return false;
+    }
     std::lock_guard<std::recursive_mutex> pdfiumLock(g_pdfiumMutex);
     FPDF_PAGE page = FPDF_LoadPage(g_pdf.doc, pageIndex);
     if (!page) return false;
-    int stride = targetW * 4;
-    std::vector<uint8_t> pixels;
-    pixels.assign(static_cast<size_t>(stride) * targetH, 255);
     FPDF_BITMAP bmp = FPDFBitmap_CreateEx(targetW, targetH, FPDFBitmap_BGRA, pixels.data(), stride);
     if (!bmp) {
         FPDF_ClosePage(page);
@@ -277,12 +281,15 @@ struct PdfVirtualRenderCandidate {
     uint64_t targetPixels = 0;
     bool coarse = false;
     bool speculative = false;
+    bool firstFrame = false;
 };
 
 struct PdfVirtualRenderJob {
     uint64_t cancelEpoch = 0;
     HWND hwnd = nullptr;
-    std::wstring path;
+    // Borrowed until ShutdownPdfVirtualRenderWorker joins before document close.
+    HANDLE source = INVALID_HANDLE_VALUE;
+    uint64_t ticket = 0;
     std::string passwordUtf8;
     uint64_t generation = 0;
     int pageIndex = -1;
@@ -296,6 +303,7 @@ struct PdfVirtualRenderJob {
     // Scheduling metadata only; never part of bitmap identity. Updated on
     // the UI thread under the same mutex used by worker dispatch.
     bool visible = false;
+    bool firstFrame = false;
     double distance = 0.0;
 
     PdfVirtualRenderJob() = default;
@@ -307,6 +315,8 @@ struct PdfVirtualRenderJob {
 };
 
 struct PdfVirtualRenderResult {
+    uint64_t ticket = 0;
+    int rotation = 0;
     uint64_t generation = 0;
     int pageIndex = -1;
     int targetW = 0;
@@ -387,25 +397,10 @@ static void ObservePdfWorkerProbeLocked(std::unique_lock<std::mutex>& lock,
 static void InvalidatePdfVirtualPageRect(HWND hwnd, int pageIndex) {
     if (!hwnd || pageIndex < 0 || pageIndex >= static_cast<int>(g_pdf.pages.size())) return;
     const PageCache& page = g_pdf.pages[static_cast<size_t>(pageIndex)];
-    RECT r{
-        static_cast<LONG>(std::floor(PageClientLeft(pageIndex))) - 2,
-        static_cast<LONG>(std::floor(PageClientTop(pageIndex))) - 2,
-        static_cast<LONG>(std::ceil(PageClientLeft(pageIndex) + page.w)) + 2,
-        static_cast<LONG>(std::ceil(PageClientTop(pageIndex) + page.h)) + 2
-    };
+    const auto bounds = pdf_page_paint::Make(PageClientLeft(pageIndex), PageClientTop(pageIndex), page.w, page.h);
+    if (!bounds) return;
+    const RECT r = bounds->Expanded(pdf_page_paint::margin);
     InvalidateRect(hwnd, &r, FALSE);
-}
-
-static std::wstring ToExtendedPathIfAbsoluteForRender(const std::wstring& path) {
-    if (path.rfind(L"\\\\?\\", 0) == 0) return path;
-    if (path.size() >= 3 && std::iswalpha(path[0]) && path[1] == L':' &&
-        (path[2] == L'\\' || path[2] == L'/')) {
-        return L"\\\\?\\" + path;
-    }
-    if (path.rfind(L"\\\\", 0) == 0) {
-        return L"\\\\?\\UNC\\" + path.substr(2);
-    }
-    return path;
 }
 
 static int GetPdfBlockFromRenderHandle(void* param, unsigned long position,
@@ -423,9 +418,9 @@ static int GetPdfBlockFromRenderHandle(void* param, unsigned long position,
 static bool OpenWorkerPdfDocument(const PdfVirtualRenderJob& job,
                                   FPDF_DOCUMENT& doc,
                                   HANDLE& fileHandle,
-                                  std::wstring& loadedPath,
+                                  HANDLE& loadedSource,
                                   std::string& loadedPassword) {
-    if (doc && loadedPath == job.path && loadedPassword == job.passwordUtf8) return true;
+    if (doc && loadedSource == job.source && loadedPassword == job.passwordUtf8) return true;
     if (doc) {
         std::lock_guard<std::recursive_mutex> pdfiumLock(g_pdfiumMutex);
         FPDF_CloseDocument(doc);
@@ -435,17 +430,10 @@ static bool OpenWorkerPdfDocument(const PdfVirtualRenderJob& job,
         CloseHandle(fileHandle);
         fileHandle = INVALID_HANDLE_VALUE;
     }
-    loadedPath.clear();
+    loadedSource = INVALID_HANDLE_VALUE;
     SecureClearString(loadedPassword);
 
-    std::wstring openPath = ToExtendedPathIfAbsoluteForRender(job.path);
-    HANDLE hFile = CreateFileW(openPath.c_str(),
-                               GENERIC_READ,
-                               FILE_SHARE_READ | FILE_SHARE_DELETE,
-                               nullptr,
-                               OPEN_EXISTING,
-                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS,
-                               nullptr);
+    HANDLE hFile = pdf_worker_render::ReopenSource(job.source);
     if (hFile == INVALID_HANDLE_VALUE) return false;
 
     LARGE_INTEGER size{};
@@ -471,7 +459,7 @@ static bool OpenWorkerPdfDocument(const PdfVirtualRenderJob& job,
     }
     doc = loaded;
     fileHandle = hFile;
-    loadedPath = job.path;
+    loadedSource = job.source;
     loadedPassword = job.passwordUtf8;
     return true;
 }
@@ -489,28 +477,24 @@ static void YieldPdfWorker(const PdfVirtualRenderJob& job) {
 }
 static bool RenderPdfPageBitmapOnWorker(FPDF_DOCUMENT doc, const PdfVirtualRenderJob& job,
                                         std::vector<uint8_t>& outPixels, int& outStride) {
-    if (!doc || job.pageIndex < 0 || job.targetW <= 0 || job.targetH <= 0 ||
-        job.targetW > std::numeric_limits<int>::max() / 4) return false;
-    const int stride = job.targetW * 4;
-    if (static_cast<size_t>(job.targetH) > std::numeric_limits<size_t>::max() / stride) return false;
-    std::vector<uint8_t> pixels(static_cast<size_t>(stride) * job.targetH, 255);
-    std::unique_lock<std::recursive_mutex> engine(g_pdfiumMutex);
-    struct Page { FPDF_PAGE value; ~Page() { if (value) FPDF_ClosePage(value); } } page{FPDF_LoadPage(doc, job.pageIndex)};
-    if (!page.value) return false;
-    struct Bitmap { FPDF_BITMAP value; ~Bitmap() { if (value) FPDFBitmap_Destroy(value); } } bitmap{
-        FPDFBitmap_CreateEx(job.targetW, job.targetH, FPDFBitmap_BGRA, pixels.data(), stride)};
-    if (!bitmap.value) return false;
-    FPDFBitmap_FillRect(bitmap.value, 0, 0, job.targetW, job.targetH, 0xFFFFFFFF);
-    if (!pdf_worker_render::Render(engine, bitmap.value, page.value, job.targetW, job.targetH,
-            job.rotation, FPDF_ANNOT | FPDF_LCD_TEXT, [&] { return PdfWorkerCanceled(job); },
-            [&] { YieldPdfWorker(job); })) return false;
-    outStride = stride;
-    outPixels = std::move(pixels);
-    return true;
+    if (!doc || job.pageIndex < 0) return false;
+    const auto canceled = [&] { return PdfWorkerCanceled(job); };
+    const auto draw = [&](uint8_t* pixels, int width, int height, int stride, int flags) {
+        std::unique_lock<std::recursive_mutex> engine(g_pdfiumMutex);
+        struct Page { FPDF_PAGE value; ~Page() { if (value) FPDF_ClosePage(value); } } page{FPDF_LoadPage(doc, job.pageIndex)};
+        if (!page.value) return false;
+        struct Bitmap { FPDF_BITMAP value; ~Bitmap() { if (value) FPDFBitmap_Destroy(value); } } bitmap{
+            FPDFBitmap_CreateEx(width, height, FPDFBitmap_BGRA, pixels, stride)};
+        if (!bitmap.value) return false;
+        return pdf_worker_render::Render(engine, bitmap.value, page.value, width, height,
+            job.rotation, flags, canceled, [&] { YieldPdfWorker(job); });
+    };
+    return pdf_worker_render::DisplayPixels(job.targetW, job.targetH, job.coarse, draw, canceled,
+                                            outPixels, outStride);
 }
 
 static bool IsSamePdfVirtualJob(const PdfVirtualRenderJob& a, const PdfVirtualRenderJob& b) {
-    return a.generation == b.generation &&
+    return a.ticket == b.ticket && a.source == b.source && a.generation == b.generation &&
            a.pageIndex == b.pageIndex &&
            a.rotation == b.rotation &&
            a.targetW == b.targetW &&
@@ -529,7 +513,7 @@ static void PdfVirtualRenderWorkerMain() noexcept {
             if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
         }
     } documentOwner{workerDoc, workerFile};
-    std::wstring loadedPath;
+    HANDLE loadedSource = INVALID_HANDLE_VALUE;
     std::string loadedPassword;
     SecureStringScope loadedPasswordScope(&loadedPassword);
     (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -562,7 +546,7 @@ static void PdfVirtualRenderWorkerMain() noexcept {
                     ObservePdfWorkerProbeLocked(lock, job);
                 }
                 if (throwRender) throw std::bad_alloc();
-                if (!PdfWorkerCanceled(job) && OpenWorkerPdfDocument(job, workerDoc, workerFile, loadedPath, loadedPassword)) {
+                if (!PdfWorkerCanceled(job) && OpenWorkerPdfDocument(job, workerDoc, workerFile, loadedSource, loadedPassword)) {
                     if (job.textCoverage) {
                         std::unique_lock<std::recursive_mutex> engine(g_pdfiumMutex);
                         result.success = pdf_text_coverage::RenderWith(workerDoc, job.pageIndex, job.targetW, job.targetH,
@@ -577,6 +561,8 @@ static void PdfVirtualRenderWorkerMain() noexcept {
                 result.workerException = true;
                 std::vector<uint8_t>().swap(result.pixels);
             }
+            result.ticket = job.ticket;
+            result.rotation = job.rotation;
             result.generation = job.generation;
             result.pageIndex = job.pageIndex;
             result.targetW = job.targetW; result.targetH = job.targetH;
@@ -624,6 +610,13 @@ static bool EnsurePdfVirtualRenderWorker() {
 }
 
 void ShutdownPdfVirtualRenderWorker() {
+    for (auto& page : g_pdf.pages) {
+        page.bitmapRequest = {};
+        if (page.coverageTicket) {
+            page.coverageTicket = 0;
+            page.textCoverageRequestedGeneration = 0;
+        }
+    }
     ++g_pdfVirtualCancelEpoch;
     {
         std::lock_guard<std::mutex> lock(g_pdfVirtualWorkerMutex);
@@ -667,11 +660,13 @@ static bool HasPdfVirtualRenderWork() {
 }
 
 static bool QueuePdfVirtualRenderJob(HWND hwnd, const PdfVirtualRenderCandidate& candidate, bool textCoverage = false) {
-    if (g_pdf.kind != DocKind::Pdf || g_pdf.path.empty()) return false;
+    if (g_pdf.kind != DocKind::Pdf || g_pdf.path.empty() || candidate.index >= g_pdf.pages.size()) return false;
     if (!EnsurePdfVirtualRenderWorker()) return false;
     PdfVirtualRenderJob job;
     job.hwnd = hwnd;
-    job.path = g_pdf.path;
+    auto& page = g_pdf.pages[candidate.index];
+    job.source = g_pdf.fileHandle;
+    job.ticket = textCoverage ? page.coverageTicket : page.bitmapRequest.ticket;
     job.passwordUtf8 = g_pdf.openPasswordUtf8;
     job.generation = g_pdf.renderGeneration;
     job.pageIndex = static_cast<int>(candidate.index);
@@ -682,6 +677,7 @@ static bool QueuePdfVirtualRenderJob(HWND hwnd, const PdfVirtualRenderCandidate&
     job.textCoverage = textCoverage;
     job.speculative = candidate.speculative;
     job.visible = candidate.visible;
+    job.firstFrame = !textCoverage && page.pixels.empty();
     job.distance = candidate.distance;
     {
         std::lock_guard<std::mutex> lock(g_pdfVirtualWorkerMutex);
@@ -704,7 +700,21 @@ static bool QueuePdfVirtualRenderJob(HWND hwnd, const PdfVirtualRenderCandidate&
         for (const auto& queued : g_pdfVirtualJobs) {
             if (IsSamePdfVirtualJob(queued, job)) return true;
         }
+        // A finished result can still be waiting for its UI message. Reuse
+        // it only while it owns the ticket and matches the requested target.
+        const auto ready = [&](const PdfVirtualRenderResult& r) {
+            return job.ticket && r.ticket == job.ticket && r.generation == job.generation &&
+                   r.rotation == job.rotation && r.targetW == job.targetW &&
+                   r.targetH == job.targetH && r.coarse == job.coarse;
+        };
+        if (std::any_of(g_pdfVirtualResults.begin(), g_pdfVirtualResults.end(), ready) ||
+            (g_pdfVirtualEmergencyResult && ready(*g_pdfVirtualEmergencyResult))) return true;
+        static uint64_t lastTicket = 0;
+        if (lastTicket == UINT64_MAX) return false;
+        job.ticket = ++lastTicket;
         g_pdfVirtualJobs.push_back(std::move(job));
+        if (textCoverage) page.coverageTicket = lastTicket;
+        else page.bitmapRequest = {lastTicket, candidate.targetW, candidate.targetH, candidate.coarse};
         if (!textCoverage) open_work::Record(open_work::Kind::PdfBitmapQueued);
     }
     g_pdfVirtualWorkerCv.notify_one();
@@ -723,7 +733,15 @@ bool EnsurePdfPageTextCoverage(int pageIndex) {
     if (width <= 0 || height <= 0) return false;
     pdf_text_coverage::LimitSize(width, height);
     if (page.textCoverageGeneration == g_pdf.renderGeneration &&
-        page.textCoverageW == width && page.textCoverageH == height && !page.textCoverage.empty()) return true;
+        page.textCoverageW == width && page.textCoverageH == height && !page.textCoverage.empty()) {
+        // A -> B -> cached A: the late B must not replace A or suppress
+        // a later request for B. No new job is queued on a cache hit.
+        if (page.coverageTicket) {
+            page.coverageTicket = 0;
+            page.textCoverageRequestedGeneration = 0;
+        }
+        return true;
+    }
     if (page.textCoverageRequestedGeneration == g_pdf.renderGeneration &&
         page.textCoverageRequestedW == width && page.textCoverageRequestedH == height) return false;
     PdfVirtualRenderCandidate candidate;
@@ -735,6 +753,13 @@ bool EnsurePdfPageTextCoverage(int pageIndex) {
         page.textCoverageRequestedW = width; page.textCoverageRequestedH = height;
     }
     return false;
+}
+
+static bool PageBitmapFailedTarget(const PageCache& page, int targetW, int targetH, bool coarse) {
+    return page.bitmapFailedGeneration == g_pdf.renderGeneration &&
+           page.bitmapFailedW == targetW &&
+           page.bitmapFailedH == targetH &&
+           page.bitmapFailedCoarse == coarse;
 }
 
 PdfVirtualUpdateResult ApplyPdfVirtualRenderResults(HWND hwnd) {
@@ -763,6 +788,15 @@ PdfVirtualUpdateResult ApplyPdfVirtualRenderResults(HWND hwnd) {
         if (item.pageIndex < 0 || item.pageIndex >= static_cast<int>(g_pdf.pages.size())) continue;
         if (item.targetW <= 0 || item.targetH <= 0) continue;
         PageCache& page = g_pdf.pages[static_cast<size_t>(item.pageIndex)];
+        // Reject superseded successes and failures before fallback, retry
+        // bookkeeping or invalidation. Eviction revokes the same ticket.
+        auto& ticket = item.textCoverage ? page.coverageTicket : page.bitmapRequest.ticket;
+        if (!item.ticket || item.ticket != ticket) continue;
+        ticket = 0;
+        if (item.rotation != page.viewRotation) {
+            if (item.textCoverage) page.textCoverageRequestedGeneration = 0;
+            continue;
+        }
         if (item.textCoverage) {
             // A superseded coarse/zoom request may finish in the same generation.
             // Failure is terminal for this request; never fall back to color
@@ -802,6 +836,7 @@ PdfVirtualUpdateResult ApplyPdfVirtualRenderResults(HWND hwnd) {
                 page.bitmapFailureCount = 0;
                 page.bitmapRetryAfterTick = 0;
                 page.pixels = std::move(fallbackPixels);
+                page.displayedBitmapTicket = item.ticket;
                 result.changed = true;
                 if (hwnd) {
                     InvalidatePdfVirtualPageRect(hwnd, item.pageIndex);
@@ -809,6 +844,8 @@ PdfVirtualUpdateResult ApplyPdfVirtualRenderResults(HWND hwnd) {
                 }
                 continue;
             }
+            if (!PageBitmapFailedTarget(page, item.targetW, item.targetH, item.coarse))
+                page.bitmapFailureCount = 0;
             page.bitmapFailedGeneration = item.generation;
             page.bitmapFailedW = item.targetW;
             page.bitmapFailedH = item.targetH;
@@ -831,13 +868,14 @@ PdfVirtualUpdateResult ApplyPdfVirtualRenderResults(HWND hwnd) {
         page.bitmapFailureCount = 0;
         page.bitmapRetryAfterTick = 0;
         page.pixels = std::move(item.pixels);
+        page.displayedBitmapTicket = item.ticket;
         result.changed = true;
         if (hwnd) {
             InvalidatePdfVirtualPageRect(hwnd, item.pageIndex);
             result.invalidated = true;
         }
     }
-    result.pending = HasPdfVirtualRenderWork();
+    result.pending = result.pending || HasPdfVirtualRenderWork();
     return result;
 }
 
@@ -1113,6 +1151,7 @@ bool LoadPdfPageReadablePaths(int pageIndex, std::vector<PageCache::ReadablePath
 }
 
 static void EvictPageTextCoverage(PageCache& page) {
+    page.coverageTicket = 0;
     std::vector<uint8_t>().swap(page.textCoverage);
     page.textCoverageW = page.textCoverageH = 0;
     page.textCoverageGeneration = page.textCoverageRequestedGeneration = 0;
@@ -1120,6 +1159,8 @@ static void EvictPageTextCoverage(PageCache& page) {
 }
 
 void EvictPageBitmap(PageCache& page) {
+    page.displayedBitmapTicket = 0;
+    page.bitmapRequest = {};
     EvictPageTextCoverage(page);
     page.readableOverlayMemo = {};
     if (!page.pixels.empty()) {
@@ -1186,6 +1227,7 @@ static int g_pdfVirtualLastViewW = 0;
 static int g_pdfVirtualLastViewH = 0;
 static PdfFlowMode g_pdfVirtualLastFlowMode = PdfFlowMode::V_TTB;
 static bool g_pdfVirtualWasScrollActive = false;
+bool PdfScrollPaintActive() noexcept { return g_pdfVirtualWasScrollActive; }
 static bool g_pdfVirtualNeedsSettleRepaint = false;
 bool g_pdfVirtualRenderTimerArmed = false;
 HWND g_pdfVirtualRenderTimerHwnd = nullptr;
@@ -1290,18 +1332,13 @@ static bool IsPdfVirtualScrollActive(const PdfVirtualViewport& viewport, ULONGLO
     return g_pdfVirtualLastScrollInputTick != 0 && now - g_pdfVirtualLastScrollInputTick < 180;
 }
 
-static double ComputePageBitmapScale(bool coarse, bool stationaryDetail) {
-    if (!coarse) {
-        return g_pdf.renderScale;
-    }
-    return std::max(0.35, g_pdf.renderScale * 0.45);
-}
-
 static std::pair<int, int> ComputePageBitmapTargetSize(const PageCache& page,
                                                        bool coarse = false,
-                                                       bool stationaryDetail = false) {
+                                                       bool stationaryDetail = false,
+                                                       double travel = 0.0) {
     constexpr uint64_t kStationaryDetailMaxPixels = 16ull * 1024ull * 1024ull;
-    const double scale = ComputePageBitmapScale(coarse, stationaryDetail);
+    const double scale = coarse ? pdf_scroll::PreviewScale(g_pdf.renderScale,
+        (page.widthPt * kDpi / 72.0) * (page.heightPt * kDpi / 72.0), travel) : g_pdf.renderScale;
     int targetW = std::max(1, static_cast<int>(std::lround(page.widthPt * kDpi / 72.0 * scale)));
     int targetH = std::max(1, static_cast<int>(std::lround(page.heightPt * kDpi / 72.0 * scale)));
     if (stationaryDetail) {
@@ -1370,7 +1407,6 @@ static double DistanceFromRangeCenter(double start, double end, double rangeStar
 }
 
 static void TrimPdfVirtualOffscreenBitmaps(const PdfVirtualViewport& viewport,
-                                          const std::vector<char>& visiblePages,
                                           PdfVirtualCacheMetrics& metrics) {
     const uint64_t bitmapBudgetBytes = PdfBitmapBudgetBytes();
     if (metrics.bitmapBytes <= bitmapBudgetBytes || g_pdf.pages.empty()) return;
@@ -1381,9 +1417,9 @@ static void TrimPdfVirtualOffscreenBitmaps(const PdfVirtualViewport& viewport,
         uint64_t bytes = 0;
     };
     std::vector<Candidate> candidates;
-    candidates.reserve(g_pdf.pages.size());
+    candidates.reserve(metrics.bitmapPages);
     for (size_t i = 0; i < g_pdf.pages.size() && i < g_pdf.pageRects.size(); ++i) {
-        if (i < visiblePages.size() && visiblePages[i]) continue;
+        if (g_pdf.pages[i].bitmapWasVisible) continue;
         uint64_t bytes = PageBitmapBytes(g_pdf.pages[i]);
         if (bytes == 0) continue;
         const auto& rect = g_pdf.pageRects[i];
@@ -1402,39 +1438,28 @@ static void TrimPdfVirtualOffscreenBitmaps(const PdfVirtualViewport& viewport,
         if (bytes == 0) continue;
         EvictPageBitmap(page);
         metrics.bitmapBytes = (metrics.bitmapBytes > bytes) ? (metrics.bitmapBytes - bytes) : 0;
+        --metrics.bitmapPages;
         ++metrics.evictedBitmaps;
     }
 }
 
-static void RecountPdfVirtualCacheMetrics(PdfVirtualCacheMetrics& metrics) {
-    metrics.bitmapPages = 0;
-    metrics.bitmapBytes = 0;
-    metrics.charBoxPages = 0;
-    for (const auto& page : g_pdf.pages) {
-        uint64_t bytes = PageBitmapBytes(page);
-        if (bytes > 0) {
-            ++metrics.bitmapPages;
-            metrics.bitmapBytes += bytes;
-        }
-        if (!page.charBoxes.empty()) {
-            ++metrics.charBoxPages;
-        }
+// Count survivors during the viewport pass. Worker results are published
+// on the UI thread, never concurrently with this pass.
+static void CountPdfCachePage(PdfVirtualCacheMetrics& metrics, const PageCache& page) {
+    const auto bytes = PageBitmapBytes(page);
+    if (bytes) {
+        ++metrics.bitmapPages;
+        metrics.bitmapBytes += bytes;
     }
+    if (!page.charBoxes.empty()) ++metrics.charBoxPages;
 }
 
 static bool PageBitmapMatchesTarget(const PageCache& page, int targetW, int targetH, bool coarse) {
     return !page.pixels.empty() &&
-           page.bmpW == targetW &&
-           page.bmpH == targetH &&
+           (coarse ? pdf_scroll::PreviewCovers(page.bmpW, page.bmpH, targetW, targetH)
+                   : page.bmpW == targetW && page.bmpH == targetH) &&
            page.pixelsGeneration == g_pdf.renderGeneration &&
            page.bitmapCoarse == coarse;
-}
-
-static bool PageBitmapFailedTarget(const PageCache& page, int targetW, int targetH, bool coarse) {
-    return page.bitmapFailedGeneration == g_pdf.renderGeneration &&
-           page.bitmapFailedW == targetW &&
-           page.bitmapFailedH == targetH &&
-           page.bitmapFailedCoarse == coarse;
 }
 
 static void SchedulePdfVirtualRender(HWND pdfWnd) {
@@ -1527,6 +1552,8 @@ PdfVirtualUpdateResult UpdatePdfVirtualScrollCaches(HWND pdfWnd, PdfVirtualUpdat
     viewport.recentTravel = g_pdfRecentScrollTravel.Viewports(now);
     const bool moving = scrollActive && viewport.recentTravel > 0.0;
     const bool fastScroll = moving && viewport.recentTravel >= 1.0;
+    const bool coarsePrefetch = moving && viewport.recentTravel < 2.0;
+    const int direction = coarsePrefetch ? g_pdfRecentScrollTravel.Direction() : 0;
     // Keep recently visited pages on both sides for reversals. The bitmap
     // budget still evicts the farthest offscreen images under memory pressure.
     if (moving) {
@@ -1535,19 +1562,31 @@ PdfVirtualUpdateResult UpdatePdfVirtualScrollCaches(HWND pdfWnd, PdfVirtualUpdat
         viewport.retainMargin = std::max(viewport.retainMargin, margin);
         viewport.retainStart = viewport.visibleStart - viewport.retainMargin;
         viewport.retainEnd = viewport.visibleEnd + viewport.retainMargin;
+        // Keep the reversal margin, but look half a viewport farther ahead.
+        if (direction > 0) viewport.retainEnd += extent * 0.5;
+        if (direction < 0) viewport.retainStart -= extent * 0.5;
     }
-    const bool coarsePrefetch = moving && !fastScroll;
     {
         std::lock_guard<std::mutex> lock(g_pdfVirtualWorkerMutex);
         RefreshPdfVirtualJobPriorities(g_pdfVirtualJobs, viewport, g_pdf.renderGeneration, g_pdf.pageRects);
         auto obsolete = std::remove_if(g_pdfVirtualJobs.begin(), g_pdfVirtualJobs.end(),
             [&](const PdfVirtualRenderJob& job) {
                 if (job.visible || job.textCoverage || (!job.speculative && !moving)) return false;
-                if (!coarsePrefetch) return true;
-                if (job.pageIndex < 0 || static_cast<size_t>(job.pageIndex) >= g_pdf.pageRects.size()) return true;
-                const auto& rect = g_pdf.pageRects[static_cast<size_t>(job.pageIndex)];
-                return !RangesOverlap(PagePrimaryStart(viewport, rect), PagePrimaryEnd(viewport, rect),
-                                      viewport.retainStart, viewport.retainEnd);
+                const auto index = static_cast<size_t>(job.pageIndex);
+                if (coarsePrefetch && index < g_pdf.pageRects.size()) {
+                    const auto& rect = g_pdf.pageRects[index];
+                    const auto start = PagePrimaryStart(viewport, rect);
+                    const auto end = PagePrimaryEnd(viewport, rect);
+                    if (RangesOverlap(start, end, viewport.retainStart, viewport.retainEnd) &&
+                        (!job.speculative || pdf_scroll::Ahead(direction, start, end,
+                                                               viewport.visibleStart, viewport.visibleEnd)))
+                        return false;
+                }
+                // A discarded prefetch must not pin the preview size when
+                // the user reverses direction. Never revoke a newer request.
+                if (index < g_pdf.pages.size() && g_pdf.pages[index].bitmapRequest.ticket == job.ticket)
+                    g_pdf.pages[index].bitmapRequest = {};
+                return true;
             });
         g_pdfVirtualJobs.erase(obsolete, g_pdfVirtualJobs.end());
     }
@@ -1578,30 +1617,32 @@ PdfVirtualUpdateResult UpdatePdfVirtualScrollCaches(HWND pdfWnd, PdfVirtualUpdat
 
     PdfVirtualCacheMetrics metrics;
     ULONGLONG nextBitmapExpiry = 0;
-    std::vector<char> visiblePages(g_pdf.pages.size(), 0);
     std::vector<PdfVirtualRenderCandidate> renderCandidates;
-    renderCandidates.reserve(g_pdf.pages.size());
+    const bool collectRange = mode == PdfVirtualUpdateMode::Paint && g_pdf.pages.size() == g_pdf.pageRects.size();
+    if (collectRange) result.paintRange = {g_pdf.pages.size(), 0};
+    const double anchor = pdf_page_paint::ReadingPosition(viewport.vertical, viewport.visibleStart,
+        viewport.vertical ? viewport.viewH : viewport.viewW);
     for (size_t i = 0; i < g_pdf.pages.size(); ++i) {
-        if (i >= g_pdf.pageRects.size()) break;
         auto& page = g_pdf.pages[i];
+        if (i >= g_pdf.pageRects.size()) {
+            CountPdfCachePage(metrics, page);
+            continue;
+        }
         const auto& rect = g_pdf.pageRects[i];
         double start = PagePrimaryStart(viewport, rect);
         double end = PagePrimaryEnd(viewport, rect);
         bool inRetainedRange = RangesOverlap(start, end, viewport.retainStart, viewport.retainEnd);
         bool inVisibleRange = RangesOverlap(start, end, viewport.visibleStart, viewport.visibleEnd);
-        double visibleDistance = DistanceFromRangeCenter(start, end, viewport.visibleStart, viewport.visibleEnd);
         // Include the viewport we just left, even when the first large
         // movement was a jump that took it straight outside the retain range.
         if (fastScroll && (inVisibleRange || page.bitmapWasVisible)) {
             page.bitmapRetainUntilTick = now + kPdfBitmapRetentionMs;
         }
-        page.bitmapWasVisible = inVisibleRange;
-        if (inVisibleRange) {
-            visiblePages[i] = 1;
-            ++metrics.visiblePages;
-        }
+        if (page.bitmapWasVisible != inVisibleRange) page.bitmapWasVisible = inVisibleRange;
+        if (inVisibleRange) ++metrics.visiblePages;
         if (inRetainedRange) {
             ++metrics.retainedPages;
+            if (collectRange) result.paintRange.Include(i, start, end, anchor);
         }
         if (inVisibleRange &&
             page.pixelsGeneration == g_pdf.renderGeneration &&
@@ -1612,17 +1653,23 @@ PdfVirtualUpdateResult UpdatePdfVirtualScrollCaches(HWND pdfWnd, PdfVirtualUpdat
             const uint64_t havePixels = static_cast<uint64_t>(page.bmpW) * static_cast<uint64_t>(page.bmpH);
             if (now < page.bitmapRetainUntilTick && page.pixelsGeneration == g_pdf.renderGeneration &&
                 !page.pixels.empty() && havePixels <= kOffscreenKeepMaxPixels) {
+                page.bitmapRequest = {};
                 EvictPageTextCoverage(page);
                 if (nextBitmapExpiry == 0 || page.bitmapRetainUntilTick < nextBitmapExpiry) {
                     nextBitmapExpiry = page.bitmapRetainUntilTick;
                 }
             } else {
                 if (!page.pixels.empty()) ++metrics.evictedBitmaps;
-                EvictPageBitmap(page);
+                if (page.bitmapRequest.ticket || page.coverageTicket || page.bitmapRetainUntilTick ||
+                    page.bitmapFailedGeneration || page.pixelsGeneration || !page.pixels.empty() ||
+                    page.textCoverageRequestedGeneration || page.textCoverageGeneration ||
+                    !page.textCoverage.empty() || page.readableOverlayMemo.pixels)
+                    EvictPageBitmap(page);
             }
             if (!page.charBoxes.empty()) ++metrics.evictedCharBoxes;
             EvictPageCharBoxes(page);
-            result.changed = true;
+            // Offscreen cleanup does not invalidate the visible window.
+            if (!page.pixels.empty()) CountPdfCachePage(metrics, page);
             continue;
         }
 
@@ -1631,24 +1678,45 @@ PdfVirtualUpdateResult UpdatePdfVirtualScrollCaches(HWND pdfWnd, PdfVirtualUpdat
             !page.pixels.empty() &&
             page.pixelsGeneration == g_pdf.renderGeneration &&
             !page.bitmapCoarse;
-        const bool speculative = !inVisibleRange && allowCoarsePrefetch && !pageHasFreshFull;
-        const bool useCoarseTarget = (inVisibleRange && allowCoarseVisibleRender && !pageHasFreshFull) ||
+        const auto& requested = page.bitmapRequest;
+        const bool fullPending = requested.ticket && !requested.coarse;
+        const bool firstFrame = g_pdf.kind == DocKind::Pdf && page.pixels.empty();
+        const bool speculative = allowCoarsePrefetch && firstFrame && !fullPending &&
+            pdf_scroll::Ahead(direction, start, end, viewport.visibleStart, viewport.visibleEnd);
+        const bool finishPreview = firstFrame && requested.ticket && requested.coarse;
+        const bool useCoarseTarget = (inVisibleRange && (allowCoarseVisibleRender || finishPreview) &&
+                                      !pageHasFreshFull && !fullPending) ||
                                      speculative;
-        const bool useStationaryDetail = inVisibleRange && !scrollActive;
+        // Keep the same full target (including its large-page cap) when
+        // scrolling resumes over a page that already has its final pixels.
+        const bool useStationaryDetail = inVisibleRange && !useCoarseTarget;
         auto [targetW, targetH] = ComputePageBitmapTargetSize(page, useCoarseTarget,
-                                                              useStationaryDetail);
+                                                              useStationaryDetail, viewport.recentTravel);
+        // A speed change must not keep revoking an unfinished first frame.
+        // Once it arrives a slower scroll can upgrade it, never downgrade it.
+        if (useCoarseTarget && requested.ticket && requested.coarse) {
+            targetW = requested.width;
+            targetH = requested.height;
+        } else if (useCoarseTarget && g_pdf.kind == DocKind::Pdf) {
+            pdf_scroll::LimitPreview(targetW, targetH, fastScroll, speculative);
+        }
         uint64_t targetPixels = static_cast<uint64_t>(targetW) * static_cast<uint64_t>(targetH);
         const bool allowRetainedRender = inVisibleRange ||
             (allowOffscreenRender && targetPixels <= kPrefetchMaxPixels) ||
             (speculative && targetPixels <= kCoarsePrefetchMaxPixels);
+        // A cached hit may supersede work without enqueueing a replacement.
+        if (requested.ticket && (requested.width != targetW || requested.height != targetH ||
+            requested.coarse != useCoarseTarget) && allowRetainedRender)
+            page.bitmapRequest = {};
         if (!inVisibleRange && !allowRetainedRender) {
             uint64_t havePixels = static_cast<uint64_t>(page.bmpW) * static_cast<uint64_t>(page.bmpH);
             if (havePixels > kOffscreenKeepMaxPixels) {
                 if (!page.pixels.empty()) ++metrics.evictedBitmaps;
                 EvictPageBitmap(page);
-                result.changed = true;
             }
-        } else if (!PageBitmapMatchesTarget(page, targetW, targetH, useCoarseTarget)) {
+        }
+        CountPdfCachePage(metrics, page);
+        if (allowRetainedRender && !PageBitmapMatchesTarget(page, targetW, targetH, useCoarseTarget)) {
             if (PageBitmapFailedTarget(page, targetW, targetH, useCoarseTarget) &&
                 now < page.bitmapRetryAfterTick) {
                 // Keep the render timer armed until this transient failure is
@@ -1656,23 +1724,20 @@ PdfVirtualUpdateResult UpdatePdfVirtualScrollCaches(HWND pdfWnd, PdfVirtualUpdat
                 result.pending = true;
                 continue;
             }
-            if (PageBitmapFailedTarget(page, targetW, targetH, useCoarseTarget)) {
-                page.bitmapFailedGeneration = 0;
-                page.bitmapFailedW = 0;
-                page.bitmapFailedH = 0;
-                page.bitmapFailedCoarse = false;
-            }
+            // Keep the failed key until completion. Only consecutive failures
+            // of this exact target should increase its retry delay.
             const double distance = speculative
                 ? DistanceOutsideRange(start, end, viewport.visibleStart, viewport.visibleEnd)
-                : visibleDistance;
+                : DistanceFromRangeCenter(start, end, viewport.visibleStart, viewport.visibleEnd);
             renderCandidates.push_back({ i, inVisibleRange, distance, targetW, targetH, targetPixels,
-                                         useCoarseTarget, speculative });
+                                         useCoarseTarget, speculative, firstFrame });
         }
     }
 
     std::sort(renderCandidates.begin(), renderCandidates.end(),
               [](const PdfVirtualRenderCandidate& a, const PdfVirtualRenderCandidate& b) {
                   if (a.visible != b.visible) return a.visible && !b.visible;
+                  if (a.visible && a.firstFrame != b.firstFrame) return a.firstFrame;
                   if (a.coarse != b.coarse) return a.coarse && !b.coarse;
                   if (a.distance != b.distance) return a.distance < b.distance;
                   if (a.targetPixels != b.targetPixels) return a.targetPixels < b.targetPixels;
@@ -1693,10 +1758,12 @@ PdfVirtualUpdateResult UpdatePdfVirtualScrollCaches(HWND pdfWnd, PdfVirtualUpdat
                 result.pending = true;
                 continue;
             }
-            if (candidate.speculative) {
-                RecountPdfVirtualCacheMetrics(metrics);
-                if (metrics.bitmapBytes + candidate.targetPixels * 4 > PdfBitmapBudgetBytes()) break;
-            }
+            // Avoid repeatedly rendering and evicting an offscreen page at
+            // the budget limit. Replacement frees only its old color plane.
+            const auto& cached = g_pdf.pages[candidate.index];
+            const auto oldBitmap = PageBitmapBytes(cached) - cached.textCoverage.size();
+            if (metrics.bitmapBytes - oldBitmap + candidate.targetPixels * 4 > PdfBitmapBudgetBytes())
+                continue;
         }
         ULONGLONG elapsed = preview_trace::TickNow() - startTick;
         if (metrics.renderedPages > 0 && elapsed >= maxRenderMs) {
@@ -1728,12 +1795,15 @@ PdfVirtualUpdateResult UpdatePdfVirtualScrollCaches(HWND pdfWnd, PdfVirtualUpdat
                                      pixels, stride);
         }
         if (ok) {
+            const auto previousBytes = PageBitmapBytes(page);
             page.bmpW = candidate.targetW;
             page.bmpH = candidate.targetH;
             page.stride = stride;
             page.pixelsGeneration = g_pdf.renderGeneration;
             page.bitmapCoarse = candidate.coarse;
             page.pixels = std::move(pixels);
+            metrics.bitmapBytes = metrics.bitmapBytes - previousBytes + PageBitmapBytes(page);
+            if (!previousBytes) ++metrics.bitmapPages;
             ++metrics.renderedPages;
             result.changed = true;
             if (candidate.coarse) {
@@ -1742,13 +1812,7 @@ PdfVirtualUpdateResult UpdatePdfVirtualScrollCaches(HWND pdfWnd, PdfVirtualUpdat
         }
     }
 
-    RecountPdfVirtualCacheMetrics(metrics);
-    const size_t evictedBeforeTrim = metrics.evictedBitmaps;
-    TrimPdfVirtualOffscreenBitmaps(viewport, visiblePages, metrics);
-    if (metrics.evictedBitmaps != evictedBeforeTrim) {
-        result.changed = true;
-    }
-    RecountPdfVirtualCacheMetrics(metrics);
+    TrimPdfVirtualOffscreenBitmaps(viewport, metrics);
     if (HasPdfVirtualRenderWork()) {
         result.pending = true;
     }

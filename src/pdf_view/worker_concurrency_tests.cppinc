@@ -180,6 +180,79 @@ bool RunPdfWorkerConcurrencyProbe(HWND pdfWnd, const std::wstring& alternatePdf,
     }
     if (!queue(0, 114, true) || !drain() || g_pdf.pages[0].pixels.empty() || g_pdf.pages[0].bmpW != 114)
         return fail(L"Worker did not recover after an exception and publication failure.");
+    // The previous render has finished but is not yet published. A newer
+    // request in the same generation fails. Only its retry state may change.
+    const auto stable = g_pdf.pages[0].pixels;
+    gate(0, true);
+    if (!queue(0, 115, true) || !wait([&] { return g_pdfVirtualWorkerProbe.afterEntered; }))
+        return fail(L"Cannot hold same-generation completion.");
+    {
+        std::lock_guard<std::mutex> lock(g_pdfVirtualWorkerMutex);
+        g_pdfVirtualWorkerProbe.throwRenderOnce = true;
+    }
+    if (!queue(0, 116, true)) return fail(L"Cannot supersede a finished render.");
+    release();
+    if (!drain() || g_pdf.pages[0].pixels != stable || g_pdf.pages[0].bmpW != 114 ||
+        g_pdf.pages[0].bitmapFailedW != 116 || g_pdf.pages[0].bitmapFailureCount != 1)
+        return fail(L"Superseded completion changed retained pixels or retry metadata.");
+
+    for (int width : {116, 119}) {
+        {
+            std::lock_guard<std::mutex> lock(g_pdfVirtualWorkerMutex);
+            g_pdfVirtualWorkerProbe.throwRenderOnce = true;
+        }
+        const uint32_t failures = width == 116 ? 2u : 1u;
+        if (!queue(0, width, true) || !drain() ||
+            g_pdf.pages[0].bitmapFailureCount != failures || g_pdf.pages[0].pixels != stable)
+            return fail(L"Bitmap retry delay leaked between targets.");
+    }
+    // Eviction revokes both successful and failed work, even without a zoom.
+    for (bool fault : {false, true}) {
+        gate(0, true);
+        {
+            std::lock_guard<std::mutex> lock(g_pdfVirtualWorkerMutex);
+            g_pdfVirtualWorkerProbe.throwRenderOnce = fault;
+        }
+        if (!queue(0, 117, true) || !wait([&] { return g_pdfVirtualWorkerProbe.afterEntered; }))
+            return fail(L"Cannot hold an eviction race.");
+        EvictPageBitmap(g_pdf.pages[0]);
+        release();
+        if (!drain() || !g_pdf.pages[0].pixels.empty() || g_pdf.pages[0].bitmapFailureCount ||
+            g_pdf.pages[0].bitmapRetryAfterTick)
+            return fail(L"Eviction was undone by a late worker completion.");
+    }
+    // Re-requesting identical geometry must not attach to the evicted job.
+    gate(0, true);
+    if (!queue(0, 118, true) || !wait([&] { return g_pdfVirtualWorkerProbe.afterEntered; }))
+        return fail(L"Cannot prepare same-size eviction.");
+    const auto revoked = g_pdf.pages[0].bitmapRequest.ticket;
+    EvictPageBitmap(g_pdf.pages[0]);
+    if (!queue(0, 118, true) || !revoked || g_pdf.pages[0].bitmapRequest.ticket == revoked)
+        return fail(L"Same-size request reused an evicted ticket.");
+    release();
+    if (!drain() || g_pdf.pages[0].bmpW != 118 || g_pdf.pages[0].pixels.empty() ||
+        g_pdf.pages[0].bitmapRequest.ticket)
+        return fail(L"Same-size request did not publish exactly once.");
+    // Switch back to an already cached text plane before B publishes.
+    // The bitmap and the old text plane must both remain intact.
+    if (!EnsurePdfPageTextCoverage(0) && (!drain() || !EnsurePdfPageTextCoverage(0)))
+        return fail(L"Cannot seed text coverage.");
+    auto& first = g_pdf.pages[0];
+    const auto alpha = first.textCoverage;
+    const auto bitmap = first.pixels;
+    gate(0, true);
+    const int originalWidth = first.w;
+    first.w = originalWidth / 2;
+    const bool reused = EnsurePdfPageTextCoverage(0);
+    first.w = originalWidth;
+    if (reused || !wait([&] { return g_pdfVirtualWorkerProbe.afterEntered; }) ||
+        !EnsurePdfPageTextCoverage(0) || first.coverageTicket)
+        return fail(L"Cache hit did not revoke the alternate coverage request.");
+    release();
+    if (!drain() || first.textCoverage != alpha || first.pixels != bitmap ||
+        !EnsurePdfPageTextCoverage(0))
+        return fail(L"Late text coverage displaced the current plane.");
+    AppendUiAutomationTrace(L"automation:pdf_cache_tickets_ok superseded=1 evicted=2 reissued=1 coverage=1");
     AppendUiAutomationTrace(L"automation:pdf_worker_faults_ok render=1 publish=1 recovery=1");
     preview_trace::Append(L"PdfWorkerConcurrency", L"fairness=true viewport=true stale=true switch=true passed=true");
     return true;

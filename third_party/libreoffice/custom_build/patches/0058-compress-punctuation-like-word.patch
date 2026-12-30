@@ -1,0 +1,298 @@
+diff --git a/sw/source/core/text/guess.cxx b/sw/source/core/text/guess.cxx
+--- a/sw/source/core/text/guess.cxx
++++ b/sw/source/core/text/guess.cxx
+@@ -34,6 +34,7 @@
+ #include <paratr.hxx>
+ #include <doc.hxx>
+ #include <unotools/linguprops.hxx>
++#include <svl/asiancfg.hxx>
+ 
+ using namespace ::com::sun::star;
+ using namespace ::com::sun::star::uno;
+@@ -71,6 +72,108 @@
+         if (IsBlank(rInf.GetChar(x)))
+             return true;
+     return false;
++}
++
++bool IsClosingPunctuation(sal_Unicode ch)
++{
++    switch (ch)
++    {
++        case 0x3001: case 0x3002: case 0x3009: case 0x300B: case 0x300D: case 0x300F:
++        case 0x3011: case 0x3015: case 0xFF09: case 0xFF0C: case 0xFF0E: case 0xFF3D: case 0xFF5D:
++            return true;
++        default:
++            return false;
++    }
++}
++
++bool IsCompressiblePunctuation(sal_Unicode ch)
++{
++    switch (ch)
++    {
++        case 0x3008: case 0x300A: case 0x300C: case 0x300E: case 0x3010: case 0x3014:
++        case 0x30FB: case 0xFF08: case 0xFF1A: case 0xFF1B: case 0xFF3B: case 0xFF5B:
++            return true;
++        default:
++            return IsClosingPunctuation(ch);
++    }
++}
++
++// Word compresses punctuation in justified lines only to pull in the text that would
++// otherwise start the next line, and only while the shrinking of each punctuation mark is
++// at most about 30 times the widening of each character gap that it avoids (measured with
++// Word). Returns the correction of the remaining line width for uncompressed text; the
++// preceding portions of the line have their fully compressed width.
++SwTwips GetPunctuationAllowance(const SwTextPortion& rPor, SwTextFormatInfo& rInf,
++                                const SwScriptInfo& rSI, TextFrameIndex nMaxLen,
++                                sal_uInt16 nMaxComp, SwTwips nLineWidth)
++{
++    SwTwips nCompressed = 0;
++    TextFrameIndex nStart = rInf.GetLineStart();
++    TextFrameIndex nPos = nStart;
++    const SwLinePortion* pRoot = rInf.GetRoot();
++    for (const SwLinePortion* pPos = pRoot; pPos && pPos != &rPor; pPos = pPos->GetNextPortion())
++    {
++        if (pPos != pRoot)
++            nPos += pPos->GetLen();
++        if (pPos->InFixMargGrp())
++        {
++            // tabs and flys absorb the compression of the text before them
++            nCompressed = 0;
++            nStart = nPos;
++        }
++        else
++            nCompressed += rInf.GetMaxWidthDiff(pPos);
++    }
++
++    const TextFrameIndex nIdx = rInf.GetIdx();
++    const SwTwips nNatural = nLineWidth - nCompressed;
++    if (nNatural <= 0)
++        return -nCompressed;
++
++    const TextFrameIndex nCut
++        = rInf.GetTextBreak(nNatural, nMaxLen, 0, rInf.GetCachedVclData().get());
++    if (nCut == TextFrameIndex(COMPLETE_STRING) || nCut >= nIdx + nMaxLen)
++        return -nCompressed; // fits without compression
++
++    const sal_Int32 nCount = sal_Int32(nCut - nStart);
++    sal_Int32 nPunctuation = 0;
++    for (TextFrameIndex i = nStart; i <= nCut; ++i)
++        if (IsCompressiblePunctuation(rInf.GetChar(i)))
++            ++nPunctuation;
++    if (!nPunctuation || nCount <= 0)
++        return -nCompressed;
++
++    // the text before the break without compression
++    TextFrameIndex nBreak = nCut;
++    if (rInf.GetFont()->GetActual() != SwFontScript::CJK)
++        while (nBreak > nIdx && !IsBlank(rInf.GetChar(nBreak - TextFrameIndex(1))))
++            --nBreak;
++
++    SwTwips nWidth = 0;
++    tools::Long nDiff = 0;
++    SwTwips nExtraAscent = 0;
++    SwTwips nExtraDescent = 0;
++    if (nBreak > nIdx)
++        rInf.GetTextSize(&rSI, nIdx, nBreak - nIdx, std::nullopt, 0, nWidth, nDiff, nExtraAscent,
++                         nExtraDescent, rInf.GetCachedVclData().get());
++
++    const SwTwips nEm = rInf.GetFont()->GetSize(SwFontScript::CJK).Height();
++    SwTwips nGap = nNatural - nWidth;
++    if (IsClosingPunctuation(rInf.GetChar(nCut)))
++        nGap += nEm; // it takes at least one more character to the next line
++
++    // the available compression including the first character that does not fit
++    SwTwips nCompressible = nCompressed;
++    if (nMaxComp)
++    {
++        rInf.GetTextSize(&rSI, nIdx, nCut + TextFrameIndex(1) - nIdx, std::nullopt, nMaxComp,
++                         nWidth, nDiff, nExtraAscent, nExtraDescent,
++                         rInf.GetCachedVclData().get());
++        nCompressible += nDiff;
++    }
++
++    const SwTwips nAccepted = 30 * nPunctuation * nGap / nCount;
++    return std::min({ nCompressible, nAccepted, nEm - 1 }) - nCompressed;
+ }
+ 
+ }
+@@ -259,6 +362,17 @@
+ 
+     nLineWidth -= nLeftRightBorderSpace;
+ 
++    // Break the lines by the uncompressed width, when only punctuation can be compressed.
++    // The portion width remains the compressed one, see SwTextAdjuster::CalcKanaAdj().
++    const bool bPunctuationOnly
++        = aAdjustItem.GetAdjust() == SvxAdjust::Block
++          && rInf.GetTextFrame()->GetDoc().getIDocumentSettingAccess().getCharacterCompressionType()
++                 == CharCompressType::PunctuationOnly;
++    const sal_uInt16 nBreakComp = bPunctuationOnly ? 0 : nMaxComp;
++    if (bPunctuationOnly)
++        nLineWidth = std::max<SwTwips>(
++            0, nLineWidth + GetPunctuationAllowance(rPor, rInf, rSI, nMaxLen, nMaxComp, nLineWidth));
++
+     const bool bUnbreakableNumberings = rInf.GetTextFrame()->GetDoc()
+         .getIDocumentSettingAccess().get(DocumentSettingId::UNBREAKABLE_NUMBERINGS);
+ 
+@@ -270,7 +384,7 @@
+         rInf.GetTextSize(&rSI, rInf.GetIdx(), nMaxLen, rInf.GetLayoutContext(), nMaxComp,
+                          m_nBreakWidth, nMaxSizeDiff, nExtraAscent, nExtraDescent);
+ 
+-        if ( ( m_nBreakWidth <= nLineWidth ) || ( bUnbreakableNumberings && rPor.IsNumberPortion() ) )
++        if ( ( m_nBreakWidth + ( bPunctuationOnly ? nMaxSizeDiff : 0 ) <= nLineWidth ) || ( bUnbreakableNumberings && rPor.IsNumberPortion() ) )
+         {
+             // portion fits to line
+             m_nCutPos = rInf.GetIdx() + nMaxLen;
+@@ -348,9 +462,9 @@
+             nHyphZone = nTextHyphenZone >= nLineWidth
+                 ? 0
+                 : sal_Int32(rInf.GetTextBreak( nLineWidth - (nEndZone ? nEndZone : nTextHyphenZone),
+-                                        nMaxLen, nMaxComp, rInf.GetCachedVclData().get() ));
+-        }
+-        m_nCutPos = rInf.GetTextBreak( nLineWidth, nMaxLen, nMaxComp, nHyphPos, rInf.GetCachedVclData().get() );
++                                        nMaxLen, nBreakComp, rInf.GetCachedVclData().get() ));
++        }
++        m_nCutPos = rInf.GetTextBreak( nLineWidth, nMaxLen, nBreakComp, nHyphPos, rInf.GetCachedVclData().get() );
+ 
+         if ( !nEndZone && nTextHyphenZoneAlways &&
+                // if paragraph end zone is not different from the hyphenation zone, skip its handling
+@@ -362,7 +476,7 @@
+             nParaZone = nTextHyphenZoneAlways >= nLineWidth
+                 ? 0
+                 : sal_Int32(rInf.GetTextBreak( nLineWidth - nTextHyphenZoneAlways,
+-                                        nMaxLen, nMaxComp, rInf.GetCachedVclData().get() ));
++                                        nMaxLen, nBreakComp, rInf.GetCachedVclData().get() ));
+         }
+ 
+         // don't try to hyphenate in the hyphenation zone or in the paragraph end zone
+@@ -505,7 +619,7 @@
+     }
+     else
+     {
+-        m_nCutPos = rInf.GetTextBreak( nLineWidth, nMaxLen, nMaxComp, rInf.GetCachedVclData().get() );
++        m_nCutPos = rInf.GetTextBreak( nLineWidth, nMaxLen, nBreakComp, rInf.GetCachedVclData().get() );
+ 
+         // tdf#168251 minimum glyph scaling allows more text in the line
+         // TODO don't be greedy, allow only an extra word or word part
+@@ -518,7 +632,7 @@
+             nLineWidth += nExtraSpace;
+             rInf.SetExtraSpace( rInf.GetExtraSpace() + nExtraSpace );
+             TextFrameIndex nOrigCutPos = m_nCutPos;
+-            m_nCutPos = rInf.GetTextBreak( nLineWidth, nMaxLen, nMaxComp, rInf.GetCachedVclData().get() );
++            m_nCutPos = rInf.GetTextBreak( nLineWidth, nMaxLen, nBreakComp, rInf.GetCachedVclData().get() );
+             // restore the cut position, where the last portion fit the line exactly
+             // to avoid of infinite loop
+             if ( TextFrameIndex(COMPLETE_STRING) == m_nCutPos )
+@@ -538,7 +652,7 @@
+             // sum minimum word spacing and letter spacing
+             rInf.SetExtraSpace( rInf.GetExtraSpace() + nExtraSpace );
+             TextFrameIndex nOrigCutPos = m_nCutPos;
+-            m_nCutPos = rInf.GetTextBreak( nLineWidth, nMaxLen, nMaxComp, rInf.GetCachedVclData().get() );
++            m_nCutPos = rInf.GetTextBreak( nLineWidth, nMaxLen, nBreakComp, rInf.GetCachedVclData().get() );
+             // restore the cut position, where the last portion fit the line exactly
+             // to avoid of infinite loop
+             if ( TextFrameIndex(COMPLETE_STRING) == m_nCutPos )
+@@ -565,7 +679,7 @@
+ 
+         // The following comparison should always give true, otherwise
+         // there likely has been a pixel rounding error in GetTextBreak
+-        if ( m_nBreakWidth <= nLineWidth )
++        if ( m_nBreakWidth + ( bPunctuationOnly ? nMaxSizeDiff : 0 ) <= nLineWidth )
+         {
+             bool bRet = rPor.InFieldGrp()
+                         || maybeAdjustPositionsForBlockAdjust(
+diff --git a/sw/source/core/text/inftxt.hxx b/sw/source/core/text/inftxt.hxx
+--- a/sw/source/core/text/inftxt.hxx
++++ b/sw/source/core/text/inftxt.hxx
+@@ -314,7 +314,7 @@
+     // stored in m_aMaxWidth and discarded after a line has been formatted.
+     void SetMaxWidthDiff(const SwLinePortion* nKey, SwTwips nVal)
+     {
+-        m_aMaxWidth.insert( std::make_pair( nKey, nVal ) );
++        m_aMaxWidth[nKey] = nVal; // a portion can be formatted repeatedly
+     };
+     SwTwips GetMaxWidthDiff(const SwLinePortion* nKey)
+     {
+diff --git a/sw/source/core/text/porlay.cxx b/sw/source/core/text/porlay.cxx
+--- a/sw/source/core/text/porlay.cxx
++++ b/sw/source/core/text/porlay.cxx
+@@ -1502,6 +1502,7 @@
+                     eState = SPECIAL_RIGHT;
+                     break;
+                 case 0x3001: case 0x3002:   // Fullstop or comma
++                case 0x30FB:                // Katakana middle dot
+                 case 0xFF0C: case 0xFF0E: case 0xFF1A: case 0xFF1B:
+                     eState = SPECIAL_MIDDLE ;
+                     break;
+@@ -1976,7 +1977,7 @@
+                 double nMove = 0;
+                 if( SwScriptInfo::KANA != nType )
+                 {
+-                    nLast /= 24000;
++                    nLast /= 20000; // up to 50%
+                     if( pPoint && SwScriptInfo::SPECIAL_LEFT == nType )
+                     {
+                         if( nI )
+diff --git a/sw/source/core/text/portxt.cxx b/sw/source/core/text/portxt.cxx
+--- a/sw/source/core/text/portxt.cxx
++++ b/sw/source/core/text/portxt.cxx
+@@ -41,6 +41,7 @@
+ #include <o3tl/temporary.hxx>
+ #include <xmloff/odffields.hxx>
+ #include <viewopt.hxx>
++#include <svl/asiancfg.hxx>
+ 
+ using namespace ::sw::mark;
+ using namespace ::com::sun::star;
+@@ -335,6 +336,12 @@
+ sal_uInt16 SwTextPortion::GetMaxComp(const SwTextFormatInfo& rInf) const
+ {
+     const SwScriptInfo& rSI = rInf.GetParaPortion()->GetScriptInfo();
++    // Word compresses punctuation only in justified paragraphs
++    if (rInf.GetTextFrame()->GetDoc().getIDocumentSettingAccess().getCharacterCompressionType()
++            == CharCompressType::PunctuationOnly
++        && rInf.GetTextFrame()->GetTextNodeForParaProps()->GetSwAttrSet().GetAdjust().GetAdjust()
++               != SvxAdjust::Block)
++        return 0;
+     return (SwFontScript::CJK == rInf.GetFont()->GetActual()) && rSI.CountCompChg()
+                    && !rInf.IsMulti() && !InFieldGrp() && !IsDropPortion()
+                ? 10000
+diff --git a/sw/source/writerfilter/dmapper/SettingsTable.cxx b/sw/source/writerfilter/dmapper/SettingsTable.cxx
+--- a/sw/source/writerfilter/dmapper/SettingsTable.cxx
++++ b/sw/source/writerfilter/dmapper/SettingsTable.cxx
+@@ -286,6 +286,12 @@
+     break;
+     case NS_ooxml::LN_CT_Settings_characterSpacingControl: //  92527;
+      // doNotCompress, compressPunctuation, compressPunctuationAndJapaneseKana
++    if (sStringValue == "compressPunctuation")
++        m_nCharacterCompressionType = 1;
++    else if (sStringValue == "compressPunctuationAndJapaneseKana")
++        m_nCharacterCompressionType = 2;
++    else
++        m_nCharacterCompressionType = 0;
+     break;
+     case NS_ooxml::LN_CT_Settings_doNotIncludeSubdocsInStats: //  92554; // Do Not Include Content in Text Boxes, Footnotes, and Endnotes in Document Statistics)
+     break;
+@@ -678,6 +684,9 @@
+     xDocumentSettings->setPropertyValue(u"AddVerticalFrameOffsets"_ustr, uno::Any(true));
+     xDocumentSettings->setPropertyValue(u"ApplyParagraphMarkFormatToEmptyLineAtEndOfParagraph"_ustr,
+                                 uno::Any(true));
++    if (m_nCharacterCompressionType)
++        xDocumentSettings->setPropertyValue(u"CharacterCompressionType"_ustr,
++                                            uno::Any(m_nCharacterCompressionType));
+     // rely on default for HyphenateURLs=false
+     // rely on default for IgnoreHiddenCharsForLineCalculation=true
+ 
+diff --git a/sw/source/writerfilter/dmapper/SettingsTable.hxx b/sw/source/writerfilter/dmapper/SettingsTable.hxx
+--- a/sw/source/writerfilter/dmapper/SettingsTable.hxx
++++ b/sw/source/writerfilter/dmapper/SettingsTable.hxx
+@@ -155,6 +155,7 @@
+     bool m_bBalanceSingleByteDoubleByteWidth = false;
+     bool m_bDisplayBackgroundShape;
+     bool m_bNoLeading = false;
++    sal_Int16 m_nCharacterCompressionType = 0; // see CharCompressType
+     OUString m_sDecimalSymbol;
+     OUString m_sListSeparator;
+     std::vector<std::pair<OUString, OUString>> m_aDocVars;

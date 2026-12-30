@@ -23,7 +23,7 @@ struct Size { double width = 0.0; double height = 0.0; };
 }
 [[nodiscard]] constexpr Point ToCanonical(Point p, double width, double height, int turns) noexcept {
     const auto extent = Extent(width, height, turns);
-    return FromCanonical(p, extent.width, extent.height, -turns);
+    return FromCanonical(p, extent.width, extent.height, -Normalize(turns));
 }
 [[nodiscard]] constexpr Point Between(Point p, double width, double height, int from, int to) noexcept {
     return Normalize(from) == Normalize(to) ? p

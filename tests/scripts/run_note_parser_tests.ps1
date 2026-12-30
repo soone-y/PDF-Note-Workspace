@@ -13,6 +13,7 @@ if ($ArtifactName -notmatch '^[A-Za-z0-9._-]+$') {
     throw "ArtifactName must be a file-name-safe alias."
 }
 $exe = Join-Path $outDir "$ArtifactName.exe"
+$localeDir = Join-Path $outDir "generated_locale\$ArtifactName\ja"
 $md4cSource = if ($Md4cFatalFaults) {
     "tests/unit/note_md4c_fault_backend.c"
 } else {
@@ -43,6 +44,7 @@ $cxxFlags = @(
     "-Wall",
     "-std=gnu++17",
     "-Isrc",
+    "-I$localeDir",
     "-Ithird_party/md4c/src",
     "-Ithird_party/pdfium/include",
     "-Ithird_party/microtex/lib",
@@ -51,6 +53,7 @@ $cxxFlags = @(
 
 $testSources = @(
     "tests/unit/note_parser_tests.cpp",
+    "src/core/localization.cpp",
     "src/note/note_model.cpp",
     "src/note/note_dirty_graph.cpp",
     "src/note/note_influence.cpp",
@@ -122,6 +125,11 @@ if ($Md4cFatalFaults) {
 
 Push-Location -LiteralPath $repoRoot
 try {
+    New-Item -ItemType Directory -Force -Path $localeDir | Out-Null
+    & python tools/localization/generate_locale_catalog.py --locale ja --ja locales/ja.json --localized locales/ja.json `
+        --output (Join-Path $localeDir 'locale_catalog.generated.h') --report (Join-Path $localeDir 'locale_report.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Note parser test locale generation failed.' }
+
     Invoke-TestBuild -Name $ArtifactName -RepoRoot $repoRoot -Compiler $compiler.Source `
         -Sources $testSources -CFlags $cFlags -CxxFlags $cxxFlags -LinkArguments $linkArguments -Output $exe
 

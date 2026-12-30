@@ -4,14 +4,15 @@ import argparse
 import ctypes as ct
 from ctypes import wintypes as wt
 import json
-import shutil
 import subprocess
 import uuid
 
 import readonly_viewer_next_app_smoke as native
+from smoke_files import with_smoke_files
 
 
-def main():
+@with_smoke_files
+def main(files):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from tools.dev.isolated_app_test import protect_entry_point
@@ -27,8 +28,8 @@ def main():
     output = root / 'out/tests' / ('central_guide_visual_' + uuid.uuid4().hex)
     runtime = output / 'app'; workspace = output / 'workspace'
     runtime.mkdir(parents=True); workspace.mkdir()
-    shutil.copyfile(source, runtime / source.name)
-    for dll in source.parent.glob('*.dll'): shutil.copyfile(dll, runtime / dll.name)
+    files.copy(source, runtime / source.name)
+    for dll in source.parent.glob('*.dll'): files.copy(dll, runtime / dll.name)
     (runtime / 'pdf_note_workspace_setup.json').write_text(json.dumps({
         'workspaceRootMode': 'absolute', 'workspaceRoot': str(workspace)}), encoding='utf-8')
     native.WINDOW_CLASS = 'PdfWorkspaceMainWnd'
@@ -41,7 +42,7 @@ def main():
         (workspace / 'workspace.json').write_text(json.dumps({
             'classesDir': 'classes', 'cacheDir': 'cache', 'restoreLastSession': False,
             'emptyViewGuideMode': mode, 'topHeight': 520}), encoding='utf-8')
-        process = subprocess.Popen([str(runtime / source.name)], cwd=runtime)
+        process = files.launch([str(runtime / source.name)], cwd=runtime)
         hwnd = None
         try:
             native.wait_for(lambda: native.find_window(process.pid), 'owned app window')

@@ -229,22 +229,22 @@ WorkspaceConfig workspace_config_store::Load(const std::wstring& root, const std
 std::optional<WorkspaceConfig> LoadWorkspaceConfigFromFile(const std::filesystem::path& path, std::wstring* outErr) {
     if (outErr) outErr->clear();
     if (path.empty()) {
-        if (outErr) *outErr = L"invalid path";
+        if (outErr) *outErr = localization::Text(L"workspace.config.invalid_path");
         return std::nullopt;
     }
     std::error_code ec;
     if (!std::filesystem::exists(path, ec) || ec) {
-        if (outErr) *outErr = L"file does not exist";
+        if (outErr) *outErr = localization::Text(L"workspace.config.not_found");
         return std::nullopt;
     }
     std::wstring readErr;
     std::string json;
     if (!utf8_file::ReadLimited(path, kMaxPresetJsonBytes, &json, &readErr)) {
-        if (outErr) *outErr = L"読み込みに失敗しました。(" + readErr + L")";
+        if (outErr) *outErr = localization::Format(L"workspace.config.read_failed", {{L"reason", readErr}});
         return std::nullopt;
     }
     if (!workspace_config_json::LooksLikeWorkspaceJson(json)) {
-        if (outErr) *outErr = L"workspace.json として認識できない内容です。";
+        if (outErr) *outErr = localization::Text(L"workspace.config.not_workspace_json");
         return std::nullopt;
     }
     WorkspaceConfig cfg = DefaultWorkspaceConfig();

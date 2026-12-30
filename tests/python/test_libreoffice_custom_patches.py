@@ -89,6 +89,98 @@ class LibreOfficeCustomPatchTests(unittest.TestCase):
         self.assertIn("+            sal_uInt16 nAdjustedHeight = (nHeight * 127) / 100;\n", patch)
         self.assertIn("+#if !defined(MACOSX) // the ascent includes the leading, see SwFntObj::GetFontAscent\n", patch)
 
+    def test_direct_numbering_indent_precedes_style_indent(self):
+        patch = (PATCH_DIR / "0055-prefer-direct-numbering-indent-over-style.patch").read_text(encoding="utf-8")
+        self.assertIn('+                    nFallback = m_pImpl->getCurrentNumberingProperty(u"IndentAt"_ustr);\n+                    if (nFallback == 0)\n', patch)
+
+    def test_trailing_space_shading_is_painted_in_pdf_export(self):
+        patch = (PATCH_DIR / "0056-shade-trailing-spaces-in-pdf-export.patch").read_text(encoding="utf-8")
+        self.assertIn("+    if (bPDFExport && m_bShowUnderline)\n+        rInf.DrawBackBrush(*this);\n", patch)
+
+    def test_hanging_punctuation_is_painted_after_a_full_line(self):
+        patch = (PATCH_DIR / "0057-paint-hanging-punctuation-at-full-lines.patch").read_text(encoding="utf-8")
+        self.assertIn("+               ( pNext && pNext->IsHangingPortion() ) ||\n", patch)
+
+    def test_punctuation_compression_follows_word(self):
+        patch = (PATCH_DIR / "0058-compress-punctuation-like-word.patch").read_text(encoding="utf-8")
+        self.assertIn('+    if (sStringValue == "compressPunctuation")\n+        m_nCharacterCompressionType = 1;\n', patch)
+        self.assertIn("+    const SwTwips nAccepted = 30 * nPunctuation * nGap / nCount;\n", patch)
+        self.assertIn("+    return std::min({ nCompressible, nAccepted, nEm - 1 }) - nCompressed;\n", patch)
+        self.assertIn("+                    nLast /= 20000; // up to 50%\n", patch)
+
+    def test_word_hanging_and_list_indents(self):
+        patch = (PATCH_DIR / "0059-resolve-word-hanging-and-numbering-indents.patch").read_text(encoding="utf-8")
+        self.assertIn('getIndentFallback(eId, u"IndentAt"_ustr)', patch)
+        self.assertEqual(patch.count('getIndentFallback(eId, u"FirstLineIndent"_ustr)'), 2)
+        self.assertIn('return getCurrentNumberingProperty(rName);', patch)
+        self.assertIn('return getNumberingProperty(nId, GetListLevel(pStyle), rName);', patch)
+        self.assertIn('else if (bLeftChSet && !bFirstChSet)', patch)
+        self.assertIn('stLeftCh.First -= nFirst * 72.0 / (2540.0 * fPoints);', patch)
+
+    def test_pdf_decorations_use_the_in_line_spaces(self):
+        patch = (PATCH_DIR / "0060-export-trailing-space-decorations.patch").read_text(encoding="utf-8")
+        self.assertIn('if (bPDFExport && m_bShowUnderline)', patch)
+        self.assertIn('+        rInf.DrawBorder(*this);', patch)
+        self.assertIn('pFont->GetUnderline() != LINESTYLE_NONE', patch)
+        self.assertIn('pFont->GetStrikeout() != STRIKEOUT_NONE', patch)
+        self.assertIn('+            rInf.DrawText(*this, rInf.GetLen());', patch)
+
+    def test_adjacent_punctuation_stays_within_run_and_compression_limit(self):
+        patch = (PATCH_DIR / "0061-allow-adjacent-punctuation-to-share-space.patch").read_text(encoding="utf-8")
+        self.assertIn('i + TextFrameIndex(1) < nIdx + nMaxLen', patch)
+        self.assertIn('IsClosingPunctuation(a) && IsCompressiblePunctuation(b)', patch)
+        self.assertIn('if (bOpening && nPairs % nEm && nOrdinary > 0)', patch)
+        self.assertIn('std::min<sal_Int64>(nCompressible, nAllowed)', patch)
+
+    def test_word_paragraph_import_keeps_script_and_indent_guards(self):
+        patch = (PATCH_DIR / "0062-import-word-asian-paragraph-settings.patch").read_text(encoding="utf-8")
+        self.assertIn("LN_CT_PPrBase_kinsoku", patch)
+        self.assertIn('u"ParaIsForbiddenRules"_ustr', patch)
+        self.assertIn("m_bAutoSpaceDE || rContext->m_bAutoSpaceDN", patch)
+        self.assertIn("IsOOXMLImport() ? nIntValue != 0 : nIntValue == 0", patch)
+        self.assertIn("bFirstChSet && stFirstCh.First < 0 && IsOOXMLImport()", patch)
+        self.assertIn("stFirstCh.First * fRun * 2540.0 / 72.0", patch)
+
+    def test_word_spacing_and_breaks_stay_scoped_to_cjk(self):
+        patch = (PATCH_DIR / "0063-match-word-cjk-line-breaks-and-spacing.patch").read_text(encoding="utf-8")
+        self.assertIn("DocumentSettingId::BALANCE_SPACES_AND_IDEOGRAPHIC_SPACES", patch)
+        self.assertIn("m_aSub[SwFontScript::CJK].SetFixKerning", patch)
+        self.assertIn("nStart == nIdx && rInf.GetFont()->GetActual() == SwFontScript::CJK", patch)
+        self.assertIn("GetRealScriptOfText(rText, nStart - 1) == css::i18n::ScriptType::ASIAN", patch)
+        self.assertIn("rInf.GetIdx() > rInf.GetLineStart() ? rInf.GetIdx() : m_nCutPos", patch)
+        self.assertIn("m_cFill == '.' && GetWhichPor() == PortionType::TabRight", patch)
+        self.assertIn("if (nDots > 0)", patch)
+
+    def test_word_decorations_respect_borders_and_fixed_line_spacing(self):
+        patch = (PATCH_DIR / "0064-align-word-shading-and-emphasis-dots.patch").read_text(encoding="utf-8")
+        self.assertIn("pViewOptions->IsPDFExport()", patch)
+        self.assertIn("drawing::FillStyle_SOLID", patch)
+        self.assertIn("!rBox.GetLeft() && !rBox.GetRight()", patch)
+        self.assertIn("FontEmphasisMark::Dot", patch)
+        self.assertIn("nAmpRatio == 1 && !m_pCurr->IsDummy()", patch)
+        self.assertIn("pSpace->GetLineSpaceRule() == SvxLineSpaceRule::Auto", patch)
+
+    def test_grid_shading_keeps_continuations_and_matching_fills_connected(self):
+        patch = (PATCH_DIR / "0065-fit-gridded-paragraph-shading.patch").read_text(encoding="utf-8")
+        self.assertIn("IsInDocBody() && !pText->IsFollow()", patch)
+        self.assertIn("GetParaGrid().GetValue()", patch)
+        self.assertIn("!GetPrev() || !lcl_compareFillAttributes(", patch)
+        self.assertIn("!pGrid->GetRubyHeight() && aRect.Height() >= pGrid->GetBaseHeight()", patch)
+        self.assertIn("aRect.Top(aRect.Top() + std::min<SwTwips>", patch)
+
+    def test_japanese_dots_use_cell_width_and_retain_fractional_spacing(self):
+        patch = (PATCH_DIR / "0066-position-japanese-emphasis-dots.patch").read_text(encoding="utf-8")
+        self.assertEqual(patch.count("aLang, lcl_CJKSpacing(rInf),"), 3)
+        self.assertIn("nSpaceSum / double(SPACING_PRECISION_FACTOR)", patch)
+        self.assertIn("!rInf.GetWidth() && rInf.GetLen() == TextFrameIndex(1)", patch)
+        self.assertIn("rInf.GetShell()->GetViewOptions()->IsPDFExport()", patch)
+        self.assertIn("c == 0x3001 || c == 0x3002", patch)
+        self.assertIn("!bVertical && fAngle == 0 && fXScale == 1", patch)
+        self.assertIn("m_aFont.GetLanguage() == LANGUAGE_JAPANESE", patch)
+        self.assertIn("!(nEmphMark & FontEmphasisMark::PosBelow)", patch)
+        self.assertIn("nWidthClass == U_EA_WIDE || nWidthClass == U_EA_FULLWIDTH", patch)
+        self.assertIn("std::min(pGlyph->newWidth(), pGlyph->origWidth())", patch)
+
     def test_libxml2_http_patch_is_withdrawn_and_number_reserved(self):
         # libxml2 2.15 removed its HTTP client; nanohttp.c only holds ABI stubs.
         self.assertEqual(list(PATCH_DIR.glob("0017-*.patch")), [])

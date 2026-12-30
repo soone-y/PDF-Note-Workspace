@@ -2178,7 +2178,7 @@ void UpdateReaderWindowTitle(HWND owner) {
 }
 
 bool IsSupportedLocalPath(const std::wstring& path) {
-    if (path.empty() || path.rfind(L"\\\\", 0) == 0) return false;
+    if (path.empty() || HasNetworkOrDevicePrefix(path)) return false;
     const std::filesystem::path filePath(path);
     const std::filesystem::path root = filePath.root_path();
     if (!root.empty() && GetDriveTypeW(root.c_str()) == DRIVE_REMOTE) return false;

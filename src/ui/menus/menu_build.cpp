@@ -243,6 +243,7 @@ HMENU BuildMenuBarForState(const MainMenuStateSnapshot& menuState) {
     if (!kIsLiteEdition) AppendMenuW(tools, MF_STRING, ID_OP_CONVERT_OFFICE_TO_PDF, ui.menuConvertOfficeToPdf.c_str());
     AppendMenuW(tools, MF_STRING, ID_TOOLS_DETACH_PDF_ANNOTATIONS,
                 text(L"menu.tools.detach_pdf_annotations").c_str());
+    AppendMenuW(tools, MF_STRING, ID_TOOLS_SLIDE_EDITOR, text(L"menu.tools.slide_editor").c_str());
     AppendMenuW(tools, MF_SEPARATOR, 0, nullptr);
     HMENU pairs = CreatePopupMenu();
     AppendMenuW(pairs, MF_STRING, ID_TOOLS_PDF_PAIR_DIRECTORY, text(L"pair_finder.directory_mode").c_str());

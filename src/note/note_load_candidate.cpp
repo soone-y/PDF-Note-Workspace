@@ -44,12 +44,16 @@ NoteLoadCandidateResult PrepareNoteLoadCandidate(const std::wstring& path,
     if (!note_load_decode::Decode(path, bytes, &decoded, nullptr, &errorTextId)) {
         return {std::nullopt, errorTextId};
     }
+    note_load_decode::StorageForm storageForm;
+    if (!note_load_decode::ToEditorText(decoded.text, &decoded.text, &storageForm)) {
+        return {std::nullopt, L"note.encoding.editor_unsupported"};
+    }
     const auto snapshot = useStage
         ? BuildSnapshotIdentity(storageSnapshot.noteIdentity.note_id,
               storageSnapshot.stageContentRevision, storageSnapshot.stagePersistenceRevision, bytes)
         : SnapshotIdentity{storageSnapshot.noteIdentity.note_id, 0,
               storageSnapshot.diskPersistenceRevision, storageSnapshot.diskContentFingerprint};
-    return {NoteLoadCandidate{std::move(decoded), snapshot, useStage,
+    return {NoteLoadCandidate{std::move(decoded), storageForm, snapshot, useStage,
                               useStage ? storageSnapshot.stageRestoreView : std::nullopt}};
 }
 

@@ -1,6 +1,9 @@
 #include "note/note_cmdline.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <cwchar>
 #include <cwctype>
 
 namespace note_cmdline {
@@ -39,8 +42,15 @@ ExCommand ParseExCommand(const std::wstring& cmd) {
     if (cmd == L"q") { out.kind = ExCommandKind::Quit; return out; }
     if (cmd == L"q!") { out.kind = ExCommandKind::QuitForce; return out; }
     if (!cmd.empty() && std::all_of(cmd.begin(), cmd.end(), ::iswdigit)) {
+        // iswdigit also accepts non-ASCII digits. Parse with wcstol, which the
+        // CRT applies to the same digits, and never throw on a long run.
+        errno = 0;
+        wchar_t* end = nullptr;
+        const long value = std::wcstol(cmd.c_str(), &end, 10);
+        if (end != cmd.c_str() + cmd.size()) return out;
         out.kind = ExCommandKind::LineNumber;
         out.line_digits = cmd;
+        out.line_number = (errno == ERANGE || value > INT_MAX) ? INT_MAX : static_cast<int>(value);
         return out;
     }
     if (cmd.size() >= 4 && (cmd.substr(0, 3) == L"%s/" || cmd.substr(0, 2) == L"s/")) {

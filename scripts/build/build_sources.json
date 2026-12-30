@@ -316,6 +316,8 @@
                              "src/help/help.cpp",
                              "src/search/search.cpp",
                              "src/search/search_process.cpp",
+                             "src/slide_editor/editor.cpp",
+                             "src/slide_editor/slides.cpp",
                              "src/search/search_groups.cpp",
                              "src/search/note_search_worker.cpp",
                              "src/lecture_order/lecture_order.cpp",

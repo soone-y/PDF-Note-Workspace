@@ -95,13 +95,15 @@ Result CollectFolder(const Selection& request, const fs::path& destination, Entr
         }
         do {
             const fs::path leaf(item.cFileName);
-            if (leaf == L"." || leaf == L".." || (item.dwFileAttributes & kUnusableSource)) continue;
+            if (leaf == L"." || leaf == L"..") continue;
             const bool isDirectory = (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             if (isDirectory && SameName(leaf, workspace_layout::kRootName)) continue;
             if (!isDirectory && leaf.extension() == L".tmp" &&
                 leaf.native().find(std::wstring(kTempBase) + L".__atomic__.") == 0) continue;
             const auto source = dir.path / leaf;
             if (SameName(source, destination)) continue;
+            // Leaving a file out silently would make the ZIP look complete.
+            if (item.dwFileAttributes & kUnusableSource) return {L"export.zip.source_unavailable", source};
             const auto name = dir.name / leaf;
             if (isDirectory) {
                 const bool atDirectRoot = request.directSession && dir.path == request.folder;

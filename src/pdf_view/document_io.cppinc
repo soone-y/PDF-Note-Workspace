@@ -57,13 +57,11 @@ static std::wstring GetPdfJavaScriptNoticeText(FPDF_DOCUMENT doc, const std::wst
 
 static bool PromptPasswordForPdfOpen(HWND pdfWnd,
                                      const std::wstring& path,
-                                     bool previousPasswordFailed,
-                                     std::string* outPasswordUtf8) {
-    if (!outPasswordUtf8) return false;
+                                     std::optional<std::string>& openPasswordUtf8) {
     std::filesystem::path filePath(path);
     const std::wstring fileName = filePath.filename().empty() ? path : filePath.filename().wstring();
     std::wstring message;
-    if (previousPasswordFailed) {
+    if (openPasswordUtf8.has_value()) {
         message = localization::Format(L"pdf.password.retry_message", {{L"FILE", fileName}});
     } else {
         message = localization::Format(L"pdf.password.required_message", {{L"FILE", fileName}});
@@ -79,8 +77,10 @@ static bool PromptPasswordForPdfOpen(HWND pdfWnd,
     }
     std::string passwordUtf8 = WideToUTF8(password);
     SecureStringScope passwordUtf8Scope(&passwordUtf8);
-    SecureClearString(*outPasswordUtf8);
-    *outPasswordUtf8 = std::move(passwordUtf8);
+    // Wipe the failed attempt before replacing it. Keep the conversion
+    // buffer intact until its guard wipes it, including short strings.
+    if (openPasswordUtf8) SecureClearString(*openPasswordUtf8);
+    openPasswordUtf8 = passwordUtf8;
     return true;
 }
 
@@ -198,13 +198,7 @@ bool LoadPdfDocument(HWND pdfWnd, const std::wstring& path) {
                     return false;
                 }
                 if (passwordPromptCount < 3) {
-                    std::string promptedPasswordUtf8;
-                    SecureStringScope promptedPasswordScope(&promptedPasswordUtf8);
-                    if (PromptPasswordForPdfOpen(pdfWnd,
-                                                 path,
-                                                 openPasswordUtf8.has_value(),
-                                                 &promptedPasswordUtf8)) {
-                        openPasswordUtf8 = std::move(promptedPasswordUtf8);
+                    if (PromptPasswordForPdfOpen(pdfWnd, path, openPasswordUtf8)) {
                         ++passwordPromptCount;
                         continue;
                     }
@@ -260,7 +254,7 @@ bool LoadPdfDocument(HWND pdfWnd, const std::wstring& path) {
             return false;
         }
         SecureClearString(g_pdf.openPasswordUtf8);
-        g_pdf.openPasswordUtf8 = openPasswordUtf8.value_or(std::string{});
+        if (openPasswordUtf8) g_pdf.openPasswordUtf8 = *openPasswordUtf8;
         break;
     }
     g_pdf.kind = DocKind::Pdf;

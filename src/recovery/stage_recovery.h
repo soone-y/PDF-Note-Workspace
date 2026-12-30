@@ -45,6 +45,9 @@ struct Review {
   std::vector<Artifact> artifacts;
   std::vector<Source> sources;
   Candidate candidate;
+  // Exact record on open or last publication. Legacy uses the encoded snapshot
+  // until migration. ResumeSave may already have advanced the in-memory candidate.
+  std::string candidateRecord;
   bool isNote = false, incomplete = false, recoverable = false;
 };
 enum class ReviewExit { Failed = 1, Deferred = 2, Saved = 3, SwitchTarget };
@@ -92,7 +95,7 @@ namespace file_output {
 // Candidate snapshots are immutable versions plus one atomic current record.
 [[nodiscard]] bool PrepareStageRecovery(const std::filesystem::path &stage,
                                         recovery::Review *review);
-[[nodiscard]] bool ProtectStageRecovery(const recovery::Review &review,
+[[nodiscard]] bool ProtectStageRecovery(recovery::Review &review,
                                         const recovery::Candidate &candidate);
 [[nodiscard]] bool SelectStageRecoveryPdf(recovery::Review &review,
                                           recovery::Candidate &candidate,

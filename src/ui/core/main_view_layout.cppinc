@@ -976,7 +976,7 @@ static void ReloadWorkspaceFromRoot(HWND hWnd, const std::wstring& root, bool pr
         L" persistConfig=" + preview_trace::Bool(persistConfig));
     if (root.empty()) return;
     // No-network requirement: block UNC/device-prefix workspace roots (\\server\share, \\?\UNC\..., etc).
-    if (root.rfind(L"\\\\", 0) == 0) {
+    if (HasNetworkOrDevicePrefix(root)) {
         const std::wstring msg = localization::Text(L"ui.layout.7f0f004af1ba").c_str();
         ShowSoftNotice(hWnd, msg, SoftNoticeKind::Warning);
         preview_trace::Append(

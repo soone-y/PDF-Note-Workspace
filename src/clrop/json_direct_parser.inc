@@ -26,7 +26,7 @@ public:
             err = L"Unexpected end of input";
             return false;
         }
-        if (s[pos] != '{') {
+        if (!At('{')) {
             if (!SkipValue(err)) return false;
             SkipWs();
             if (pos != s.size()) {
@@ -54,7 +54,7 @@ public:
             err = L"Unexpected end of input";
             return false;
         }
-        if (s[pos] != '{') {
+        if (!At('{')) {
             if (!SkipValue(err)) return false;
             SkipWs();
             if (pos != s.size()) {
@@ -81,6 +81,7 @@ private:
     size_t pos = 0;
     bool fatalOrientationError = false;
     bool fatalMarkerDisplayError = false;
+    bool lostText = false;
     int documentVersion = 0;
 
     static bool IsHex(char c) {
@@ -94,6 +95,11 @@ private:
         if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
         if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
         return 0;
+    }
+
+    // A truncated file ends anywhere, so pos may already be at the end.
+    bool At(char c) const {
+        return pos < s.size() && s[pos] == c;
     }
 
     static bool IsNumberStart(char c) {
@@ -142,7 +148,7 @@ private:
 
     bool ParseNumber(double& out, std::wstring& err) {
         size_t start = pos;
-        if (s[pos] == '-') ++pos;
+        if (At('-')) ++pos;
         while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) ++pos;
         if (pos < s.size() && s[pos] == '.') {
             ++pos;
@@ -164,7 +170,7 @@ private:
     }
 
     bool ParseString(std::string& out, std::wstring& err) {
-        if (s[pos] != '"') {
+        if (!At('"')) {
             err = L"Expected '\"' for string";
             return false;
         }
@@ -251,6 +257,8 @@ private:
         std::string utf8;
         if (!ParseString(utf8, err)) return false;
         out = Utf8ToWide(utf8);
+        // Showing the item with the text missing would save it that way.
+        if (out.empty() && !utf8.empty()) lostText = true;
         return true;
     }
 
@@ -303,7 +311,7 @@ private:
             err = L"Unexpected end of input";
             return false;
         }
-        if (s[pos] != '[') {
+        if (!At('[')) {
             if (!notArrayError) return SkipValue(err);
             err = notArrayError;
             return false;
@@ -334,7 +342,7 @@ private:
     }
 
     bool SkipArray(std::wstring& err, size_t depth) {
-        if (s[pos] != '[') {
+        if (!At('[')) {
             err = L"Expected '['";
             return false;
         }
@@ -342,7 +350,7 @@ private:
     }
 
     bool SkipObject(std::wstring& err, size_t depth) {
-        if (s[pos] != '{') {
+        if (!At('{')) {
             err = L"Expected '{'";
             return false;
         }
@@ -415,7 +423,7 @@ private:
             err = L"Unexpected end of input";
             return false;
         }
-        if (s[pos] != '"') return SkipValue(err);
+        if (!At('"')) return SkipValue(err);
         if (!ParseWideString(out, err)) return false;
         assigned = true;
         return true;
@@ -428,7 +436,7 @@ private:
             err = L"Unexpected end of input";
             return false;
         }
-        if (s[pos] != '"') return SkipValue(err);
+        if (!At('"')) return SkipValue(err);
         if (!ParseString(out, err)) return false;
         assigned = true;
         return true;
@@ -441,7 +449,7 @@ private:
             err = L"Unexpected end of input";
             return false;
         }
-        if (!IsNumberStart(s[pos])) return SkipValue(err);
+        if (pos >= s.size() || !IsNumberStart(s[pos])) return SkipValue(err);
         double value = 0.0;
         if (!ParseNumber(value, err)) return false;
         out = static_cast<int>(value);
@@ -456,7 +464,7 @@ private:
             err = L"Unexpected end of input";
             return false;
         }
-        if (!IsNumberStart(s[pos])) return SkipValue(err);
+        if (pos >= s.size() || !IsNumberStart(s[pos])) return SkipValue(err);
         double value = 0.0;
         if (!ParseNumber(value, err)) return false;
         out = static_cast<std::uint64_t>(value);
@@ -471,7 +479,7 @@ private:
             err = L"Unexpected end of input";
             return false;
         }
-        if (!IsNumberStart(s[pos])) return SkipValue(err);
+        if (pos >= s.size() || !IsNumberStart(s[pos])) return SkipValue(err);
         if (!ParseNumber(out, err)) return false;
         assigned = true;
         return true;
@@ -480,7 +488,7 @@ private:
     bool ParseMaybeDoubleArray(std::vector<double>& out, bool& assigned, std::wstring& err) {
         std::vector<double> values;
         if (!ParseMaybeArray(assigned, err, L"Expected numeric array", true, [&] {
-                if (!IsNumberStart(s[pos])) {
+                if (pos >= s.size() || !IsNumberStart(s[pos])) {
                     err = L"Expected number in numeric array";
                     return false;
                 }
@@ -498,7 +506,7 @@ private:
     bool ParseMaybeStringArray(std::vector<std::wstring>& out, bool& assigned, std::wstring& err) {
         std::vector<std::wstring> values;
         if (!ParseMaybeArray(assigned, err, L"Expected string array", true, [&] {
-                if (s[pos] != '"') {
+                if (!At('"')) {
                     err = L"Expected string in string array";
                     return false;
                 }
@@ -598,7 +606,7 @@ private:
             err = L"Unexpected end of input";
             return false;
         }
-        if (s[pos] != '{') return SkipValue(err);
+        if (!At('{')) return SkipValue(err);
         ++pos;
         SkipWs();
         PageSizeRuleDefinition rule;
@@ -660,7 +668,7 @@ private:
             err = L"Unexpected end of input";
             return false;
         }
-        if (s[pos] != '{') return SkipValue(err);
+        if (!At('{')) return SkipValue(err);
         ++pos;
         SkipWs();
         clrop::PdfId pdfId;
@@ -809,7 +817,7 @@ private:
     }
 
     bool ParseItemObject(clrop::Item& out, std::wstring& err) {
-        if (s[pos] != '{') {
+        if (!At('{')) {
             err = L"Expected '{'";
             return false;
         }
@@ -821,11 +829,13 @@ private:
         bool haveBlendMode = false;
         bool haveShapeBoundary = false;
         bool haveShapeAngle = false;
+        lostText = false;
         if (pos < s.size() && s[pos] == '}') {
             err = L"empty item object";
             return false;
         }
         while (true) {
+            const size_t memberStart = pos;
             std::string key;
             if (!ParseString(key, err)) return false;
             SkipWs();
@@ -1042,6 +1052,8 @@ private:
                 if (got) item.quads = std::move(value);
             } else {
                 if (!SkipValue(err)) return false;
+                item.unknownFields += ',';
+                item.unknownFields += s.substr(memberStart, pos - memberStart);
             }
             SkipWs();
             if (pos >= s.size()) {
@@ -1064,16 +1076,25 @@ private:
             fatalMarkerDisplayError=true;err=L"Arc must be an open outline";return false;
         }
         if (!ValidateItemObject(item, haveType, err)) return false;
+        if (lostText) {
+            err = L"item text is not valid UTF-8";
+            return false;
+        }
         out = std::move(item);
         return true;
     }
 
-    bool ParseMaybeItems(std::vector<clrop::Item>& out, bool& assigned, std::wstring& err) {
+    bool ParseMaybeItems(std::vector<clrop::Item>& out, std::vector<std::string>& outUnreadable,
+                         bool& assigned, std::wstring& err) {
         std::vector<clrop::Item> items;
+        std::vector<std::string> unreadable;
         if (!ParseMaybeArray(assigned, err, nullptr, true, [&] {
-                if (s[pos] != '{') {
-                    // Expected object but found something else? Skip it.
-                    return SkipValue(err);
+                if (!At('{')) {
+                    // Expected object but found something else? Keep it aside.
+                    const size_t valueStart = pos;
+                    if (!SkipValue(err)) return false;
+                    unreadable.emplace_back(s.substr(valueStart, pos - valueStart));
+                    return true;
                 }
                 clrop::Item item;
                 size_t startPos = pos;
@@ -1081,21 +1102,26 @@ private:
                 if (!ParseItemObject(item, itemErr)) {
                     // A recognized orientation must never be lost by dropping the annotation.
                     if (fatalOrientationError || fatalMarkerDisplayError) { err = itemErr; return false; }
-                    // Skip invalid item but continue parsing other items
+                    // Keep the invalid item aside and continue with the others.
                     pos = startPos;
-                    return SkipValue(itemErr); // Catastrophic JSON error when false
+                    if (!SkipValue(itemErr)) return false; // Catastrophic JSON error
+                    unreadable.emplace_back(s.substr(startPos, pos - startPos));
+                    return true;
                 }
                 items.push_back(std::move(item));
                 return true;
             })) {
             return false;
         }
-        if (assigned) out = std::move(items);
+        if (assigned) {
+            out = std::move(items);
+            outUnreadable = std::move(unreadable);
+        }
         return true;
     }
 
     bool ParsePageObject(clrop::Page& out, std::wstring& err) {
-        if (s[pos] != '{') {
+        if (!At('{')) {
             err = L"Expected '{'";
             return false;
         }
@@ -1128,7 +1154,7 @@ private:
             } else if (key == "items") {
                 std::vector<clrop::Item> items;
                 bool got = false;
-                if (!ParseMaybeItems(items, got, err)) return false;
+                if (!ParseMaybeItems(items, page.unreadableItems, got, err)) return false;
                 if (got) {
                     page.items = std::move(items);
                     haveItems = true;
@@ -1164,7 +1190,7 @@ private:
     bool ParseMaybePages(std::vector<clrop::Page>& out, bool& assigned, std::wstring& err) {
         std::vector<clrop::Page> pages;
         if (!ParseMaybeArray(assigned, err, nullptr, true, [&] {
-                if (s[pos] != '{') {
+                if (!At('{')) {
                     err = L"Expected page object";
                     return false;
                 }
@@ -1181,7 +1207,7 @@ private:
 
     bool ParseMaybePagesToSink(clrop::ItemLoadSink& sink, bool& assigned, std::wstring& err) {
         return ParseMaybeArray(assigned, err, nullptr, true, [&] {
-            if (s[pos] != '{') {
+            if (!At('{')) {
                 err = L"Expected page object";
                 return false;
             }
@@ -1190,12 +1216,13 @@ private:
             for (auto& item : page.items) {
                 if (!sink.OnClropItem(page.page, std::move(item), err)) return false;
             }
+            for (size_t i = 0; i < page.unreadableItems.size(); ++i) sink.OnClropItemUnreadable();
             return true;
         });
     }
 
     bool ParseRootObject(clrop::Document& out, std::wstring& err) {
-        if (s[pos] != '{') {
+        if (!At('{')) {
             err = L"Expected '{'";
             return false;
         }
@@ -1278,7 +1305,7 @@ private:
     }
 
     bool ParseRootToSink(clrop::PdfId& outPdfId, clrop::ItemLoadSink& sink, std::wstring& err) {
-        if (s[pos] != '{') {
+        if (!At('{')) {
             err = L"Expected '{'";
             return false;
         }

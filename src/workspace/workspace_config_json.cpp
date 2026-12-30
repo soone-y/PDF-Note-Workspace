@@ -501,7 +501,7 @@ void Apply(const std::string& json, WorkspaceConfig& cfg) {
         cfg.autoSaveSeconds = NormalizeAutoStageSaveSeconds(*v);
     }
     if (auto v = ParseJsonIntField(json, "autoIntegrateSeconds")) {
-        cfg.autoIntegrateSeconds = *v;
+        cfg.autoIntegrateSeconds = NormalizeAutoIntegrateSeconds(*v);
     }
     if (auto v = ParseJsonIntField(json, "autoIntegrateCustomMinutes")) {
         cfg.autoIntegrateCustomMinutes = std::clamp(*v, kAutoIntegrateCustomMinutesMin, kAutoIntegrateCustomMinutesMax);
@@ -1071,6 +1071,19 @@ bool WorkspaceJsonHasUnknownTopLevelFields(const std::string& json,
     bool found = false;
     for (const auto& key : json_fields::CollectTopLevelJsonObjectKeys(json)) {
         if (IsWorkspaceConfigKnownTopLevelField(key)) {
+            static const std::set<std::string> colorKeys = {
+                "markColor", "headingColor", "noteBgColor", "noteFgColor", "noteShortcutBackColor",
+                "noteShortcutTextColor", "textColor", "lineColor", "arrowColor", "waveColor",
+                "freehandColor", "markerFreeColor", "markerTextColor", "shapeColor", "paletteCustomColor"
+            };
+            if (colorKeys.count(key)) {
+                // A color that cannot be read must not be replaced silently.
+                const auto value = ParseJsonStringField(json, key);
+                if (value && (value->empty() || ParseJsonColorField(json, key))) continue;
+                found = true;
+                if (outUnknown) outUnknown->push_back(key);
+                continue;
+            }
             if (key == "newShapeBoundary") {
                 const auto value = ParseJsonStringField(json,key.c_str());
                 ShapeBoundary boundary;

@@ -1,6 +1,7 @@
 // file: main.cpp
 #include "bridge/pending_link_mode.h"
 #include "core/app_core.h"
+#include "core/explorer_path.h"
 #include "core/annot_tool_shortcut_runtime.h"
 #include "core/ui_automation_build.h"
 #include "ui/lists/empty_clro_delete_result.h"
@@ -29,6 +30,7 @@
 #include "recovery/stage_recovery.h"
 #include "search/search.h"
 #include "search/search_process.h"
+#include "slide_editor/editor.h"
 #include "lecture_order/lecture_order.h"
 #include "workspace/workspace_memo.h"
 #include "settings/settings.h"
@@ -268,7 +270,6 @@ static bool ShowDirectoryHierarchyPopup(HWND owner,
                                         POINT screenPt);
 static bool IsOfficeFileListPath(const std::wstring& path);
 static bool CanOpenPdfListPathInApp(const std::wstring& path);
-static std::wstring FirstOpenablePdfListPath();
 static std::wstring SoleCurrentSessionFilePath(const std::vector<FileEntry>& files);
 static void RestorePdfListSelectionToCurrent();
 static bool PromptOfficeFileListAction(HWND owner, const std::wstring& officePath);
@@ -318,7 +319,7 @@ static bool PromptStayOrOpenDiffManager(HWND hWnd,
     if (!hWnd) return false;
     if (!file_output::HasAnyStagedDiffs()) {
         std::wstring msg = blockedAction;
-        msg += L"を中止しました。\n現在のファイルはそのままです。";
+        msg += localization::Text(L"main.switch.blocked_suffix");
         // A save/stage preparation error can occur before a diff exists.  Do
         // not direct the user to Diff Manager in that case: it cannot resolve
         // the problem and made an IME-state failure look like a missing diff.
@@ -1148,7 +1149,7 @@ static bool ShowPathInExplorer(HWND owner, const std::wstring& pathText) {
 
     std::wstring params = isDir ? QuoteWindowsCommandLineArg(target.wstring())
                                 : (L"/select," + QuoteWindowsCommandLineArg(target.wstring()));
-    HINSTANCE result = ShellExecuteW(owner, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+    HINSTANCE result = ShellExecuteW(owner, L"open", WindowsExplorerPath().c_str(), params.c_str(), nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(result) <= 32) {
         ShowSoftNotice(owner,
                        localization::Text(L"main.ui.0c031c0de1dc").c_str(),
@@ -1165,13 +1166,6 @@ static bool IsOfficeFileListPath(const std::wstring& path) {
 static bool CanOpenPdfListPathInApp(const std::wstring& path) {
     if (path.empty()) return false;
     return !IsOfficeFileListPath(path);
-}
-
-static std::wstring FirstOpenablePdfListPath() {
-    for (const auto& file : g_pdfFiles) {
-        if (CanOpenPdfListPathInApp(file.path)) return file.path;
-    }
-    return {};
 }
 
 static std::wstring SoleCurrentSessionFilePath(const std::vector<FileEntry>& files) {
@@ -2353,12 +2347,6 @@ static bool RestoreStartupLastOpenSelection(HWND hWnd) {
     SyncLeftPaneSelection();
     RefreshMainWindowUiState(hWnd);
     return finish(L"end=open_files");
-}
-
-static int ListboxItemCount(HWND list) {
-    if (!list) return 0;
-    int count = static_cast<int>(SendMessageW(list, LB_GETCOUNT, 0, 0));
-    return std::max(0, count);
 }
 
 static void FocusHierarchyPrevFromList(HWND list);
@@ -4666,26 +4654,26 @@ bool SyncWidthComboToMode(ToolMode mode) {
             if (idx >= 0) SendMessageW(g_hComboWidth, CB_SETITEMDATA, idx, static_cast<LPARAM>(pt10));
         };
         if (profile == WidthProfile::MarkerFree) {
-            add(L"細", 60);
-            add(L"中", 80);
-            add(L"太", 100);
+            add(localization::Text(L"ui.layout.pen_width_thin").c_str(), 60);
+            add(localization::Text(L"ui.layout.pen_width_medium").c_str(), 80);
+            add(localization::Text(L"ui.layout.pen_width_thick").c_str(), 100);
         } else if (profile == WidthProfile::MarkerText) {
-            add(L"細", 20);
-            add(L"中", 40);
-            add(L"太", 60);
+            add(localization::Text(L"ui.layout.pen_width_thin").c_str(), 20);
+            add(localization::Text(L"ui.layout.pen_width_medium").c_str(), 40);
+            add(localization::Text(L"ui.layout.pen_width_thick").c_str(), 60);
         } else if (profile == WidthProfile::LineLike) {
-            add(L"細", 15);
-            add(L"中", 25);
-            add(L"太", 40);
+            add(localization::Text(L"ui.layout.pen_width_thin").c_str(), 15);
+            add(localization::Text(L"ui.layout.pen_width_medium").c_str(), 25);
+            add(localization::Text(L"ui.layout.pen_width_thick").c_str(), 40);
         } else if (profile == WidthProfile::Arrow) {
-            add(L"細", 15);
-            add(L"中", 25);
-            add(L"太", 40);
-            add(L"極太", 60);
+            add(localization::Text(L"ui.layout.pen_width_thin").c_str(), 15);
+            add(localization::Text(L"ui.layout.pen_width_medium").c_str(), 25);
+            add(localization::Text(L"ui.layout.pen_width_thick").c_str(), 40);
+            add(localization::Text(L"main.width.extra_thick").c_str(), 60);
         } else if (profile == WidthProfile::Eraser) {
-            add(L"細", 20);
-            add(L"中", 40);
-            add(L"太", 80);
+            add(localization::Text(L"ui.layout.pen_width_thin").c_str(), 20);
+            add(localization::Text(L"ui.layout.pen_width_medium").c_str(), 40);
+            add(localization::Text(L"ui.layout.pen_width_thick").c_str(), 80);
         }
         s_profile = profile;
         changed = true;
@@ -4731,10 +4719,10 @@ static bool SyncAlphaComboToMode(ToolMode mode) {
             if (idx >= 0) SendMessageW(g_hComboMarkerAlpha, CB_SETITEMDATA, idx, static_cast<LPARAM>(permille));
         };
         if (profile != AlphaProfile::None) {
-            const wchar_t* labels[] = { L"薄", L"標準", L"濃", L"最大" };
+            const std::wstring labels[] = { localization::Text(L"ui.layout.opacity_light"), localization::Text(L"settings.general.1b861de2aac9"), localization::Text(L"ui.layout.opacity_dark"), localization::Text(L"ui.layout.opacity_maximum") };
             const int count = ToolAlphaOptionCountForMode(mode,g_shapeKind);
             for (int i = 0; i < count; ++i) {
-                add(labels[std::min(i, 3)], ToolAlphaOptionValueForMode(mode, i,g_shapeKind));
+                add(labels[std::min(i, 3)].c_str(), ToolAlphaOptionValueForMode(mode, i,g_shapeKind));
             }
         }
         s_profile = profile;
@@ -5741,7 +5729,7 @@ void AppendMainOperationExceptionLog(const char* area, const char* detail) {
 }
 
 void ReportMainOperationException(HWND owner, const wchar_t* operation) {
-    std::wstring msg = operation ? operation : L"この操作";
+    std::wstring msg = operation ? operation : localization::Text(L"main.operation.unnamed");
     msg += localization::Text(L"main.ui.e4b225206f54").c_str();
     if (IsUiAutomationEnabled()) {
         ShowMainSoftNotice(owner, msg, SoftNoticeKind::Error);
@@ -6185,7 +6173,7 @@ static bool RotateAnnotToolFamilyShortcut(HWND owner, AnnotToolFamily family, bo
     return true;
 }
 
-enum class ShortcutRotation { None, Forward, Reverse };
+enum class ShortcutRotation { None, FocusPdf, Forward, Reverse };
 
 static void DispatchAnnotToolShortcutBinding(HWND owner, const AnnotToolShortcutBinding& binding,
                                              ShortcutRotation rotation) {
@@ -6194,9 +6182,15 @@ static void DispatchAnnotToolShortcutBinding(HWND owner, const AnnotToolShortcut
         ? AnnotToolFamilyForMode(binding.mode) : binding.family;
     g_annotToolShortcutRepeat.Observe(g_toolMode, CurrentShortcutShapeDetail());
     const bool repeated = g_annotToolShortcutRepeat.valid && g_annotToolShortcutRepeat.chord == chord;
-    const bool rotate = rotation != ShortcutRotation::None && (repeated || AnnotToolShortcutTargetIsCurrent(binding));
+    const bool current = repeated || AnnotToolShortcutTargetIsCurrent(binding);
+    const bool rotate = current && (rotation == ShortcutRotation::Forward || rotation == ShortcutRotation::Reverse);
     const bool reverse = rotation == ShortcutRotation::Reverse;
-    if (binding.targetKind == AnnotToolShortcutTargetKind::ShapeGroup) {
+    if (current && rotation == ShortcutRotation::FocusPdf) {
+        // A repeated chord may have advanced beyond its original detail.
+        // Keep that result when returning from the note, even in reverse.
+        if (!ToolModeAvailableForCurrentPdfView(g_toolMode) || !CommitActiveNoteEditBoundary(owner)) return;
+        SetFocus(g_hPdfView);
+    } else if (binding.targetKind == AnnotToolShortcutTargetKind::ShapeGroup) {
         if (rotate) (void)CycleShapeToolFamilyOption(owner, reverse, binding.mode);
         else (void)SelectLastShapeToolInGroup(owner, binding.mode);
     } else if (rotate) {
@@ -6221,9 +6215,20 @@ bool HandleAnnotToolShortcutInLoop(HWND owner, const MSG& msg) {
     AnnotToolShortcutBinding binding;
     bool reverse = false;
     if (!ResolveAnnotToolShortcut(msg, &binding, &reverse)) return false;
+    const HWND focus = GetFocus();
     if (ShouldSuppressAnnotToolShortcutForFocus(msg)) {
         const bool digit = (binding.vk >= '0' && binding.vk <= '9') ||
                            (binding.vk >= VK_NUMPAD0 && binding.vk <= VK_NUMPAD9);
+        if (g_hNoteEdit && focus == g_hNoteEdit && msg.hwnd == focus) {
+            // Leave ordinary typing (including bare numpad digits), note
+            // editing commands, AltGr and composition with the note.
+            if (!binding.ctrl || (!digit && !binding.alt) || (GetKeyState(VK_RMENU) & 0x8000) ||
+                IsNoteCmdlineActive() || IsNoteImeComposing() || IsImeComposingOnWindow(focus) ||
+                g_pdf.editingText || !g_hPdfView || g_pdf.kind == DocKind::None || IsSaveTransactionRunning())
+                return false;
+            DispatchAnnotToolShortcutBinding(owner, binding, ShortcutRotation::FocusPdf);
+            return true;
+        }
         if (!digit || !binding.ctrl || binding.alt || binding.shift || !g_pdf.editingText ||
             !g_hPdfView || msg.hwnd != g_hPdfView || GetFocus() != g_hPdfView ||
             g_pdf.imeComposing || IsImeComposingOnWindow(g_hPdfView) ||
@@ -6235,7 +6240,9 @@ bool HandleAnnotToolShortcutInLoop(HWND owner, const MSG& msg) {
         DispatchAnnotToolShortcutBinding(owner, binding, ShortcutRotation::None);
         return true;
     }
-    DispatchAnnotToolShortcutBinding(owner, binding, reverse ? ShortcutRotation::Reverse : ShortcutRotation::Forward);
+    const bool inPdf = g_hPdfView && (focus == g_hPdfView || IsChild(g_hPdfView, focus));
+    DispatchAnnotToolShortcutBinding(owner, binding, !inPdf ? ShortcutRotation::FocusPdf :
+                                     reverse ? ShortcutRotation::Reverse : ShortcutRotation::Forward);
     return true;
 }
 
@@ -6354,14 +6361,24 @@ bool HandleMainPdfZoomShortcutInLoop(HWND owner, const MSG& msg) {
 }
 
 #if PDF_NOTE_ENABLE_UI_AUTOMATION
-// Test-only doors for main_ui_automation.cpp (declared in
-// features/automation/main_automation_access.h). Each forwards to the
-// file-local helper of the same name, which keeps internal linkage.
+// Test-only helpers declared in features/automation/main_automation_access.h.
 namespace main_automation {
 bool SetListboxSelAndNotify(HWND list, int newSel) { return ::SetListboxSelAndNotify(list, newSel); }
 bool EnsureListboxSelection(HWND list) { return ::EnsureListboxSelection(list); }
-int ListboxItemCount(HWND list) { return ::ListboxItemCount(list); }
-std::wstring FirstOpenablePdfListPath() { return ::FirstOpenablePdfListPath(); }
+
+int ListboxItemCount(HWND list) {
+    if (!list) return 0;
+    int count = static_cast<int>(SendMessageW(list, LB_GETCOUNT, 0, 0));
+    return std::max(0, count);
+}
+
+std::wstring FirstOpenablePdfListPath() {
+    for (const auto& file : g_pdfFiles) {
+        if (CanOpenPdfListPathInApp(file.path)) return file.path;
+    }
+    return {};
+}
+
 bool RestoreStartupLastOpenSelection(HWND hWnd) { return ::RestoreStartupLastOpenSelection(hWnd); }
 void SelectFirstSessionForInitialSample(HWND hWnd) { ::SelectFirstSessionForInitialSample(hWnd); }
 bool CloseFileDisplayFromContext(HWND owner, bool isNote, const std::wstring& path) {

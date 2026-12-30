@@ -10,6 +10,7 @@
 #include "ui/color_gradient.h"
 
 #include "core/app_core.h"
+#include "core/explorer_path.h"
 #include "core/clipboard_text.h"
 #include "core/line_tool_styles.h"
 #include "theme/theme_calculation.h"

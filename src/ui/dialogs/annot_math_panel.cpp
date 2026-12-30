@@ -428,7 +428,7 @@ bool ApplyAnnotInspectorAll(HWND hWnd, AnnotInspectorCtx* ctx, bool showValidati
     if (ctx->index < 0 || ctx->index >= static_cast<int>(g_annots.size()) ||
         (!ctx->annotationId.empty() && g_annots[static_cast<size_t>(ctx->index)].id != ctx->annotationId)) {
         if (showValidation) ShowInspectorValidation(hWnd, kAnnotInspectorApply,
-                                                    L"注釈が変更または削除されたため、適用できません。");
+                                                    localization::Text(L"annotation.inspector.target_changed").c_str());
         return false;
     }
 
@@ -449,36 +449,36 @@ bool ApplyAnnotInspectorAll(HWND hWnd, AnnotInspectorCtx* ctx, bool showValidati
 
     double x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 0.0;
     if (!TryReadDoubleNumber(hWnd, kAnnotInspectorX1, &x1)) {
-        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorX1, L"プロパティエラー", L"X1 座標を正しく数値で入力してください。");
+        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorX1, localization::Text(L"annotation.inspector.error_title").c_str(), localization::Text(L"annotation.inspector.invalid_x1").c_str());
         return false;
     }
     if (!TryReadDoubleNumber(hWnd, kAnnotInspectorY1, &y1)) {
-        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorY1, L"プロパティエラー", L"Y1 座標を正しく数値で入力してください。");
+        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorY1, localization::Text(L"annotation.inspector.error_title").c_str(), localization::Text(L"annotation.inspector.invalid_y1").c_str());
         return false;
     }
     if (!TryReadDoubleNumber(hWnd, kAnnotInspectorX2, &x2)) {
-        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorX2, L"プロパティエラー", L"X2 座標を正しく数値で入力してください。");
+        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorX2, localization::Text(L"annotation.inspector.error_title").c_str(), localization::Text(L"annotation.inspector.invalid_x2").c_str());
         return false;
     }
     if (!TryReadDoubleNumber(hWnd, kAnnotInspectorY2, &y2)) {
-        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorY2, L"プロパティエラー", L"Y2 座標を正しく数値で入力してください。");
+        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorY2, localization::Text(L"annotation.inspector.error_title").c_str(), localization::Text(L"annotation.inspector.invalid_y2").c_str());
         return false;
     }
 
     COLORREF color = RGB(0, 0, 0);
     if (!TryReadColorHex(hWnd, kAnnotInspectorColorHex, &color)) {
-        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorColorHex, L"プロパティエラー", L"色は #RRGGBB 形式 (例: #FF0080) で入力してください。");
+        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorColorHex, localization::Text(L"annotation.inspector.error_title").c_str(), localization::Text(L"annotation.inspector.invalid_color").c_str());
         return false;
     }
 
     double width = 0.0;
     if (!TryReadInspectorNumber(hWnd, kAnnotInspectorWidth, 0.5, 24.0, width)) {
-        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorWidth, L"プロパティエラー", L"幅は 0.5〜24 pt の数値で入力してください。");
+        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorWidth, localization::Text(L"annotation.inspector.error_title").c_str(), localization::Text(L"annotation.inspector.invalid_width").c_str());
         return false;
     }
     double opacity = 0.0;
     if (!TryReadInspectorNumber(hWnd, kAnnotInspectorAlpha, 0.0, 100.0, opacity)) {
-        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorAlpha, L"プロパティエラー", L"透明度は 0〜100 の数値で入力してください。");
+        if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorAlpha, localization::Text(L"annotation.inspector.error_title").c_str(), localization::Text(L"annotation.inspector.invalid_opacity").c_str());
         return false;
     }
 
@@ -522,16 +522,16 @@ bool ApplyAnnotInspectorAll(HWND hWnd, AnnotInspectorCtx* ctx, bool showValidati
         const int selected = fontNameControl
             ? static_cast<int>(SendMessageW(fontNameControl, CB_GETCURSEL, 0, 0)) : CB_ERR;
         if (selected == CB_ERR) {
-            if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorFontName, L"プロパティエラー",
-                                                  L"フォントをリストから選択してください。");
+            if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorFontName, localization::Text(L"annotation.inspector.error_title").c_str(),
+                                                  localization::Text(L"annotation.inspector.invalid_font").c_str());
             return false;
         }
         const std::wstring fontName = ResolveFontFaceName(GetComboItemText(fontNameControl, selected));
         if (fontName.empty()) return false;
         double fontPt = 0.0;
         if (!TryReadInspectorNumber(hWnd, kAnnotInspectorFontPt, 4.0, 200.0, fontPt)) {
-            if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorFontPt, L"プロパティエラー",
-                                                  L"フォントサイズは 4〜200 pt の数値で入力してください。");
+            if (showValidation) ShowNoSoundPopup(hWnd, kAnnotInspectorFontPt, localization::Text(L"annotation.inspector.error_title").c_str(),
+                                                  localization::Text(L"annotation.inspector.invalid_font_size").c_str());
             return false;
         }
         after.fontName = fontName;
@@ -671,11 +671,11 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                         112, 10, 70, 22, hWnd, reinterpret_cast<HMENU>(kAnnotInspectorEdit), g_hInst, nullptr);
 
         const int infoY = 36;
-        CreateWindowExW(0, L"BUTTON", L"注釈情報", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+        CreateWindowExW(0, L"BUTTON", localization::Text(L"annotation.inspector.info").c_str(), WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
                         8, infoY, 496, 106, hWnd, nullptr, g_hInst, nullptr);
 
         const std::wstring pageStr = ann.pageIndex >= 0 ? std::to_wstring(static_cast<long long>(ann.pageIndex) + 1) : L"?";
-        std::wstring typeLabel = L"種類: " + AnnotTypeLabel(ann);
+        std::wstring typeLabel = localization::Text(L"annotation.inspector.type_prefix") + AnnotTypeLabel(ann);
         const std::wstring pageLabel = localization::Text(L"annotation.inspector.page_label");
 
         CreateWindowExW(0, L"STATIC", typeLabel.c_str(), WS_CHILD | WS_VISIBLE,
@@ -692,7 +692,7 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         CreateWindowExW(0, L"STATIC", pageHint.c_str(), WS_CHILD | WS_VISIBLE,
                         366, infoY + 22, 130, 20, hWnd, reinterpret_cast<HMENU>(kAnnotInspectorPageHint), g_hInst, nullptr);
 
-        CreateWindowExW(0, L"STATIC", L"座標 (X1, Y1) - (X2, Y2):", WS_CHILD | WS_VISIBLE,
+        CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.coordinates").c_str(), WS_CHILD | WS_VISIBLE,
                         20, infoY + 46, 220, 20, hWnd, nullptr, g_hInst, nullptr);
 
         const int posRowY = infoY + 68;
@@ -728,7 +728,7 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 
         const std::wstring contentGroupLabel = (ann.type == Annotation::Type::LinkMarker) ?
             localization::Text(L"annotation.inspector.link_settings") :
-            ((ann.type == Annotation::Type::TextBox || ann.type == Annotation::Type::MathBox) ? L"本文" : L"内容");
+            ((ann.type == Annotation::Type::TextBox || ann.type == Annotation::Type::MathBox) ? localization::Text(L"annotation.inspector.body") : localization::Text(L"annotation.inspector.content"));
 
         if (hasContent) {
             const bool isLink = ann.type == Annotation::Type::LinkMarker;
@@ -757,11 +757,11 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         if (hasFont) {
             // TextBoxes have a third row for the manuscript-paper grid.
             const int fontGroupH = ann.type == Annotation::Type::TextBox ? 130 : 100;
-            CreateWindowExW(0, L"BUTTON", L"文字の設定", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+            CreateWindowExW(0, L"BUTTON", localization::Text(L"annotation.inspector.text_settings").c_str(), WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
                             8, currY, 496, fontGroupH, hWnd, nullptr, g_hInst, nullptr);
             const std::wstring resolvedFontName = ann.fontName.empty() ? g_textFontName : ann.fontName;
             const double resolvedFontPt = ann.fontPt > 0.0 ? ann.fontPt : g_textFontPt;
-            CreateWindowExW(0, L"STATIC", L"フォント:", WS_CHILD | WS_VISIBLE,
+            CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.font").c_str(), WS_CHILD | WS_VISIBLE,
                             20, currY + 27, 52, 20, hWnd, nullptr, g_hInst, nullptr);
             HWND fontName = CreateWindowExW(0, L"COMBOBOX", L"",
                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
@@ -777,7 +777,7 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                                                                reinterpret_cast<LPARAM>(fontDisplayName.c_str())));
             }
             if (fontSelection != CB_ERR) SendMessageW(fontName, CB_SETCURSEL, fontSelection, 0);
-            CreateWindowExW(0, L"STATIC", L"サイズ:", WS_CHILD | WS_VISIBLE,
+            CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.font_size").c_str(), WS_CHILD | WS_VISIBLE,
                             342, currY + 27, 44, 20, hWnd, nullptr, g_hInst, nullptr);
             CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", InspectorNumberText(resolvedFontPt).c_str(),
                             WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
@@ -836,21 +836,21 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 
         const int styleGroupY = currY;
         const int styleGroupH = ann.type == Annotation::Type::Shape ? 138 : (hasExtraRow ? 102 : 64);
-        CreateWindowExW(0, L"BUTTON", L"スタイル", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+        CreateWindowExW(0, L"BUTTON", localization::Text(L"annotation.inspector.style").c_str(), WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
                         8, styleGroupY, 496, styleGroupH, hWnd, nullptr, g_hInst, nullptr);
 
         const int y1 = styleGroupY + 24;
-        CreateWindowExW(0, L"STATIC", L"色:", WS_CHILD | WS_VISIBLE,
+        CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.color").c_str(), WS_CHILD | WS_VISIBLE,
                         20, y1 + 3, 28, 20, hWnd, nullptr, g_hInst, nullptr);
         CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", ColorToHexWString(ann.color).c_str(),
                         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                         50, y1, 70, 24, hWnd,
                         reinterpret_cast<HMENU>(kAnnotInspectorColorHex), g_hInst, nullptr);
-        CreateWindowExW(0, L"BUTTON", L"選択...", WS_CHILD | WS_VISIBLE,
+        CreateWindowExW(0, L"BUTTON", localization::Text(L"annotation.inspector.choose_color").c_str(), WS_CHILD | WS_VISIBLE,
                         124, y1, 60, 24, hWnd,
                         reinterpret_cast<HMENU>(kAnnotInspectorColor), g_hInst, nullptr);
 
-        CreateWindowExW(0, L"STATIC", L"幅:", WS_CHILD | WS_VISIBLE,
+        CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.width").c_str(), WS_CHILD | WS_VISIBLE,
                         198, y1 + 3, 24, 20, hWnd, nullptr, g_hInst, nullptr);
         HWND width = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN,
                                      224, y1, 65, 180, hWnd,
@@ -866,7 +866,7 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         CreateWindowExW(0, L"STATIC", L"pt", WS_CHILD | WS_VISIBLE,
                         292, y1 + 3, 20, 20, hWnd, nullptr, g_hInst, nullptr);
 
-        CreateWindowExW(0, L"STATIC", L"透明度:", WS_CHILD | WS_VISIBLE,
+        CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.opacity").c_str(), WS_CHILD | WS_VISIBLE,
                         320, y1 + 3, 48, 20, hWnd, nullptr, g_hInst, nullptr);
         HWND alpha = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN,
                                      370, y1, 56, 180, hWnd,
@@ -896,30 +896,30 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             createBlendChoice(styleGroupY+60);
         } else if (ann.type == Annotation::Type::Shape) {
             const int y2 = styleGroupY + 60;
-            CreateWindowExW(0, L"STATIC", L"形状:", WS_CHILD | WS_VISIBLE,
+            CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.shape").c_str(), WS_CHILD | WS_VISIBLE,
                             20, y2 + 3, 36, 20, hWnd, nullptr, g_hInst, nullptr);
             HWND kind = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
                                         58, y2, 130, 190, hWnd,
                                         reinterpret_cast<HMENU>(kAnnotInspectorShapeKind), g_hInst, nullptr);
-            const std::pair<const wchar_t*, ShapeKind> kinds[] = {
-                {L"正円", ShapeKind::Circle}, {L"円", ShapeKind::Ellipse},
-                {L"正方形", ShapeKind::Square}, {L"長方形", ShapeKind::Rectangle}, {L"菱形", ShapeKind::Diamond},
-                {L"三角形", ShapeKind::Triangle}, {L"正三角形", ShapeKind::EquilateralTriangle}
+            const std::pair<std::wstring, ShapeKind> kinds[] = {
+                {localization::Text(L"settings.annot.60bceaee61a7"), ShapeKind::Circle}, {localization::Text(L"settings.annot.3526a0625382"), ShapeKind::Ellipse},
+                {localization::Text(L"settings.annot.06b65b92aa7f"), ShapeKind::Square}, {localization::Text(L"settings.annot.9117e6d6ff5f"), ShapeKind::Rectangle}, {localization::Text(L"settings.annot.55914cda2140"), ShapeKind::Diamond},
+                {localization::Text(L"settings.annot.b6ccd52bc893"), ShapeKind::Triangle}, {localization::Text(L"settings.annot.99317e85b5db"), ShapeKind::EquilateralTriangle}
             };
-            for (const auto& option : kinds) AddInspectorComboItem(kind, option.first, static_cast<LPARAM>(option.second));
+            for (const auto& option : kinds) AddInspectorComboItem(kind, option.first.c_str(), static_cast<LPARAM>(option.second));
             AddInspectorComboItem(kind,localization::Text(L"shape.arc.label").c_str(),static_cast<LPARAM>(ShapeKind::Arc));
             AddInspectorComboItem(kind,localization::Text(L"shape.star.label").c_str(),static_cast<LPARAM>(ShapeKind::Star));
             if (ann.shapeKind == ShapeKind::RotatedEllipse)
                 AddInspectorComboItem(kind,localization::Text(L"ui.annot_math.e3f9e9d7366f").c_str(),static_cast<LPARAM>(ShapeKind::RotatedEllipse));
             SelectInspectorComboValue(kind, static_cast<LPARAM>(ann.shapeKind));
 
-            CreateWindowExW(0, L"STATIC", L"描画:", WS_CHILD | WS_VISIBLE,
+            CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.draw_mode").c_str(), WS_CHILD | WS_VISIBLE,
                             200, y2 + 3, 36, 20, hWnd, reinterpret_cast<HMENU>(kAnnotInspectorDrawLabel), g_hInst, nullptr);
             HWND drawMode = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
                                             238, y2, 110, 120, hWnd,
                                             reinterpret_cast<HMENU>(kAnnotInspectorShapeDrawMode), g_hInst, nullptr);
-            AddInspectorComboItem(drawMode, L"塗りつぶし", static_cast<LPARAM>(ShapeDrawMode::Fill));
-            AddInspectorComboItem(drawMode, L"枠線", static_cast<LPARAM>(ShapeDrawMode::Outline));
+            AddInspectorComboItem(drawMode, localization::Text(L"settings.annot.7603e5dca6ed").c_str(), static_cast<LPARAM>(ShapeDrawMode::Fill));
+            AddInspectorComboItem(drawMode, localization::Text(L"annotation.inspector.outline").c_str(), static_cast<LPARAM>(ShapeDrawMode::Outline));
             if (ann.shapeKind == ShapeKind::Star)
                 AddInspectorComboItem(drawMode,localization::Text(L"shape.star.line").c_str(),static_cast<LPARAM>(ShapeDrawMode::Line));
             SelectInspectorComboValue(drawMode, static_cast<LPARAM>(ann.shapeDrawMode));
@@ -939,32 +939,32 @@ LRESULT CALLBACK AnnotInspectorProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             }
         } else if (ann.type == Annotation::Type::Arrow) {
             const int y2 = styleGroupY + 60;
-            CreateWindowExW(0, L"STATIC", L"矢印:", WS_CHILD | WS_VISIBLE,
+            CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.arrow").c_str(), WS_CHILD | WS_VISIBLE,
                             20, y2 + 3, 36, 20, hWnd, nullptr, g_hInst, nullptr);
             HWND arrowHead = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
                                              58, y2, 100, 120, hWnd,
                                              reinterpret_cast<HMENU>(kAnnotInspectorArrowHead), g_hInst, nullptr);
-            AddInspectorComboItem(arrowHead, L"単方向", static_cast<LPARAM>(ArrowHead::Single));
-            AddInspectorComboItem(arrowHead, L"双方向", static_cast<LPARAM>(ArrowHead::Double));
+            AddInspectorComboItem(arrowHead, localization::Text(L"annotation.inspector.arrow_single").c_str(), static_cast<LPARAM>(ArrowHead::Single));
+            AddInspectorComboItem(arrowHead, localization::Text(L"annotation.inspector.arrow_double").c_str(), static_cast<LPARAM>(ArrowHead::Double));
             SelectInspectorComboValue(arrowHead, static_cast<LPARAM>(ann.arrowHead));
 
-            CreateWindowExW(0, L"STATIC", L"線種:", WS_CHILD | WS_VISIBLE,
+            CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.line_style").c_str(), WS_CHILD | WS_VISIBLE,
                             170, y2 + 3, 36, 20, hWnd, nullptr, g_hInst, nullptr);
             HWND dash = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
                                         208, y2, 90, 120, hWnd,
                                         reinterpret_cast<HMENU>(kAnnotInspectorDash), g_hInst, nullptr);
-            AddInspectorComboItem(dash, L"実線", 0);
-            AddInspectorComboItem(dash, L"破線", 1);
+            AddInspectorComboItem(dash, localization::Text(L"ui.layout.93c21b87d6e3").c_str(), 0);
+            AddInspectorComboItem(dash, localization::Text(L"ui.layout.c93df0074dab").c_str(), 1);
             SelectInspectorComboValue(dash, ann.dash.empty() ? 0 : 1);
         } else if (ann.type == Annotation::Type::Line) {
             const int y2 = styleGroupY + 60;
-            CreateWindowExW(0, L"STATIC", L"線種:", WS_CHILD | WS_VISIBLE,
+            CreateWindowExW(0, L"STATIC", localization::Text(L"annotation.inspector.line_style").c_str(), WS_CHILD | WS_VISIBLE,
                             20, y2 + 3, 36, 20, hWnd, nullptr, g_hInst, nullptr);
             HWND dash = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
                                         58, y2, 90, 120, hWnd,
                                         reinterpret_cast<HMENU>(kAnnotInspectorDash), g_hInst, nullptr);
-            AddInspectorComboItem(dash, L"実線", 0);
-            AddInspectorComboItem(dash, L"破線", 1);
+            AddInspectorComboItem(dash, localization::Text(L"ui.layout.93c21b87d6e3").c_str(), 0);
+            AddInspectorComboItem(dash, localization::Text(L"ui.layout.c93df0074dab").c_str(), 1);
             SelectInspectorComboValue(dash, ann.dash.empty() ? 0 : 1);
         }
 

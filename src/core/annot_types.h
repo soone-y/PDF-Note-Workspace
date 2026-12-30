@@ -218,6 +218,15 @@ struct PageCache {
     int bmpH = 0;
     int stride = 0;
     uint64_t pixelsGeneration = 0;
+    uint64_t displayedBitmapTicket = 0; // identifies published PDF pixels across scroll paints
+    // UI-owned publication rights, separate from the pixels kept on screen.
+    // A zero ticket means no outstanding result may change this plane.
+    struct BitmapRequest {
+        uint64_t ticket = 0;
+        int width = 0, height = 0;
+        bool coarse = false;
+    } bitmapRequest;
+    uint64_t coverageTicket = 0;
     ULONGLONG bitmapRetainUntilTick = 0;
     bool bitmapCoarse = false;
     bool bitmapWasVisible = false;

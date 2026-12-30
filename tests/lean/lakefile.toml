@@ -1,0 +1,8 @@
+name = "pdfNoteProofs"
+defaultTargets = ["PdfNote"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "PdfNote"

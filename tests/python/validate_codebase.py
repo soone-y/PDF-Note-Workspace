@@ -14,7 +14,8 @@ CPP_SOURCE_EXTENSIONS = {
     ".h", ".hh", ".hpp", ".hxx", ".ipp", ".inl",
     ".inc", ".cppinc",
 }
-GENERATED_SOURCE_PREFIXES = (("tests", "bin"),)
+# tests/lean/.lake holds Lake build output (Lean IR as C); it is local-only and ignored by Git.
+GENERATED_SOURCE_PREFIXES = (("tests", "bin"), ("tests", "lean", ".lake"))
 
 RISKY_FS_CALL_RE = re.compile(
     r"std::filesystem::(?P<name>exists|is_directory|create_directories|rename|copy_file|remove|relative|weakly_canonical|last_write_time|current_path)\s*\("
@@ -286,6 +287,23 @@ def find_forbidden_ui_strings() -> list[str]:
             if old in text:
                 errors.append(f"{rel}: forbidden UI string {old!r}; use {new!r}")
     return errors
+
+
+def find_untrusted_search_path_uses(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Reject launches and symbol lookups that depend on the current folder or environment."""
+    errors: list[str] = []
+    for path in sorted((repo_root / "src").rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in CPP_SOURCE_EXTENSIONS:
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        text = path.read_text(encoding="utf-8-sig", errors="ignore")
+        for number, line in enumerate(text.splitlines(), start=1):
+            if rel != "src/core/explorer_path.h" and re.search(r'L"explorer\.exe"', line, re.IGNORECASE):
+                errors.append(f"{rel}:{number}: use WindowsExplorerPath(); a bare name may run a program beside the document")
+            if re.search(r"\bSymInitializeW?\s*\([^,]+,\s*(nullptr|NULL|0)\s*,", line):
+                errors.append(f"{rel}:{number}: pass a symbol folder; the default follows _NT_SYMBOL_PATH")
+    return errors
+
 
 def find_command_id_collisions() -> list[str]:
     errors: list[str] = []
@@ -1070,7 +1088,7 @@ def find_annotation_text_quality_regressions() -> list[str]:
                 errors.append(f"{rel}: {message}")
     render_text = (REPO_ROOT / "src/pdf_view/render.cppinc").read_text(encoding="utf-8", errors="ignore")
     overlay_pos = render_text.find("DrawAnnotations(memDC, paint);")
-    page_overlay_pos = render_text.find("DrawReadableTextOverlay(memDC, paint);")
+    page_overlay_pos = render_text.find("DrawReadableTextOverlay(memDC, paint, range);")
     if overlay_pos < 0 or page_overlay_pos < 0 or overlay_pos < page_overlay_pos:
         errors.append("src/pdf_view/render.cppinc: annotation overlay must be drawn after readable text/page overlays")
     return errors
@@ -1356,14 +1374,16 @@ def find_png_export_quality_regressions() -> list[str]:
         },
         "src/ui/dialogs/export_dialog.cpp": {
             'localization::Text(L"export.png_dpi_288")': "PNG export UI must present a high-detail preset",
-            "可逆PNG / 約 ": "PNG export UI must show format, DPI, and pixel-count guidance",
+            'localization::Format(L"export.size.png_hint"': "PNG export UI must show format, DPI, and pixel-count guidance",
             "file_output::kPdfPngMaxPixels": "PNG export UI must use the same safe pixel limit as the export API",
         },
         # The preset label lives in each locale catalog; both must keep it.
         "locales/ja.json": {
+            '"export.size.png_hint": "可逆PNG / 約 {dpi} DPI / 約 {size} MP': "Japanese PNG export UI must show format, DPI, and pixel count",
             '"export.png_dpi_288": "288 DPI': "Japanese PNG export UI must label the 288 DPI high-detail preset",
         },
         "locales/en.json": {
+            '"export.size.png_hint": "Lossless PNG / about {dpi} DPI / about {size} MP': "English PNG export UI must show format, DPI, and pixel count",
             '"export.png_dpi_288": "288 DPI': "English PNG export UI must label the 288 DPI high-detail preset",
         },
         "src/features/automation/main_ui_automation.cppinc": {
@@ -1401,7 +1421,7 @@ def find_slide_crop_export_regressions() -> list[str]:
         },
         "src/file_output/pdf_page_spec.cpp": {
             "ExtractPdfCropRectFromPageToken": "page-spec parsing must accept crop rectangles for manual correction/export",
-            "page[left:bottom:right:top]": "invalid crop syntax must fail with a clear local message",
+            'localization::Text(L"export.pages.crop_format")': "invalid crop syntax must fail with a clear local message",
         },
         "src/ui/dialogs/export_dialog.cpp": {
             'SetWindowTextW(ctx->labelPageExample, localization::Text(L"export.page_spec_example").c_str())':
@@ -1420,6 +1440,8 @@ def find_slide_crop_export_regressions() -> list[str]:
         example = catalog.get("export.page_spec_example", "")
         if not isinstance(example, str) or "1[0:0:360:540]" not in example:
             errors.append(f"{rel}: page-spec example must show the manual crop-page syntax")
+        if "page[left:bottom:right:top]" not in str(catalog.get("export.pages.crop_format", "")):
+            errors.append(f"{rel}: invalid crop syntax message must show the expected form")
     return errors
 
 
@@ -1972,7 +1994,7 @@ def find_workspace_config_compatibility_regressions() -> list[str]:
     libjpeg_notice = (REPO_ROOT / "third_party/pdfium/licenses/libjpeg_turbo.md").read_text(
         encoding="utf-8", errors="ignore"
     )
-    if "[README.ijg](libjpeg_turbo.ijg)" not in libjpeg_notice:
+    if "[libjpeg_turbo.ijg](libjpeg_turbo.ijg)" not in libjpeg_notice:
         errors.append("libjpeg-turbo notice: IJG license link must point to the shipped libjpeg_turbo.ijg file")
     if "function Get-LatestReleaseSet {" in publish_text:
         errors.append("publish.ps1: obsolete single-locale latest-release selection must not remain")
@@ -3955,6 +3977,10 @@ def main() -> int:
     if ui_string_problems:
         problems.append("forbidden UI string(s) detected:")
         problems.extend(ui_string_problems)
+    search_path_problems = find_untrusted_search_path_uses()
+    if search_path_problems:
+        problems.append("untrusted search path use(s) detected:")
+        problems.extend(search_path_problems)
     command_id_collisions = find_command_id_collisions()
     if command_id_collisions:
         problems.append("CommandId collision(s) detected:")

@@ -26,6 +26,7 @@ DEFAULT_GITIGNORE_TEMPLATE = (
     REPO_ROOT / "docs" / "internal" / "public_repo_gitignoreテンプレート_2026-07-02.gitignore"
 )
 sys.path.insert(0, str(REPO_ROOT))
+from tools.release_checks.public_snapshot_content_gate import is_local_lean_path
 from tools.release_checks.public_snapshot_inventory import file_records, tree_sha256, write_new_json
 EXCLUDED_DIR_NAMES = {"__pycache__", ".pytest_cache"}
 EXCLUDED_FILE_SUFFIXES = {".pyc", ".pyo", ".orig", ".rej", ".bak"}
@@ -160,6 +161,8 @@ def ensure_relative_to_root(root: Path, candidate: Path) -> PurePosixPath:
 
 
 def is_excluded_public_path(rel_path: PurePosixPath) -> bool:
+    if is_local_lean_path(rel_path):
+        return True
     if any(part in EXCLUDED_DIR_NAMES for part in rel_path.parts):
         return True
     if rel_path.name in EXCLUDED_FILE_NAMES:
@@ -235,6 +238,9 @@ def iter_allowed_files(
 ) -> list[tuple[Path, PurePosixPath]]:
     files: list[tuple[Path, PurePosixPath]] = []
     for current_root, dir_names, file_names in os.walk(source_dir):
+        # Prune the local Lake cache before resolving any generated paths.
+        if ".lake" in dir_names and is_local_lean_path(ensure_relative_to_root(root, Path(current_root) / ".lake")):
+            dir_names.remove(".lake")
         dir_names[:] = sorted(name for name in dir_names if name not in EXCLUDED_DIR_NAMES)
         for file_name in sorted(file_names):
             source_file = (Path(current_root) / file_name).resolve()

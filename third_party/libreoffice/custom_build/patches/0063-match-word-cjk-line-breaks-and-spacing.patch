@@ -1,0 +1,169 @@
+diff --git a/sw/source/core/inc/swfont.hxx b/sw/source/core/inc/swfont.hxx
+--- a/sw/source/core/inc/swfont.hxx
++++ b/sw/source/core/inc/swfont.hxx
+@@ -237,6 +237,8 @@
+     inline void SetTransparent( const bool bTrans );
+     inline void SetWordLineMode( const bool bWordLineMode );
+     inline void SetFixKerning( const short nNewKern );
++    void SetScriptKerning(short nKern, const IDocumentSettingAccess* pSettings);
++    sal_uInt16 GetCJKWidthPercent() const { return m_aSub[SwFontScript::CJK].GetPropWidth(); }
+     inline void SetCaseMap( const SvxCaseMap eNew );
+     inline void SetEmphasisMark( const FontEmphasisMark eValue );
+     inline void SetOpticalSizing( bool bOpticalSizing );
+diff --git a/sw/source/core/text/atrstck.cxx b/sw/source/core/text/atrstck.cxx
+--- a/sw/source/core/text/atrstck.cxx
++++ b/sw/source/core/text/atrstck.cxx
+@@ -616,7 +616,8 @@
+             rFnt.SetSize(Size(0, rItem.StaticWhichCast(RES_CHRATR_FONTSIZE).GetHeight() ), SwFontScript::Latin );
+             break;
+         case RES_CHRATR_KERNING :
+-            rFnt.SetFixKerning( rItem.StaticWhichCast(RES_CHRATR_KERNING).GetValue() );
++            rFnt.SetScriptKerning(rItem.StaticWhichCast(RES_CHRATR_KERNING).GetValue(),
++                                  m_pIDocumentSettingAccess);
+             break;
+         case RES_CHRATR_LANGUAGE :
+             rFnt.SetLanguage( rItem.StaticWhichCast(RES_CHRATR_LANGUAGE).GetLanguage(), SwFontScript::Latin );
+diff --git a/sw/source/core/text/guess.cxx b/sw/source/core/text/guess.cxx
+--- a/sw/source/core/text/guess.cxx
++++ b/sw/source/core/text/guess.cxx
+@@ -26,6 +26,7 @@
+ #include <tgrditem.hxx>
+ #include <com/sun/star/i18n/BreakType.hpp>
+ #include <com/sun/star/i18n/WordType.hpp>
++#include <com/sun/star/i18n/ScriptType.hpp>
+ #include <com/sun/star/text/ParagraphHyphenationKeepType.hpp>
+ #include <i18npool/breakiterator.hxx>
+ #include <unotools/charclass.hxx>
+@@ -157,7 +158,9 @@
+         rInf.GetTextSize(&rSI, nIdx, nBreak - nIdx, std::nullopt, 0, nWidth, nDiff, nExtraAscent,
+                          nExtraDescent, rInf.GetCachedVclData().get());
+
+-    const SwTwips nEm = rInf.GetFont()->GetSize(SwFontScript::CJK).Height();
++    const SwTwips nEm = static_cast<SwTwips>(
++        sal_Int64(rInf.GetFont()->GetSize(SwFontScript::CJK).Height())
++        * rInf.GetFont()->GetCJKWidthPercent() / 100);
+     SwTwips nGap = nNatural - nWidth;
+     if (IsClosingPunctuation(rInf.GetChar(nCut)))
+         nGap += nEm; // it takes at least one more character to the next line
+@@ -172,7 +175,15 @@
+         nCompressible += nDiff;
+     }
+
+-    const SwTwips nAccepted = 30 * nPunctuation * nGap / nCount;
++    // A single CJK run has n-1 internal gaps. Allow one twip for
++    // rounding. Mixed runs already account for script boundaries.
++    const bool bSingleCJKRun = nStart == nIdx && rInf.GetFont()->GetActual() == SwFontScript::CJK;
++    const sal_Int32 nCorrection = bSingleCJKRun ? 1 : 0;
++    const sal_Int64 nAccepted64
++        = sal_Int64(30) * nPunctuation * (sal_Int64(nGap) + nCorrection)
++          / std::max<sal_Int32>(1, nCount - nCorrection);
++    const SwTwips nAccepted = static_cast<SwTwips>(std::clamp<sal_Int64>(
++        nAccepted64, 0, std::max<SwTwips>(nCompressible, 0)));
+     // Adjacent marks share side bearings. Count pairs that come into
+     // reach as the break moves, without looking beyond this text run.
+     if (nEm <= 0)
+@@ -859,7 +870,16 @@
+         const ForbiddenCharacters aForbidden(
+             *rInf.GetTextFrame()->GetDoc().getIDocumentSettingAccess().getForbiddenCharacters(aLang, true));
+
++        // In Word, hanging is part of East Asian line breaking. Aligned
++        // text must keep its visible right edge inside the paragraph.
++        const bool bWordHanging = rInf.HasForbiddenChars()
++                                  && aAdjustItem.GetAdjust() != SvxAdjust::Center
++                                  && aAdjustItem.GetAdjust() != SvxAdjust::Right
++                                  && aAdjustItem.GetAdjust() != SvxAdjust::ParaEnd;
+         const bool bAllowHanging = rInf.IsHanging() && ! rInf.IsMulti() &&
++                                      (bWordHanging || !rInf.GetTextFrame()->GetDoc()
++                                          .getIDocumentSettingAccess().get(
++                                              DocumentSettingId::MS_WORD_COMP_TRAILING_BLANKS)) &&
+                                       ! rInf.GetTextFrame()->IsInTab() &&
+                                       ! rPor.InFieldGrp();
+
+@@ -879,6 +899,33 @@
+             sal_Int32(rInf.GetLineStart()), aHyphOpt, aUserOpt );
+
+         m_nBreakPos = TextFrameIndex(aResult.breakIndex);
++        // Word treats a plain URL as a single word in Japanese text. Move
++        // it to the next line first, then split an overlong ASCII address
++        // at the measured cut instead of stretching the line to a slash.
++        if (bPunctuationOnly && !rPor.InFieldGrp() && !m_nFieldDiff
++            && rInf.GetTextFrame()->GetDoc().getIDocumentSettingAccess().get(
++                DocumentSettingId::MS_WORD_COMP_TRAILING_BLANKS)
++            && rInf.GetFont()->GetActual() == SwFontScript::Latin
++            && !rInf.GetTextFrame()->GetDoc().getIDocumentSettingAccess().get(
++                DocumentSettingId::HYPHENATE_URLS)
++            && m_nCutPos > rInf.GetIdx() && m_nBreakPos > rInf.GetIdx())
++        {
++            const sal_Int32 nStart = sal_Int32(rInf.GetIdx());
++            const OUString& rText = rInf.GetText();
++            if (nStart > 0 && (rText.matchIgnoreAsciiCase("https://", nStart)
++                                || rText.matchIgnoreAsciiCase("http://", nStart))
++                && g_pBreakIt->GetRealScriptOfText(rText, nStart - 1) == css::i18n::ScriptType::ASIAN)
++            {
++                sal_Int32 i = nStart;
++                while (i < sal_Int32(m_nCutPos) && rText[i] > 0x20 && rText[i] < 0x7f)
++                    ++i;
++                if (i == sal_Int32(m_nCutPos) && cCutChar > 0x20 && cCutChar < 0x7f)
++                {
++                    m_nBreakPos = rInf.GetIdx() > rInf.GetLineStart() ? rInf.GetIdx() : m_nCutPos;
++                    aResult.breakType = BreakType::WORDBOUNDARY;
++                }
++            }
++        }
+
+         // if we are formatting multi portions we want to allow line breaks
+         // at the border between single line and multi line portion
+diff --git a/sw/source/core/text/txttab.cxx b/sw/source/core/text/txttab.cxx
+--- a/sw/source/core/text/txttab.cxx
++++ b/sw/source/core/text/txttab.cxx
+@@ -22,6 +22,7 @@
+ #include <editeng/tstpitem.hxx>
+ #include <rtl/ustrbuf.hxx>
+ #include <IDocumentSettingAccess.hxx>
++#include <svl/asiancfg.hxx>
+ #include <doc.hxx>
+ #include <SwPortionHandler.hxx>
+
+@@ -653,6 +654,18 @@
+     {
+         // Always with kerning, also on printer!
+         sal_Int32 nChar = Width() / nCharWidth;
++        // Rounding a single dot to a whole twip compounds the error across
++        // the leader. Measure a run so the last dot still fits at the tab.
++        if (m_cFill == '.' && GetWhichPor() == PortionType::TabRight && nChar > 1
++            && rInf.GetTextFrame()->GetDoc().getIDocumentSettingAccess().getCharacterCompressionType()
++                   == CharCompressType::PunctuationOnly
++            && rInf.GetTextFrame()->GetDoc().getIDocumentSettingAccess().get(
++                DocumentSettingId::MS_WORD_COMP_TRAILING_BLANKS))
++        {
++            const SwTwips nDots = rInf.GetTextSize(u"................"_ustr).Width();
++            if (nDots > 0)
++                nChar = static_cast<sal_Int32>(sal_Int64(Width()) * 16 / nDots);
++        }
+         if ( m_cFill == '_' )
+             ++nChar; // to avoid gaps
+         rInf.DrawText(OUString::Concat(RepeatedUChar(m_cFill, nChar)), *this, TextFrameIndex(0),
+diff --git a/sw/source/core/txtnode/swfont.cxx b/sw/source/core/txtnode/swfont.cxx
+--- a/sw/source/core/txtnode/swfont.cxx
++++ b/sw/source/core/txtnode/swfont.cxx
+@@ -978,6 +978,20 @@
+     return m_nOrgHeight;
+ }
+
++void SwFont::SetScriptKerning(short nKern, const IDocumentSettingAccess* pSettings)
++{
++    SetFixKerning(nKern);
++    // Word's balanced East Asian layout applies the spacing per half cell.
++    // Keep the original advance for Latin text, including mixed-script runs.
++    if (nKern && pSettings
++        && pSettings->get(DocumentSettingId::BALANCE_SPACES_AND_IDEOGRAPHIC_SPACES)
++        && pSettings->get(DocumentSettingId::MS_WORD_COMP_TRAILING_BLANKS))
++    {
++        m_aSub[SwFontScript::CJK].SetFixKerning(
++            static_cast<short>(std::clamp<int>(2 * nKern, SHRT_MIN, SHRT_MAX)));
++    }
++}
++
+ short SwSubFont::CheckKerning_( )
+ {
+     short nKernx = - short( Font::GetFontSize().Height() / 6 );

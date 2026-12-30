@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#define PDF_NOTE_ATOMIC_WRITE_TESTING
 #include "core/atomic_write.h"
 
 namespace fs = std::filesystem;
@@ -343,6 +344,67 @@ static bool TestAtomicWriteQuarantineReadOnly(const fs::path& root) {
     return !ok && ReadAll(dest) == "original";
 }
 
+// Counterpart of tests/lean/PdfNote/AtomicReplace.lean. Each letter is one
+// attempt: k = nothing changed, l = destination lost, a = nothing changed and
+// another program creates the destination, p = published. The last failure is final.
+static std::string g_publishScript;
+static size_t g_publishAttempt = 0;
+
+static bool ScriptedPublish(const std::wstring& dest, const std::wstring& tmp, bool, DWORD* error) {
+    const char action = g_publishScript[g_publishAttempt++];
+    if (action == 'p') return MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+    if (action == 'l') DeleteFileW(dest.c_str());
+    if (action == 'a') (void)WriteRaw(dest, "other");
+    *error = g_publishAttempt == g_publishScript.size() ? ERROR_DISK_FULL : ERROR_SHARING_VIOLATION;
+    return false;
+}
+
+static bool TestFailedReplacementKeepsLastCopy(const fs::path& root) {
+    int index = 0;
+    bool ok = true;
+    for (const bool existed : {true, false}) {
+        for (const bool quarantine : {true, false}) {
+            for (const char* script : {"k", "l", "a", "p", "kk", "kl", "lk", "ll", "al", "lp"}) {
+                const fs::path dir = root / (L"publish_" + std::to_wstring(index++));
+                const fs::path dest = dir / L"data.txt";
+                std::error_code ec;
+                fs::create_directories(dir, ec);
+                if (existed && !WriteRaw(dest, "old")) return false;
+                g_publishScript = script;
+                g_publishAttempt = 0;
+                atomic_write::publishForTesting = ScriptedPublish;
+                std::wstring err;
+                const bool written = atomic_write::AtomicWriteBytes(
+                    dest, "new", 3, dir / L"tmp", quarantine ? dir / L"kept" : fs::path{}, &err);
+                atomic_write::publishForTesting = nullptr;
+
+                bool newKept = false;
+                size_t strays = 0;
+                for (const auto& entry : fs::recursive_directory_iterator(dir, ec)) {
+                    if (!entry.is_regular_file() || entry.path() == dest) continue;
+                    ++strays;
+                    newKept = newKept || (ReadAll(entry.path()) == "new" && err.find(entry.path().wstring()) != std::wstring::npos);
+                }
+                const bool published = g_publishScript.back() == 'p';
+                const bool seen = existed || g_publishScript == "al";
+                const bool present = fs::exists(dest, ec);
+                bool good = written == published;
+                if (published) good = good && ReadAll(dest) == "new" && strays == 0;
+                else {
+                    if (seen) good = good && (present || newKept);
+                    if (quarantine) good = good && newKept;
+                    if (!quarantine && (present || !seen)) good = good && strays == 0;
+                    if (existed && g_publishScript.find_first_of("la") == std::string::npos) good = good && ReadAll(dest) == "old";
+                }
+                if (!good) std::cerr << "  replacement case failed: " << script << " existed=" << existed
+                                     << " quarantine=" << quarantine << "\n";
+                ok = ok && good;
+            }
+        }
+    }
+    return ok;
+}
+
 static bool TestQuarantineNeverOverwritesExistingPath(const fs::path& root) {
     const fs::path sourceDir = root / L"quarantine_source";
     const fs::path quarantine = root / L"quarantine_collision";
@@ -588,6 +650,7 @@ int main() {
     run("PickTempDirForTarget logic", &TestPickTempDirForTarget);
     run("AtomicWrite invalid temp dir falls back", &TestAtomicWriteInvalidTempDirFallsBack);
     run("AtomicWrite quarantine read-only handled", &TestAtomicWriteQuarantineReadOnly);
+    run("Failed replacement keeps the last copy", &TestFailedReplacementKeepsLastCopy);
     run("Quarantine never overwrites existing path", &TestQuarantineNeverOverwritesExistingPath);
     run("AtomicWrite concurrent same destination leaves complete payload", &TestAtomicWriteConcurrentSameDestinationLeavesCompletePayload);
     run("AtomicWrite readers never observe partial payload", &TestAtomicWriteReadersNeverObservePartialPayload);

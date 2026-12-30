@@ -1,4 +1,8 @@
 #include "core/annotation_rotation.h"
+#include "pdf_view/page_paint.h"
+#include "pdf_view/scroll_frame.h"
+#include "pdf_view/scroll_travel.h"
+#include "ui/gdi_scoped.h"
 #include "core/browser_handoff.h"
 #include "pdf_view/embedded_pdf_link.h"
 #include "pdf_view/view_rotation_record.h"
@@ -26,7 +30,138 @@ void Expect(bool value, const char* message) {
 bool Near(double x, double y) { return std::abs(x - y) < 1e-10; }
 }
 
+static void CheckScrollPrediction() {
+    int w = 8192, h = 4096;
+    pdf_scroll::LimitPreview(w,h,true,true);
+    Expect(w*h <= 256*1024 && std::abs(w-2*h) <= 1, "bounded fast preview ahead");
+    w = 8192; h = 8192;
+    pdf_scroll::LimitPreview(w,h,true,false);
+    Expect(w == h && w*h <= 512*1024 && w > 512, "more detail on visible fast preview");
+    w = 1; h = (std::numeric_limits<int>::max)();
+    pdf_scroll::LimitPreview(w,h,false,false);
+    Expect(w == 1 && h <= 1024*1024, "thin page respects preview budget");
+    w = 800; h = 1000;
+    pdf_scroll::LimitPreview(w,h,false,false);
+    Expect(w == 800 && h == 1000, "reading preview preserves ordinary dimensions");
+    pdf_scroll::RecentTravel travel;
+    travel.Observe(1000, 0, 40, 1, 0);
+    travel.Observe(1010, 5, 40, 1, 0);
+    travel.Observe(1011, 5, 40, 1, 0);
+    Expect(pdf_scroll::Ahead(travel.Direction(), 50, 90, 5, 45) &&
+           !pdf_scroll::Ahead(travel.Direction(), -40, 0, 5, 45), "prefetch ahead only");
+    travel.Observe(1012, 4, 40, 1, 0);
+    Expect(pdf_scroll::Ahead(travel.Direction(), -40, 0, 4, 44) &&
+           !pdf_scroll::Ahead(travel.Direction(), 50, 90, 4, 44) &&
+           !pdf_scroll::Ahead(travel.Direction(), 0, 10, 4, 44), "reverse immediately, exclude visible");
+    travel.Observe(1013, 4, 40, 1, 1);
+    Expect(travel.Direction() == 0, "flow change clears prediction");
+}
+
+static void CheckScrollPaint(HDC dc) {
+    using namespace pdf_page_paint;
+    ScrollFrame old;
+    old.client = {0,0,40,40};
+    old.count = 2;
+    old.pages[0] = {0, *Make(-10, -20, 60, 40), 17};
+    old.pages[1] = {1, *Make(-10, 24, 60, 40), 18};
+    const auto color = [](int x, int y) { return RGB(x+40, y+40, (x+y+80) % 128); };
+    for (POINT delta : {POINT{0,-3}, POINT{0,5}, POINT{-7,0}, POINT{1,0}}) {
+        for (int y=0; y<40; ++y) for (int x=0; x<40; ++x) SetPixelV(dc, x, y, color(x,y));
+        auto next = old;
+        for (size_t i=0; i<next.count; ++i)
+            OffsetRect(&next.pages[i].bounds.page, delta.x, delta.y);
+        RECT strip{};
+        Expect(next.CopyOverlap(dc, dc, old, strip), "copy scroll overlap");
+        Expect((strip.right-strip.left)*(strip.bottom-strip.top) ==
+               40*(std::abs(delta.x)+std::abs(delta.y)), "redraw only exposed strip");
+        for (int y=strip.top; y<strip.bottom; ++y)
+            for (int x=strip.left; x<strip.right; ++x)
+                SetPixelV(dc, x, y, color(x-delta.x,y-delta.y));
+        bool equal = true;
+        for (int y=0; y<40; ++y) for (int x=0; x<40; ++x)
+            equal &= GetPixel(dc,x,y) == color(x-delta.x,y-delta.y);
+        Expect(equal, "incremental scroll matches full frame");
+        next.pages[1].ticket++;
+        Expect(!next.CopyOverlap(dc,dc,old,strip), "new worker pixels require repaint");
+        next.pages[1].ticket--;
+        OffsetRect(&next.pages[1].bounds.page, 0, 1);
+        Expect(!next.CopyOverlap(dc,dc,old,strip), "different rounding requires repaint");
+    }
+    auto next = old;
+    RECT strip{};
+    next.current = 1;
+    Expect(!next.CopyOverlap(dc,dc,old,strip), "changed page frame requires repaint");
+    next = old;
+    next.background = RGB(1,2,3);
+    Expect(!next.CopyOverlap(dc,dc,old,strip), "theme change requires repaint");
+}
+
+static void CheckPagePaint() {
+    constexpr auto p = page_rotation::ToCanonical({1,2}, 10, 20, (std::numeric_limits<int>::min)());
+    static_assert(p.x == 1 && p.y == 2, "inverse must not negate INT_MIN");
+    using namespace pdf_page_paint;
+    static_assert(WaitingForBitmap(true,true,0,0));
+    static_assert(WaitingForBitmap(true,false,0,100));
+    static_assert(!WaitingForBitmap(true,false,100,100));
+    static_assert(!WaitingForBitmap(false,true,0,0));
+    Range pages{10000,0};
+    const double anchor = ReadingPosition(true,100,100);
+    pages.Include(7340,200,300,anchor);
+    pages.Include(7341,100,200,anchor);
+    pages.Include(7342,0,100,anchor);
+    Expect(pages.first == 7340 && pages.end == 7343 && pages.current == 7341,
+           "reuse retained pages in reverse flow");
+    Range gap{100,0};
+    gap.Include(10,0,40,ReadingPosition(false,0,100));
+    Expect(gap.current == -1, "reading anchor in a gap uses nearest-page fallback");
+    Expect(!Make((std::numeric_limits<LONG>::max)() - 5., 0, 2, 1) &&
+           !Make(0, (std::numeric_limits<LONG>::min)(), 1, 1) &&
+           !Make(std::numeric_limits<double>::quiet_NaN(), 0, 1, 1),
+           "reject unrepresentable frame coordinates");
+    const auto bounds = Make(9.5, 10.25, 20, 20);
+    Expect(bounds && bounds->page.left == 10 && bounds->page.top == 10, "rounded page");
+    HDC dc = CreateCompatibleDC(nullptr);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = 40;
+    info.bmiHeader.biHeight = -40;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    ui::ScopedBitmap surface(CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0));
+    Expect(dc && surface && bits, "page paint surface");
+    {
+        ui::ScopedSelectObject selected(dc, surface.get());
+        Expect(selected.selected(), "select page surface");
+        CheckScrollPaint(dc);
+        const RECT full{0,0,40,40};
+        constexpr COLORREF accent = RGB(0,120,255);
+        const auto draw = [&](const RECT& clip) {
+            const int saved = SaveDC(dc);
+            Expect(saved && IntersectClipRect(dc,clip.left,clip.top,clip.right,clip.bottom) != ERROR, "clip");
+            ui::FillSolidRect(dc, full, RGB(255,255,255));
+            if (bounds->Intersects(clip,true))
+                ui::FrameSolidRect(dc, bounds->Expanded(frameOffset), penWidth, accent);
+            Expect(RestoreDC(dc,saved), "restore clip");
+        };
+        draw(full);
+        int outside = 0;
+        for (int y=0; y<40; ++y) for (int x=0; x<40; ++x) {
+            if (GetPixel(dc,x,y) != accent || PtInRect(&bounds->page,{x,y})) continue;
+            ++outside;
+            const RECT pixel{x,y,x+1,y+1};
+            Expect(!bounds->Intersects(pixel,false), "ordinary page excludes outer pixel");
+            draw(pixel);
+            Expect(GetPixel(dc,x,y) == accent, "partial redraw erased the current page frame");
+        }
+        Expect(outside > 0, "full redraw produced an outer frame");
+    }
+    DeleteDC(dc);
+}
+
 int main() {
+    CheckScrollPrediction();
+    CheckPagePaint();
     FPDF_InitLibrary();
     Expect(!browser_handoff::EnabledInSetup("{}"), "existing setups default to browser handoff off");
     Expect(browser_handoff::EnabledInSetup(R"({"allowBrowserHandoff": true})"),

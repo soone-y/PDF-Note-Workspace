@@ -880,41 +880,47 @@ static void PushUniqueSearchTerm(std::vector<std::wstring>& out, const std::wstr
     }
 }
 
-static bool IsOrToken(const std::wstring& token) {
-    std::wstring lower = ToLowerCopy(TrimWhitespace(token));
+struct SearchToken {
+    std::wstring text;
+    bool quoted = false; // Quoted text is always searched for, never an operator.
+};
+
+static bool IsOrToken(const SearchToken& token) {
+    if (token.quoted) return false;
+    std::wstring lower = ToLowerCopy(TrimWhitespace(token.text));
     return lower == L"or" || lower == L"|";
 }
 
-static std::vector<std::wstring> ParseSearchTokens(const std::wstring& query) {
-    std::vector<std::wstring> tokens;
+static std::vector<SearchToken> ParseSearchTokens(const std::wstring& query) {
+    std::vector<SearchToken> tokens;
     std::wstring token;
     bool inQuote = false;
     for (wchar_t ch : query) {
         if (ch == L'"') {
             if (inQuote) {
-                if (!TrimWhitespace(token).empty()) tokens.push_back(token);
+                if (!TrimWhitespace(token).empty()) tokens.push_back({token, inQuote});
                 inQuote = false;
             } else {
-                if (!TrimWhitespace(token).empty()) tokens.push_back(token);
+                if (!TrimWhitespace(token).empty()) tokens.push_back({token, inQuote});
                 inQuote = true;
             }
             token.clear();
             continue;
         }
         if (!inQuote && ch == L'|') {
-            if (!TrimWhitespace(token).empty()) tokens.push_back(token);
-            tokens.push_back(L"|");
+            if (!TrimWhitespace(token).empty()) tokens.push_back({token, inQuote});
+            tokens.push_back({L"|"});
             token.clear();
             continue;
         }
         if (!inQuote && iswspace(static_cast<wint_t>(ch))) {
-            if (!TrimWhitespace(token).empty()) tokens.push_back(token);
+            if (!TrimWhitespace(token).empty()) tokens.push_back({token, inQuote});
             token.clear();
             continue;
         }
         token.push_back(ch);
     }
-    if (!TrimWhitespace(token).empty()) tokens.push_back(token);
+    if (!TrimWhitespace(token).empty()) tokens.push_back({token, inQuote});
     return tokens;
 }
 
@@ -926,7 +932,7 @@ static SearchQueryGroups ParseSearchTermsLower(const std::wstring& query, note::
             pendingOr = !groups.empty();
             continue;
         }
-        std::wstring term = NormalizeSearchTerm(token, options);
+        std::wstring term = NormalizeSearchTerm(token.text, options);
         if (term.empty()) continue;
         if (pendingOr && !groups.empty()) {
             PushUniqueSearchTerm(groups.back(), term, options);

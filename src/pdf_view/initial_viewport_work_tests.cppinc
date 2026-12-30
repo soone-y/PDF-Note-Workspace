@@ -54,8 +54,10 @@
     page.bitmapRetainUntilTick = preview_trace::TickNow() + kPdfBitmapRetentionMs;
     const int savedBudget = g_config.pdfBitmapBudgetMiB;
     g_config.pdfBitmapBudgetMiB = kPdfBitmapBudgetMiBMin;
-    UpdatePdfVirtualScrollCaches(pdfWnd, PdfVirtualUpdateMode::Paint);
+    const auto trim = UpdatePdfVirtualScrollCaches(pdfWnd, PdfVirtualUpdateMode::Paint);
     g_config.pdfBitmapBudgetMiB = savedBudget;
+    if (trim.changed || UpdatePdfVirtualScrollCaches(pdfWnd, PdfVirtualUpdateMode::Paint).changed)
+        return fail(L"Offscreen cache cleanup requested a full PDF repaint.");
     if (!page.pixels.empty()) return fail(L"Timed PDF bitmap retention overrode the memory budget.");
     preview_trace::Append(L"PdfBitmapRetention", L"fast_jump=true reversal=true expiry=true budget=true");
     return true;

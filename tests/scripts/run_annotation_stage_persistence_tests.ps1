@@ -24,8 +24,13 @@ $head = ''; $version = ''; $fatal = ''
 $utf8 = [System.Text.UTF8Encoding]::new($false)
 
 function Source-Snapshot {
-    $paths = @(& rg --files src locales scripts/build tools/localization third_party/md4c/src third_party/pdfium/include third_party/zlib/include)
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate test/build inputs.' }
+    # rg writes UTF-8. Decode it as UTF-8 so that non-ASCII file names survive on any console code page.
+    $consoleEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $paths = @(& rg --files src locales scripts/build tools/localization third_party/md4c/src third_party/pdfium/include third_party/zlib/include)
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate test/build inputs.' }
+    } finally { [Console]::OutputEncoding = $consoleEncoding }
     $paths += @('REPO_VERSION.txt', 'third_party/pdfium/lib/pdfium.dll.lib', 'third_party/pdfium/bin/pdfium.dll', 'third_party/zlib/lib/libz.dll.a',
         'tests/integration/annotation_stage_persistence_tests.cpp', 'tests/integration/annotation_stage_write_pause.cpp',
         'tests/scripts/run_annotation_stage_persistence_tests.ps1', 'tests/fixtures/ui_automation_session/sample.pdf')
@@ -191,7 +196,15 @@ try {
             continue
         }
         $sourceBefore = @(Source-Snapshot)
-        & scripts/build/build_workspace.ps1 -ArtifactName $ArtifactName -Edition Full -Locale ja *> (Join-Path $runRoot 'build.log')
+        # The locale generator imports modules under tools/localization.
+        # Keep a clean tree free of new bytecode between source snapshots.
+        $priorBytecode = $env:PYTHONDONTWRITEBYTECODE
+        try {
+            $env:PYTHONDONTWRITEBYTECODE = '1'
+            & scripts/build/build_workspace.ps1 -ArtifactName $ArtifactName -Edition Full -Locale ja *> (Join-Path $runRoot 'build.log')
+        } finally {
+            $env:PYTHONDONTWRITEBYTECODE = $priorBytecode
+        }
         if ($LASTEXITCODE -eq 0) { break }
         $buildText = Get-Content -LiteralPath (Join-Path $runRoot 'build.log') -Raw
         if ($buildText -notmatch 'Another build is currently running' -or [DateTime]::UtcNow -ge $buildDeadline) {

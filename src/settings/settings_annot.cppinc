@@ -411,13 +411,13 @@ static std::wstring FormatSig2W(double v) {
 static std::wstring ColorLabelW(COLORREF c) {
     // Keep it simple and stable: a short name for common palette entries + hex.
     const auto hex = HexColorW(c);
-    if (c == RGB(0, 0, 0)) return L"黒 " + hex;
-    if (c == RGB(255, 255, 0)) return L"黄 " + hex;
-    if (c == RGB(255, 0, 0)) return L"赤 " + hex;
-    if (c == RGB(0, 160, 255)) return L"青 " + hex;
-    if (c == RGB(0, 200, 0)) return L"緑 " + hex;
-    if (c == RGB(255, 140, 0)) return L"橙 " + hex;
-    if (c == RGB(200, 80, 200)) return L"紫 " + hex;
+    if (c == RGB(0, 0, 0)) return localization::Text(L"settings.annot.color_black") + hex;
+    if (c == RGB(255, 255, 0)) return localization::Text(L"settings.annot.color_yellow") + hex;
+    if (c == RGB(255, 0, 0)) return localization::Text(L"settings.annot.color_red") + hex;
+    if (c == RGB(0, 160, 255)) return localization::Text(L"settings.annot.color_blue") + hex;
+    if (c == RGB(0, 200, 0)) return localization::Text(L"settings.annot.color_green") + hex;
+    if (c == RGB(255, 140, 0)) return localization::Text(L"settings.annot.color_orange") + hex;
+    if (c == RGB(200, 80, 200)) return localization::Text(L"settings.annot.color_purple") + hex;
     return hex;
 }
 
@@ -427,7 +427,7 @@ static void FillColorCombo(HWND cb) {
     for (size_t i = 0; i < g_palette.size(); ++i) {
         COLORREF c = g_palette[i];
         std::wstring label = (i + 1 == g_palette.size())
-            ? (std::wstring(L"カスタム ") + HexColorW(c))
+            ? (localization::Text(L"settings.annot.color_custom") + HexColorW(c))
             : ColorLabelW(c);
         int idx = static_cast<int>(SendMessageW(cb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str())));
         if (idx >= 0) SendMessageW(cb, CB_SETITEMDATA, idx, static_cast<LPARAM>(c));
@@ -836,7 +836,7 @@ static LRESULT CALLBACK AnnotSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, LP
             y += groupTitlePad;
         };
 
-        beginSection(kAnnotSectionText, L"テキスト");
+        beginSection(kAnnotSectionText, localization::Text(L"ui.btn_mode_text").c_str());
         addLabel(SettingLabelWithDefault(localization::Text(L"settings.annot.ffee4722a5be").c_str(), defaultTextColor));
         ctx->cbTextColor = addCombo(1003, false, controlW);
 

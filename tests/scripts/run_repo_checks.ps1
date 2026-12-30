@@ -93,6 +93,8 @@ $script:RequestedSkipOptions = @($PSBoundParameters.Keys | Where-Object {
     $_ -like 'Skip*' -and [bool]$PSBoundParameters[$_]
 })
 
+if ($PythonToolTestSkipFile) { $script:RequestedSkipOptions += 'PythonToolTestSkipFile' }
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
@@ -291,10 +293,7 @@ function Invoke-Step {
     $script:CurrentStepName = $Name
     $script:CurrentStepLogPath = Join-Path $repoCheckLogRoot (Get-SafeLogFileName $Name)
     $record.log = $script:CurrentStepLogPath
-    if (Test-Path -LiteralPath $script:CurrentStepLogPath) {
-        Remove-Item -LiteralPath $script:CurrentStepLogPath -Force
-    }
-    New-Item -ItemType File -Force -Path $script:CurrentStepLogPath | Out-Null
+    [IO.File]::Open($script:CurrentStepLogPath, [IO.FileMode]::CreateNew).Dispose()
     Write-StepLogHeader -Name $Name
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Write-Host ""
@@ -350,11 +349,11 @@ function Write-RepoCheckSummary {
     $rows = @($script:StepResults.Values)
     $counts = [ordered]@{
         selected = $rows.Count
-        pass = @($rows | Where-Object status -eq 'PASS').Count
+        pass = @($rows | Where-Object status -ceq 'PASS').Count
         fail = @($rows | Where-Object status -eq 'FAIL').Count
         not_run = @($rows | Where-Object status -eq 'NOT_RUN').Count
     }
-    $passed = $rows.Count -gt 0 -and $counts.fail -eq 0 -and $counts.not_run -eq 0 -and
+    $passed = $rows.Count -gt 0 -and $counts.pass -eq $rows.Count -and -not $script:Interrupted -and
         [string]::IsNullOrWhiteSpace($script:RunError)
     $summary = [ordered]@{
         format = 'repo-check-summary-v1'; finished_at = (Get-Date).ToString('o')
@@ -651,6 +650,11 @@ function Invoke-SafetyScans {
     # AGENTS.md permits OS standard file dialogs only for explicit user file operations.
     # Keep this allow-list narrow so accidental shell dialog additions still fail the scan.
     $shellFileDialogAllowList = @(
+        # Slide editor: explicit PDF open / save-as and bundle destination only.
+        '^\.[\\/]src[\\/]slide_editor[\\/]editor\.cpp:\d+:\s*if \(save \? GetSaveFileNameW\(&o\) : GetOpenFileNameW\(&o\)\) \{\s*$',
+        '^\.[\\/]src[\\/]slide_editor[\\/]export\.h:\d+:\s*IFileOpenDialog \*raw = nullptr;\s*$',
+        '^\.[\\/]src[\\/]slide_editor[\\/]export\.h:\d+:\s*SUCCEEDED\(CoCreateInstance\(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS\(&raw\)\)\)\);\s*$',
+        '^\.[\\/]src[\\/]slide_editor[\\/]export\.h:\d+:\s*std::unique_ptr<IFileOpenDialog, ComRelease> dialog\(raw\);\s*$',
         # Reviewed recovery actions: explicit PDF selection / save-as only.
         # Keep the complete call lines fixed; additional calls still fail.
         '^\.[\\/]src[\\/]recovery[\\/]stage_recovery_window\.cpp:\d+:\s*if \(!GetOpenFileNameW\(&dialog\)\)\s*$',
@@ -869,7 +873,7 @@ function Invoke-LibreOfficeRuntimeGate {
 # other check (application and desktop tests, the tracked site output writer,
 # Build and Version Consistency) keeps its in-process order after them.
 $parallelSafeSteps = @(
-    "Text Integrity Gate", "Dependency Security Gate", "Codebase Validation",
+    "Text Integrity Gate", "Dependency Security Gate", "Lean Verification", "Codebase Validation",
     "Repository Script and Text Gate", "Safety Scans", "Publish Version History Tests",
     "Atomic Write Tests", "Path Safety Tests", "Fault Injection Tests", "Note Parser Tests",
     "Mermaid Subset Parser Tests", "Clrop JSON Direct Parse Tests", "Input Fuzz Regression Tests",
@@ -927,12 +931,18 @@ function Complete-RepoCheckWorker {
     if (Test-Path -LiteralPath $Worker.ResultPath -PathType Leaf) {
         try { $result = Get-Content -LiteralPath $Worker.ResultPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $result = $null }
     }
-    if ($null -ne $result -and $result.status -in @("PASS", "FAIL")) {
+    if ($result -is [pscustomobject] -and $result.name -is [string] -and $result.name -ceq $Worker.Name -and
+        $result.status -is [string] -and $result.status -cin @("PASS", "FAIL") -and
+        $result.interrupted -is [bool] -and $result.error -is [string]) {
         $record.status = [string]$result.status
         $record.error = [string]$result.error
         $record.elapsed_seconds = [double]$result.elapsed_seconds
         $record.log = [string]$result.log
-        if ([bool]$result.interrupted) { $script:Interrupted = $true }
+        if ($result.interrupted) { $script:Interrupted = $true }
+        if ($record.status -ceq "PASS" -and ($Worker.Process.ExitCode -ne 0 -or $result.interrupted -or $record.error)) {
+            $record.status = "FAIL"
+            $record.error = "Inconsistent worker PASS (exit {0}, interrupted {1}): {2}" -f $Worker.Process.ExitCode, $result.interrupted, $result.error
+        }
     } else {
         $record.status = "FAIL"
         $record.error = "Check worker exited ({0}) without a result. Worker output: {1}" -f $Worker.Process.ExitCode, $Worker.ConsolePath
@@ -1049,6 +1059,11 @@ function Invoke-PlannedRepoCheckStep {
 }
 
 $repoCheckExitCode = 0
+# Reserve a fresh summary before starting any checks, including concurrent runs.
+if (-not $WorkerStep -and -not (Test-Path -LiteralPath $repoCheckLogRoot -PathType Leaf)) {
+    [IO.Directory]::CreateDirectory($repoCheckLogRoot) | Out-Null
+    [IO.File]::Open((Join-Path $repoCheckLogRoot 'summary.json'), [IO.FileMode]::CreateNew).Dispose()
+}
 Push-Location -LiteralPath $repoRoot
 try {
     if ($OnlyStep.Count -gt 0) { Write-Host ("Partial run; requested steps: " + ($OnlyStep -join ", ")) }
@@ -1114,6 +1129,10 @@ try {
         Invoke-Step -Name "Dependency Security Gate" -Action {
             Invoke-PythonScript -ScriptPath $dependencySecurityGateScript
         }
+    }
+
+    Invoke-Step -Name "Lean Verification" -Action {
+        Invoke-PythonScript -ScriptPath (Join-Path $repoRoot "tests/lean/check_inventory.py")
     }
 
     if (-not $SkipCodebaseValidation) {
@@ -1398,7 +1417,7 @@ try {
         }
         $record = $script:StepResults[$WorkerStep]
         [ordered]@{
-            status = $record.status; error = $record.error; elapsed_seconds = $record.elapsed_seconds
+            name = $WorkerStep; status = $record.status; error = $record.error; elapsed_seconds = $record.elapsed_seconds
             log = $record.log; interrupted = [bool]$script:Interrupted
         } | ConvertTo-Json | Set-Content -LiteralPath $WorkerResultPath -Encoding UTF8
         $repoCheckExitCode = if ($script:Interrupted) { 130 } elseif ($record.status -eq 'PASS') { 0 } else { 1 }

@@ -34,7 +34,8 @@ NoteRenderFinalCompleteBuildResult NoteRenderFinalTransaction::BuildComplete(
     const NoteTextCore& textCore,
     const NoteRenderFinalCompleteBuildInput& input,
     const NoteRenderFinalMeasurementProvider& measurementProvider,
-    std::shared_ptr<const NoteRenderFinalPublication>* out) noexcept {
+    std::shared_ptr<const NoteRenderFinalPublication>* out,
+    const NoteRenderFinalPublication* measuredPrevious) noexcept {
     if (!out) return NoteRenderFinalCompleteBuildResult::InvalidOutput;
     if (!textCore.valid()) return NoteRenderFinalCompleteBuildResult::InvalidTextCore;
 
@@ -63,7 +64,15 @@ NoteRenderFinalCompleteBuildResult NoteRenderFinalTransaction::BuildComplete(
         }
 
         NoteRenderFinalMeasuredFrame measuredFrame;
-        if (!measurementProvider.Measure(*sourcePlan, input.layout_key, &measuredFrame)) {
+        const bool reusable = measuredPrevious && measuredPrevious->valid() &&
+            measuredPrevious->source_plan() && measuredPrevious->layout() &&
+            measuredPrevious->placement() &&
+            measuredPrevious->layout()->layout_key() == input.layout_key;
+        const bool measured = reusable
+            ? measurementProvider.MeasureReusing(
+                  *measuredPrevious, *sourcePlan, input.layout_key, &measuredFrame)
+            : measurementProvider.Measure(*sourcePlan, input.layout_key, &measuredFrame);
+        if (!measured) {
             return NoteRenderFinalCompleteBuildResult::PlacementBuildFailed;
         }
         NoteRenderLineLayoutMap::Snapshot lineLayouts;

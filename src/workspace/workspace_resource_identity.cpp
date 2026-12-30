@@ -448,7 +448,8 @@ bool WorkspaceResourceCatalog::RebindPath(WorkspaceResourceId resourceId,
     if (sourceIt == recordsByPath_.end() || sourceIt->second.kind != kind) return false;
     const auto destinationIt = recordsByPath_.find(path);
     if (destinationIt != recordsByPath_.end() && destinationIt->second.resourceId != resourceId) return false;
-    if (destinationIt != recordsByPath_.end()) return false;
+    // A rename that changes only letter case keeps the same key.
+    if (destinationIt != recordsByPath_.end() && destinationIt != sourceIt) return false;
     CatalogRecord replacement{resourceId, kind, std::move(fingerprint)};
     recordsByPath_.erase(sourceIt);
     idIt->second = path;

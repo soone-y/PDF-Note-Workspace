@@ -1,0 +1,12 @@
+diff --git a/sw/source/core/text/itrpaint.cxx b/sw/source/core/text/itrpaint.cxx
+--- a/sw/source/core/text/itrpaint.cxx
++++ b/sw/source/core/text/itrpaint.cxx
+@@ -590,6 +590,8 @@
+             pArrow = static_cast<SwArrowPortion*>(pPor);
+ 
+         pPor = bDrawInWindow || GetInfo().X() <= nMaxRight ||
++               // hanging punctuation is always outside of the right margin
++               ( pNext && pNext->IsHangingPortion() ) ||
+                // #i16816# tagged pdf support
+                ( GetInfo().GetVsh() &&
+                  GetInfo().GetVsh()->GetViewOptions()->IsPDFExport() &&

@@ -125,18 +125,9 @@ double DocToClientY(double docY) {
     return docY - g_pdf.scrollY + FlowCrossPaddingY(mode);
 }
 
-static double ContentWidthWithPadding() {
-    PdfFlowMode mode = CurrentFlowMode();
-    return g_pdf.contentWidth + FlowCrossPaddingX(mode) * 2.0;
-}
-
 static double ContentHeightWithPadding() {
     PdfFlowMode mode = CurrentFlowMode();
     return g_pdf.contentHeight + FlowCrossPaddingY(mode) * 2.0;
-}
-
-static double MaxScrollX(int viewW) {
-    return std::max(0.0, ContentWidthWithPadding() - static_cast<double>(viewW));
 }
 
 double MaxScrollY(int viewH) {

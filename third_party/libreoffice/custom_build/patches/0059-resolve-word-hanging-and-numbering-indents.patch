@@ -1,0 +1,104 @@
+diff --git a/sw/source/writerfilter/dmapper/DomainMapper.cxx b/sw/source/writerfilter/dmapper/DomainMapper.cxx
+--- a/sw/source/writerfilter/dmapper/DomainMapper.cxx
++++ b/sw/source/writerfilter/dmapper/DomainMapper.cxx
+@@ -627,11 +627,7 @@
+                 }
+                 else if (nIntValue == 0) // no need for a fallback if paragraph defines non-zero Ch
+                 {
+-                    // The indent of a numbering applied directly to this paragraph
+-                    // takes precedence over the w:left inherited from its style.
+-                    nFallback = m_pImpl->getCurrentNumberingProperty(u"IndentAt"_ustr);
+-                    if (nFallback == 0)
+-                        m_pImpl->GetAnyProperty(eId, m_pImpl->GetTopContext()) >>= nFallback;
++                    nFallback = m_pImpl->getIndentFallback(eId, u"IndentAt"_ustr);
+                     // Insert inherited w:left in case none is provided by this paragraph
+                     m_pImpl->GetTopContext()->Insert(eId, uno::Any(nFallback), /*Overwrite*/ false);
+                 }
+@@ -737,7 +733,7 @@
+                 }
+                 else if (nIntValue == 0)
+                 {
+-                    m_pImpl->GetAnyProperty(eId, m_pImpl->GetTopContext()) >>= nFallback;
++                    nFallback = m_pImpl->getIndentFallback(eId, u"FirstLineIndent"_ustr);
+                     m_pImpl->GetTopContext()->Insert(eId, uno::Any(nFallback), /*Overwrite*/ false);
+                 }
+             }
+@@ -790,7 +786,7 @@
+                 }
+                 else if (nIntValue == 0)
+                 {
+-                    m_pImpl->GetAnyProperty(eId, m_pImpl->GetTopContext()) >>= nFallback;
++                    nFallback = m_pImpl->getIndentFallback(eId, u"FirstLineIndent"_ustr);
+                     m_pImpl->GetTopContext()->Insert(eId, uno::Any(nFallback), /*Overwrite*/ false);
+                 }
+             }
+diff --git a/sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx b/sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx
+--- a/sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx
++++ b/sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx
+@@ -3195,6 +3195,29 @@
+                         {
+                             stLeftCh.First -= stFirstCh.First;
+                             bLeftChSet = true;
++                        }
++
++                        else if (bLeftChSet && !bFirstChSet)
++                        {
++                            // With a physical hanging indent Word anchors leftChars
++                            // at the first line, Writer anchors it at subsequent lines.
++                            sal_Int32 nFirst = 0;
++                            if (auto oFirst = pParaContext->getProperty(PROP_PARA_FIRST_LINE_INDENT))
++                                oFirst->second >>= nFirst;
++                            else if (nListId > 0 && GetListTable()->GetList(nListId))
++                                nFirst = getNumberingProperty(nListId, GetListLevel(pEntry, pParaContext),
++                                                              u"FirstLineIndent"_ustr);
++                            if (nFirst < 0)
++                            {
++                                float fPoints = 0;
++                                if ((xParaProps->getPropertyValue(u"CharHeightAsian"_ustr) >>= fPoints)
++                                    && fPoints > 0)
++                                {
++                                    stLeftCh.First -= nFirst * 72.0 / (2540.0 * fPoints);
++                                    xParaProps->setPropertyValue(u"ParaFirstLineIndent"_ustr,
++                                                                 uno::Any(nFirst));
++                                }
++                            }
+                         }
+
+                         if (bLeftChSet)
+@@ -10193,6 +10216,25 @@
+     return nRet;
+ }
+
++// Zero in a character-unit attribute disables that unit. Inherit the
++// corresponding list value, including a genuine zero, before the style margin.
++sal_Int32 DomainMapper_Impl::getIndentFallback(PropertyIds eId, const OUString& rName)
++{
++    if (m_pTopContext->isSet(PROP_NUMBERING_RULES))
++        return getCurrentNumberingProperty(rName);
++    auto pStyle = GetStyleSheetTable()->FindStyleSheetByConvertedStyleName(GetCurrentParaStyleName());
++    if (pStyle && !m_pTopContext->isSet(PROP_NUMBERING_STYLE_NAME))
++    {
++        bool bFromBase = false;
++        const auto nId = lcl_getListId(pStyle, GetStyleSheetTable(), bFromBase);
++        if (nId > 0 && GetListTable()->GetList(nId))
++            return getNumberingProperty(nId, GetListLevel(pStyle), rName);
++    }
++    sal_Int32 nValue = 0;
++    GetAnyProperty(eId, m_pTopContext) >>= nValue;
++    return nValue;
++}
++
+ sal_Int32 DomainMapper_Impl::getCurrentNumberingProperty(const OUString& aProp)
+ {
+     sal_Int32 nRet = 0;
+diff --git a/sw/source/writerfilter/dmapper/DomainMapper_Impl.hxx b/sw/source/writerfilter/dmapper/DomainMapper_Impl.hxx
+--- a/sw/source/writerfilter/dmapper/DomainMapper_Impl.hxx
++++ b/sw/source/writerfilter/dmapper/DomainMapper_Impl.hxx
+@@ -1173,6 +1173,7 @@
+     sal_Int32 getNumberingProperty(const sal_Int32 nListId, sal_Int32 nListLevel, const OUString& aProp);
+     /// Get a property of the current numbering style's current level.
+     sal_Int32 getCurrentNumberingProperty(const OUString& aProp);
++    sal_Int32 getIndentFallback(PropertyIds eId, const OUString& rName);
+
+     /// If we're importing into a new document, or just pasting to an existing one.
+     bool IsNewDoc() const { return m_bIsNewDoc;}

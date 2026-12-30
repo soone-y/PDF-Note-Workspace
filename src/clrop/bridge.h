@@ -38,9 +38,14 @@ bool LoadAnnotations(const std::wstring& clropPath,
                      std::wstring& err,
                      LoadAnnotationsValidation validation = LoadAnnotationsValidation::Strong,
                      const clrop::PdfId* expectedPdfId = nullptr,
-                     CorruptFileHandling corruptFile = CorruptFileHandling::Quarantine);
+                     CorruptFileHandling corruptFile = CorruptFileHandling::Quarantine,
+                     size_t* unreadableItems = nullptr);
+// True when the file holds annotations this version cannot read, or cannot be
+// checked. Such a file must not be deleted as empty.
+[[nodiscard]] bool MayHoldUnreadableAnnotations(const std::filesystem::path& clropPath);
 
 // Annotation配列を clrop にシリアライズして保存する。
+// Parts of the replaced clrop file that this version cannot read are kept.
 bool SaveAnnotations(const std::wstring& clropPath,
                      const std::wstring& pdfPath,
                      const std::vector<Annotation>& annots,
@@ -49,6 +54,7 @@ bool SaveAnnotations(const std::wstring& clropPath,
 bool SerializeAnnotations(const std::wstring& pdfPath,
                           const std::vector<Annotation>& annots,
                           std::string& outJson,
-                          std::wstring& err);
+                          std::wstring& err,
+                          const std::filesystem::path& replacedClropPath = {});
 
 } // namespace clrop_bridge

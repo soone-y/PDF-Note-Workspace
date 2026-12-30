@@ -1,0 +1,14 @@
+diff --git a/sw/source/core/text/portxt.cxx b/sw/source/core/text/portxt.cxx
+--- a/sw/source/core/text/portxt.cxx
++++ b/sw/source/core/text/portxt.cxx
+@@ -1283,6 +1283,10 @@
+ 
+     bool bPDFExport = rInf.GetVsh()->GetViewOptions()->IsPDFExport();
+ 
++    // Word shades trailing spaces up to the line end, so the PDF needs it as well.
++    if (bPDFExport && m_bShowUnderline)
++        rInf.DrawBackBrush(*this);
++
+     // #i16816# export stuff only needed for tagged pdf support
+     if (bPDFExport && !SwTaggedPDFHelper::IsExportTaggedPDF( *rInf.GetOut()) )
+         return;

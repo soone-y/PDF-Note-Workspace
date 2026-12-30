@@ -685,6 +685,16 @@ void Tests(const fs::path& root) {
     moveError = document_source_protection::Rename(child, root / L"missing-parent" / L"note.txt").operationError;
     Check(static_cast<bool>(moveError) && Read(child) == "directory child", "failed move retains original bytes");
     BlockedExternally(child); ReleaseDocumentOpenLock(child); FreeToMove(child);
+    // A file that appears after the caller's existence check must survive.
+    const auto occupied = root / L"occupied.txt"; Write(occupied, "other program's file");
+    Open(renamed);
+    const auto refused = document_source_protection::Rename(renamed, occupied);
+    Check(refused.operationError && !refused.moved && Read(occupied) == "other program's file" &&
+          Read(renamed) == "next note", "a move never replaces an existing destination");
+    BlockedExternally(renamed); ReleaseDocumentOpenLock(renamed); FreeToMove(renamed);
+    const auto recased = root / L"RENAMED.txt";
+    Check(!document_source_protection::Rename(renamed, recased).operationError && Read(recased) == "next note",
+          "a change of letter case only is still possible");
     const auto missing = root / L"stage-only.txt";
     Open(missing);
     Check(atomic_write::AtomicWriteUtf8(missing, "recovered stage", temp, escape, &error), "stage-only missing original can be safely published");

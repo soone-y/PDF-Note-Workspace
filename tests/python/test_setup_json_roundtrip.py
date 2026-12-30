@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -80,6 +81,7 @@ class SetupJsonRoundTripTests(unittest.TestCase):
 #include "core/browser_handoff.h"
 #include "core/config_json_values.h"
 #include "core/json_fields.h"
+#include "core/localization.h"
 #include "core/save_operation_state.h"
 #include "core/workspace_layout.h"
 #include "diagnostics/normal_operations.h"
@@ -124,9 +126,14 @@ using json_fields::ReplaceOrInsertJsonStringField;
             generated.write_text(preamble + production_sections(source, setup_source) + importer_helpers + viewer_helpers + checks, encoding="utf-8")
             executable = app / "setup_json_tests.exe"
             subprocess.run([
+                sys.executable, "tools/localization/generate_locale_catalog.py", "--locale", "ja",
+                "--ja", "locales/ja.json", "--localized", "locales/ja.json",
+                "--output", str(fixture / "locale_catalog.generated.h"), "--report", str(fixture / "locale_report.json"),
+            ], cwd=REPO_ROOT, check=True, timeout=60)
+            subprocess.run([
                 compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                 "-Wno-unused-function", "-static-libgcc", "-static-libstdc++",
-                "-Isrc", str(generated), "src/core/browser_handoff.cpp", "src/core/json_fields.cpp",
+                "-Isrc", f"-I{fixture}", str(generated), "src/core/localization.cpp", "src/core/browser_handoff.cpp", "src/core/json_fields.cpp",
                 "src/core/config_json_values.cpp", "src/core/utf8_file_read.cpp",
                 "src/core/save_operation_state.cpp",
                 "src/workspace/setup_workspace_path.cpp", "src/workspace/managed_config_write.cpp",

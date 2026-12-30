@@ -1,7 +1,7 @@
 LibreOffice 26.8.3.1
 Custom Windows x86_64 runtime
 Official core source archive SHA256 83006A81376988D04A73EAA4DCF44F6F12774A81FD763726406A831905A9DE28
-Custom patch series 0001 through 0016, 0018 through 0041, 0043, 0044, 0046 through 0049 and 0051 through 0054 (0017, 0045 and 0050 withdrawn and 0042 reserved; not applied)
+Custom patch series 0001 through 0016, 0018 through 0041, 0043, 0044, 0046 through 0049 and 0051 through 0066 (0017, 0045 and 0050 withdrawn and 0042 reserved; not applied)
 Runtime soffice.bin SHA256 EAF5328B2F1DAFA496EA4E324BEF868E98D128B80B0590089FC3E965345EC514
 Runtime deployment.dll SHA256 F8925D6F16C083E3E031881374E7CBA5CFC249A5DE7D4603586634F3D10B993E
 LO-024: --enable-readonly-installset suppresses the shared extension-cache write probe.

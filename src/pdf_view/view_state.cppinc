@@ -37,9 +37,11 @@ using PdfViewRecordMap = std::unordered_map<std::wstring, PdfViewRestorePoint>;
     return record.flowMode.empty() ? NormalizeFlowModeString(g_config.pdfFlowMode) : record.flowMode;
 }
 
-static PdfViewRecordMap LoadPdfViewRecordMap(bool* complete = nullptr) try {
+// Lines that cannot be read are reported through damaged; the others are used.
+static PdfViewRecordMap LoadPdfViewRecordMap(bool* complete = nullptr, bool* damaged = nullptr) try {
     open_work::Record(open_work::Kind::PdfViewRecordMapRead);
     if (complete) *complete = false;
+    if (damaged) *damaged = false;
     PdfViewRecordMap out;
     auto path = LastPdfViewFilePath();
     if (path.empty()) return out;
@@ -109,12 +111,25 @@ static PdfViewRecordMap LoadPdfViewRecordMap(bool* complete = nullptr) try {
         }
         out[key] = rec;
     }
-    if (ifs.bad() || !valid) return {};
+    if (ifs.bad()) return {};
+    if (damaged) *damaged = !valid;
     if (complete) *complete = true;
     return out;
 } catch (...) {
     if (complete) *complete = false;
     return {};
+}
+
+// Rewriting a damaged file drops its unreadable lines, so a copy is kept first.
+[[nodiscard]] static bool PreserveDamagedPdfViewFile() try {
+    const auto path = LastPdfViewFilePath();
+    const auto escapeDir = WorkspaceEscapeDir();
+    if (path.empty() || escapeDir.empty() || !atomic_write::EnsureDirectoryExists(escapeDir)) return false;
+    const auto copy = atomic_write::MakeUniqueDestInDir(escapeDir, path.filename());
+    return CopyFileW(ToExtendedWin32PathIfAbsoluteLocal(path).c_str(),
+                     ToExtendedWin32PathIfAbsoluteLocal(copy).c_str(), TRUE) != FALSE;
+} catch (...) {
+    return false;
 }
 
 static bool WritePdfViewRecordMap(const PdfViewRecordMap& entries) try {
@@ -386,8 +401,9 @@ bool ApplyPendingPdfRestore(HWND pdfWnd) {
     record.yPt = anchor.y;
     record.pageRotations = savedTurns;
     bool complete = false;
-    auto entries = LoadPdfViewRecordMap(&complete);
-    if (!complete) {
+    bool damaged = false;
+    auto entries = LoadPdfViewRecordMap(&complete, &damaged);
+    if (!complete || (damaged && !PreserveDamagedPdfViewFile())) {
         ShowSoftNotice(g_hPdfView, localization::Text(L"pdf.view_state.save_failed"), SoftNoticeKind::Warning);
         return false;
     }
@@ -427,10 +443,12 @@ bool MovePdfViewInfoPath(const std::wstring& oldPath, const std::wstring& newPat
     if (oldKey == newKey) return true;
 
     bool complete = false;
-    auto entries = LoadPdfViewRecordMap(&complete);
+    bool damaged = false;
+    auto entries = LoadPdfViewRecordMap(&complete, &damaged);
     if (!complete) return false;
     auto it = entries.find(oldKey);
     if (it == entries.end()) return false;
+    if (damaged && !PreserveDamagedPdfViewFile()) return false;
 
     PdfViewRestorePoint record = it->second;
     record.path = newKey;
@@ -784,33 +802,6 @@ PanAxisLock DetectPanAxisLock(int dx, int dy) {
     return PanAxisLock::None;
 }
 
-static void FlattenImageAlphaToWhite(std::vector<uint8_t>& pixels) {
-    if (pixels.empty()) return;
-    bool hasAlpha = false;
-    for (size_t i = 3; i < pixels.size(); i += 4) {
-        if (pixels[i] != 255) {
-            hasAlpha = true;
-            break;
-        }
-    }
-    if (!hasAlpha) return;
-    for (size_t i = 0; i + 3 < pixels.size(); i += 4) {
-        int b = pixels[i];
-        int g = pixels[i + 1];
-        int r = pixels[i + 2];
-        int a = pixels[i + 3];
-        if (a == 255) {
-            pixels[i + 3] = 255;
-            continue;
-        }
-        int inv = 255 - a;
-        pixels[i]     = static_cast<uint8_t>((b * a + 255 * inv + 127) / 255);
-        pixels[i + 1] = static_cast<uint8_t>((g * a + 255 * inv + 127) / 255);
-        pixels[i + 2] = static_cast<uint8_t>((r * a + 255 * inv + 127) / 255);
-        pixels[i + 3] = 255;
-    }
-}
-
 static constexpr size_t kMaxDecodedImageBytes = 128ull * 1024ull * 1024ull;
 
 static bool TryComputeBgraLayout(UINT width,
@@ -919,7 +910,7 @@ bool LoadImagePixelsWic(const std::wstring& path,
     }
     cleanup();
 
-    FlattenImageAlphaToWhite(pixels);
+    pdf_bgra::FlattenToWhite(pixels);
 
     outW = static_cast<int>(w);
     outH = static_cast<int>(h);

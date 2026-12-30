@@ -766,12 +766,19 @@ void AddCut(std::vector<size_t>* cuts, size_t value, Span range) {
 // derive their exact source spans from the already-accepted style boundaries
 // instead of treating every HTML-looking token as syntax.  Unknown tags and
 // literal/code text consequently remain ordinary visible source text.
-void AddUniqueMarkupSyntaxSpan(std::vector<Span>* spans, Span candidate) {
+void AddMarkupSyntaxSpan(std::vector<Span>* spans, Span candidate) {
     if (!spans || candidate.end <= candidate.start) return;
-    for (const Span existing : *spans) {
-        if (existing.start == candidate.start && existing.end == candidate.end) return;
-    }
     spans->push_back(candidate);
+}
+
+void SortUniqueMarkupSyntaxSpans(std::vector<Span>* spans) {
+    if (!spans) return;
+    std::sort(spans->begin(), spans->end(), [](Span lhs, Span rhs) {
+        return lhs.start != rhs.start ? lhs.start < rhs.start : lhs.end < rhs.end;
+    });
+    spans->erase(std::unique(spans->begin(), spans->end(), [](Span lhs, Span rhs) {
+        return lhs.start == rhs.start && lhs.end == rhs.end;
+    }), spans->end());
 }
 
 [[nodiscard]] bool IsLegacyMarkupSyntaxRange(const std::vector<Span>& spans,
@@ -792,6 +799,120 @@ struct LineSemanticReferences {
     // are indexed once during complete construction, so run splitting never
     // scans every document-wide style tag.
     std::vector<Span> legacy_markup_syntax_spans;
+};
+
+// Narrows one row's references to those intersecting an ascending sequence of
+// ranges. A row can hold thousands of links, styles or formulas; scanning all
+// of them for each text fragment makes a single long row quadratic.
+class LineSemanticSweep final {
+public:
+    [[nodiscard]] bool Bind(const NoteSyntaxDocument& document,
+                            const NoteSourceLineMap::Snapshot& sourceLines,
+                            const LineSemanticReferences& references) {
+        if (bound_ == &references) return true;
+        bound_ = nullptr;
+        math_.Clear();
+        inlines_.Clear();
+        styles_.Clear();
+        markup_.Clear();
+        for (size_t index : references.math_indices) {
+            MathSpan node;
+            if (!document.ResolveMath(sourceLines, index, &node)) return false;
+            math_.entries.push_back({node.span, index, math_.entries.size()});
+        }
+        for (size_t index : references.inline_overlay_indices) {
+            InlineNode node;
+            if (!document.ResolveInline(sourceLines, index, &node)) return false;
+            inlines_.entries.push_back({node.span, index, inlines_.entries.size()});
+        }
+        for (size_t index : references.style_indices) {
+            StyleSpan node;
+            if (!document.ResolveStyle(sourceLines, index, &node)) return false;
+            styles_.entries.push_back({node.span, index, styles_.entries.size()});
+        }
+        for (const Span span : references.legacy_markup_syntax_spans) {
+            markup_.entries.push_back({span, 0, markup_.entries.size()});
+        }
+        math_.Sort();
+        inlines_.Sort();
+        styles_.Sort();
+        markup_.Sort();
+        bound_ = &references;
+        return true;
+    }
+
+    // The result keeps the row's original reference order and remains valid
+    // until the next Select or Bind.
+    [[nodiscard]] const LineSemanticReferences& Select(Span range) {
+        selected_.math_indices.clear();
+        selected_.inline_overlay_indices.clear();
+        selected_.style_indices.clear();
+        selected_.legacy_markup_syntax_spans.clear();
+        for (const Entry& entry : math_.Select(range)) selected_.math_indices.push_back(entry.index);
+        for (const Entry& entry : inlines_.Select(range)) {
+            selected_.inline_overlay_indices.push_back(entry.index);
+        }
+        for (const Entry& entry : styles_.Select(range)) selected_.style_indices.push_back(entry.index);
+        for (const Entry& entry : markup_.Select(range)) {
+            selected_.legacy_markup_syntax_spans.push_back(entry.span);
+        }
+        return selected_;
+    }
+
+private:
+    struct Entry {
+        Span span{};
+        size_t index = 0;
+        size_t order = 0;
+    };
+    struct Track {
+        std::vector<Entry> entries;
+        std::vector<Entry> active;
+        size_t next = 0;
+        Utf16CodeUnitOffset previousStart{};
+
+        void Clear() {
+            entries.clear();
+            active.clear();
+            next = 0;
+            previousStart = {};
+        }
+        void Sort() {
+            std::sort(entries.begin(), entries.end(), [](const Entry& lhs, const Entry& rhs) {
+                return lhs.span.start != rhs.span.start ? lhs.span.start < rhs.span.start
+                                                        : lhs.order < rhs.order;
+            });
+        }
+        const std::vector<Entry>& Select(Span range) {
+            if (range.start < previousStart) {
+                active.clear();
+                next = 0;
+            }
+            previousStart = range.start;
+            active.erase(std::remove_if(active.begin(), active.end(), [range](const Entry& entry) {
+                return entry.span.end <= range.start;
+            }), active.end());
+            bool added = false;
+            for (; next < entries.size() && entries[next].span.start < range.end; ++next) {
+                if (entries[next].span.end <= range.start) continue;
+                active.push_back(entries[next]);
+                added = true;
+            }
+            if (added) {
+                std::sort(active.begin(), active.end(), [](const Entry& lhs, const Entry& rhs) {
+                    return lhs.order < rhs.order;
+                });
+            }
+            return active;
+        }
+    };
+
+    const LineSemanticReferences* bound_ = nullptr;
+    Track math_;
+    Track inlines_;
+    Track styles_;
+    Track markup_;
+    LineSemanticReferences selected_;
 };
 
 struct TableCellBinding {
@@ -1600,12 +1721,13 @@ NoteRenderSourcePlanBuildResult NoteRenderSourcePlan::Build(
             // ordinary angle-bracket text has no StyleSpan and remains text.
             Span markupTag;
             if (FindNoteMarkupTagEndingAt(rawSource, style.span.start, &markupTag, candidate->syntax_->uses_clro_fullwidth_markdown())) {
-                AddUniqueMarkupSyntaxSpan(&legacyMarkupSyntaxSpans, markupTag);
+                AddMarkupSyntaxSpan(&legacyMarkupSyntaxSpans, markupTag);
             }
             if (FindNoteMarkupTagStartingAt(rawSource, style.span.end, &markupTag, candidate->syntax_->uses_clro_fullwidth_markdown())) {
-                AddUniqueMarkupSyntaxSpan(&legacyMarkupSyntaxSpans, markupTag);
+                AddMarkupSyntaxSpan(&legacyMarkupSyntaxSpans, markupTag);
             }
         }
+        SortUniqueMarkupSyntaxSpans(&legacyMarkupSyntaxSpans);
         // Parser close order is inner-first. Source attributes must instead
         // apply outer-to-inner; sort metadata once, not once per glyph/run.
         std::stable_sort(orderedStyles.begin(), orderedStyles.end(), [](const auto& a, const auto& b) {
@@ -1686,6 +1808,9 @@ NoteRenderSourcePlanBuildResult NoteRenderSourcePlan::Build(
         // Text nodes already exclude Markdown block and inline delimiters. Split
         // them at every semantic boundary, then let the later placement layer
         // use the preserved source span instead of guessing delimiter widths.
+        // Fragments and the runs inside them both ascend, so each has a sweep.
+        LineSemanticSweep fragmentSweep;
+        LineSemanticSweep runSweep;
         for (size_t textNodeIndex = 0;
              textNodeIndex < document.node_count(NoteSyntaxDocumentNodeKind::Inline);
              ++textNodeIndex) {
@@ -1714,9 +1839,13 @@ NoteRenderSourcePlanBuildResult NoteRenderSourcePlan::Build(
                     {std::max(textNode.span.start.value, location.start.value)},
                     {std::min(textNode.span.end.value, location.content_end.value)}};
                 if (fragment.end <= fragment.start) continue;
-                const LineSemanticReferences& references = lineReferences[line];
+                if (!fragmentSweep.Bind(document, sourceLines, lineReferences[line]) ||
+                    !runSweep.Bind(document, sourceLines, lineReferences[line])) {
+                    return NoteRenderSourcePlanBuildResult::InconsistentSyntax;
+                }
+                const LineSemanticReferences& fragmentReferences = fragmentSweep.Select(fragment);
                 std::vector<size_t> cuts{fragment.start.value, fragment.end.value};
-                for (size_t mathIndex : references.math_indices) {
+                for (size_t mathIndex : fragmentReferences.math_indices) {
                     MathSpan math;
                     if (!document.ResolveMath(sourceLines, mathIndex, &math)) {
                         return NoteRenderSourcePlanBuildResult::InconsistentSyntax;
@@ -1726,7 +1855,7 @@ NoteRenderSourcePlanBuildResult NoteRenderSourcePlan::Build(
                         AddCut(&cuts, math.span.end.value, fragment);
                     }
                 }
-                for (size_t inlineIndex : references.inline_overlay_indices) {
+                for (size_t inlineIndex : fragmentReferences.inline_overlay_indices) {
                     InlineNode inlineNode;
                     if (!document.ResolveInline(sourceLines, inlineIndex, &inlineNode)) {
                         return NoteRenderSourcePlanBuildResult::InconsistentSyntax;
@@ -1736,7 +1865,7 @@ NoteRenderSourcePlanBuildResult NoteRenderSourcePlan::Build(
                         AddCut(&cuts, inlineNode.span.end.value, fragment);
                     }
                 }
-                for (size_t styleIndex : references.style_indices) {
+                for (size_t styleIndex : fragmentReferences.style_indices) {
                     StyleSpan style;
                     if (!document.ResolveStyle(sourceLines, styleIndex, &style)) {
                         return NoteRenderSourcePlanBuildResult::InconsistentSyntax;
@@ -1746,7 +1875,7 @@ NoteRenderSourcePlanBuildResult NoteRenderSourcePlan::Build(
                         AddCut(&cuts, style.span.end.value, fragment);
                     }
                 }
-                for (const Span markupTag : references.legacy_markup_syntax_spans) {
+                for (const Span markupTag : fragmentReferences.legacy_markup_syntax_spans) {
                     if (SpansIntersect(markupTag, fragment)) {
                         AddCut(&cuts, markupTag.start.value, fragment);
                         AddCut(&cuts, markupTag.end.value, fragment);
@@ -1756,6 +1885,7 @@ NoteRenderSourcePlanBuildResult NoteRenderSourcePlan::Build(
                 cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
                 for (size_t cut = 1; cut < cuts.size(); ++cut) {
                     const Span runSpan{{cuts[cut - 1]}, {cuts[cut]}};
+                    const LineSemanticReferences& references = runSweep.Select(runSpan);
                     size_t mathIndex = std::numeric_limits<size_t>::max();
                     if (!IsMathRange(document, sourceLines, references, runSpan, &mathIndex)) {
                         return NoteRenderSourcePlanBuildResult::InconsistentSyntax;

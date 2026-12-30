@@ -29,6 +29,7 @@
 #include "note_caret_navigation_regression.h"
 #include "note_list_marker_regression.h"
 #include "note_empty_container_regression.h"
+#include "note_measure_reuse_regression.h"
 #include "note_clro_line_boundary_regression.h"
 #include "note_fence_export_regression.h"
 #include "note_syntax_preferences_regression.h"
@@ -572,12 +573,18 @@ int main() {
         Expect(markup.indent, "large or invalid indentation never disables structured rendering in either wrap mode");
     }
     {
-        struct Job { int id; bool visible; double distance; };
+        struct Job { int id; bool visible; double distance; bool firstFrame = false; };
         std::deque<Job> jobs;
         Expect(!pdf_render_queue::ChooseNext(jobs, 0), "empty PDF queue has no dispatch");
         jobs = {{0, false, 1}, {1, true, 20}, {2, true, 5}, {3, true, 5}};
         Expect(pdf_render_queue::ChooseNext(jobs, 0) == 2,
                "nearest visible PDF work overtakes pending offscreen work");
+        jobs[1].firstFrame = true;
+        Expect(pdf_render_queue::ChooseNext(jobs, 0) == 1,
+               "a missing visible PDF page precedes a nearer quality upgrade");
+        Expect(pdf_render_queue::ChooseNext(jobs, pdf_render_queue::kMaxVisibleBurst) == 0,
+               "first frames still respect bounded worker fairness");
+        jobs[1].firstFrame = false;
         jobs.erase(jobs.begin() + 2);
         Expect(pdf_render_queue::ChooseNext(jobs, 0) == 2,
                "equal visible PDF priorities preserve arrival order");
@@ -4540,6 +4547,7 @@ int main() {
         note::NoteRenderFinalGdiMeasurementProvider gdiProvider(gdiMeasurementDc);
         Expect(note_list_continuation_test::RunAlignment(gdiMeasurementDc), "CLRO list alignment has exact geometry, exclusive policies and preserved source/history");
         Expect(note_list_marker_test::Run(gdiMeasurementDc), "ordered list markers fit the measured gutter and preserve body spacing across fonts, sizes, nesting and wrapping");
+        Expect(note_measure_reuse_test::Run(gdiMeasurementDc), "geometry copied from the previous frame equals a full measurement after random edits");
         Expect(note_empty_container_test::Run(gdiMeasurementDc, UTF8ToWide), "empty list/quote markers retain structured frames with only the editing row raw, including the distribution sample");
         Expect(note_markdown_shortcut_test::Run(), "Ctrl+B toggles parsed asterisk bold, unifies mixed selections and preserves single-step history");
         Expect(note_syntax_preferences_test::Run(), "CLRO syntax preferences agree across metadata, child transport, search and export");

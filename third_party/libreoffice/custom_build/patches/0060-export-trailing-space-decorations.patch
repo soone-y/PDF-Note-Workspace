@@ -1,0 +1,21 @@
+diff --git a/sw/source/core/text/portxt.cxx b/sw/source/core/text/portxt.cxx
+--- a/sw/source/core/text/portxt.cxx
++++ b/sw/source/core/text/portxt.cxx
+@@ -1292,7 +1292,17 @@
+
+     // Word shades trailing spaces up to the line end, so the PDF needs it as well.
+     if (bPDFExport && m_bShowUnderline)
++    {
+         rInf.DrawBackBrush(*this);
++        rInf.DrawBorder(*this);
++        const SwFont* pFont = rInf.GetFont();
++        if (pFont->GetUnderline() != LINESTYLE_NONE || pFont->GetOverline() != LINESTYLE_NONE
++            || pFont->GetStrikeout() != STRIKEOUT_NONE)
++        {
++            rInf.DrawText(*this, rInf.GetLen());
++            return;
++        }
++    }
+
+     // #i16816# export stuff only needed for tagged pdf support
+     if (bPDFExport && !SwTaggedPDFHelper::IsExportTaggedPDF( *rInf.GetOut()) )

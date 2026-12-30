@@ -20,6 +20,13 @@ static bool AreSameLocalPath(const std::filesystem::path& a, const std::filesyst
     return CanonicalOrSelf(a) == CanonicalOrSelf(b);
 }
 
+// The two names are one file on Windows: such a rename has its destination
+// "present" from the start, and both names share one identity key.
+static bool IsCaseOnlyPathChange(const std::filesystem::path& a, const std::filesystem::path& b) {
+    return a.native() != b.native() &&
+           CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
 static std::filesystem::path PdfAnnotHistoryPathForPdf(const std::filesystem::path& pdfPath) {
     if (pdfPath.empty()) return {};
     std::filesystem::path p(pdfPath);
@@ -729,7 +736,7 @@ static SilentDialogOptions BuildOperationRecoveryDialog(const std::wstring& titl
 static void OpenOperationRecoveryFolder(HWND owner, const std::filesystem::path& recoveryDir) {
     if (!IsSafeOperationRecoveryDirectory(recoveryDir)) return;
     const std::wstring params = L"\"" + recoveryDir.wstring() + L"\"";
-    const HINSTANCE opened = ShellExecuteW(owner, L"open", L"explorer.exe",
+    const HINSTANCE opened = ShellExecuteW(owner, L"open", WindowsExplorerPath().c_str(),
                                            params.c_str(), nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(opened) <= 32) {
         ShowSoftNotice(owner,
@@ -1784,6 +1791,26 @@ static bool IsOperationPathPresent(const std::filesystem::path& path,
     return true;
 }
 
+// Presence of one end of a recorded move. For a case-only rename, only the
+// spelling stored on disk tells which end the file is at.
+static bool IsOperationMovePathPresent(const std::filesystem::path& path,
+                                       const std::filesystem::path& otherEnd,
+                                       bool* outPresent,
+                                       std::wstring* outErr) {
+    if (!IsOperationPathPresent(path, outPresent, outErr)) return false;
+    if (!outPresent || !*outPresent || !IsCaseOnlyPathChange(path, otherEnd)) return true;
+    WIN32_FIND_DATAW item{};
+    const HANDLE search = FindFirstFileW(ToExtendedWin32PathIfAbsoluteLocal(path).c_str(), &item);
+    if (search == INVALID_HANDLE_VALUE) {
+        *outPresent = false;
+        if (outErr) *outErr = localization::Text(L"workspace.file_ops.error.path_inspect_failed") + path.wstring();
+        return false;
+    }
+    FindClose(search);
+    *outPresent = path.filename() == item.cFileName;
+    return true;
+}
+
 static bool NoteAliasHasExpectedIdentity(const std::filesystem::path& path,
                                          note::NoteId expected,
                                          bool requirePresent,
@@ -1828,8 +1855,8 @@ static bool RecoverOperationTransactionToOriginalState(OperationTransaction* tx,
         }
         bool hasSrc = false;
         bool hasDest = false;
-        if (!IsOperationPathPresent(move.src, &hasSrc, outErr) ||
-            !IsOperationPathPresent(move.dest, &hasDest, outErr) ||
+        if (!IsOperationMovePathPresent(move.src, move.dest, &hasSrc, outErr) ||
+            !IsOperationMovePathPresent(move.dest, move.src, &hasDest, outErr) ||
             hasSrc == hasDest) {
             if (outErr && outErr->empty()) {
                 *outErr = localization::Text(L"workspace.file_ops.130971f0b58a");
@@ -1863,8 +1890,8 @@ static bool RecoverOperationTransactionToOriginalState(OperationTransaction* tx,
             if (alias.step != "prepared" ||
                 !NoteAliasHasExpectedIdentity(alias.src, alias.noteId,
                                               /*requirePresent=*/true, outErr) ||
-                !NoteAliasHasExpectedIdentity(alias.dest, alias.noteId,
-                                              /*requirePresent=*/false, outErr)) {
+                (!IsCaseOnlyPathChange(alias.src, alias.dest) && !NoteAliasHasExpectedIdentity(alias.dest, alias.noteId,
+                                              /*requirePresent=*/false, outErr))) {
                 if (outErr && outErr->empty()) {
                     *outErr = localization::Text(L"workspace.file_ops.f1e1c2454b3f");
                 }
@@ -1884,8 +1911,8 @@ static bool RecoverOperationTransactionToOriginalState(OperationTransaction* tx,
             if (alias.step != "prepared" ||
                 !ResourceAliasHasExpectedIdentity(alias.src, alias.resourceId, alias.kind,
                                                   /*requirePresent=*/true, outErr) ||
-                !ResourceAliasHasExpectedIdentity(alias.dest, alias.resourceId, alias.kind,
-                                                  /*requirePresent=*/false, outErr)) {
+                (!IsCaseOnlyPathChange(alias.src, alias.dest) && !ResourceAliasHasExpectedIdentity(alias.dest, alias.resourceId, alias.kind,
+                                                  /*requirePresent=*/false, outErr))) {
                 if (outErr && outErr->empty()) {
                     *outErr = localization::Text(L"workspace.file_ops.f1e1c2454b3f");
                 }
@@ -2420,12 +2447,23 @@ static bool BuildOperationMoveSet(const std::filesystem::path& src,
     moves.clear();
     if (outErr) outErr->clear();
 
-    auto pushIfExists = [&](const std::filesystem::path& from, const std::filesystem::path& to) -> bool {
+    auto pushIfExists = [&](std::filesystem::path from, const std::filesystem::path& to) -> bool {
         if (from.empty() || to.empty()) return true;
+        if (IsCaseOnlyPathChange(from, to)) {
+            // Record the spelling on disk: recovery compares it with both names.
+            WIN32_FIND_DATAW item{};
+            const HANDLE search = FindFirstFileW(ToExtendedWin32PathIfAbsoluteLocal(from).c_str(), &item);
+            if (search == INVALID_HANDLE_VALUE) return true;
+            FindClose(search);
+            from.replace_filename(item.cFileName);
+            if (from.filename() == to.filename()) return true; // already spelled as requested
+        }
         std::error_code ec;
         if (!std::filesystem::exists(from, ec) || ec) return true;
         if (!ValidateOperationFileTarget(g_hMainWnd, from, OperationMenuTitle())) return false;
-        if (std::filesystem::exists(to, ec) && !ec) {
+        bool taken = false;
+        if (!IsOperationMovePathPresent(to, from, &taken, outErr)) return false;
+        if (taken) {
             if (outErr) {
                 *outErr = (localization::Text(L"workspace.file_ops.98a955a4fdbe")) +
                           to.wstring();
@@ -2482,7 +2520,7 @@ static bool ApplyOperationTransactionMoves(OperationTransaction* transaction,
             if (outErr) *outErr = localization::Text(L"workspace.actions.note_name_unsaved_exists");
             return false;
         }
-        if (!IsOperationPathPresent(move.dest, &destinationExists, outErr) || destinationExists ||
+        if (!IsOperationMovePathPresent(move.dest, move.src, &destinationExists, outErr) || destinationExists ||
             !FileMatchesOperationFingerprint(move.src, FinalFingerprint(move), outErr) ||
             !FileMatchesOperationFingerprint(move.backup, BackupFingerprint(move), outErr)) {
             if (outErr && outErr->empty()) {
@@ -2554,7 +2592,7 @@ static bool ApplyOperationTransactionNoteAliases(OperationTransaction* transacti
     for (auto& alias : transaction->noteAliases) {
         if (alias.step != "prepared" ||
             !NoteAliasHasExpectedIdentity(alias.src, alias.noteId, /*requirePresent=*/true, outErr) ||
-            !NoteAliasHasExpectedIdentity(alias.dest, alias.noteId, /*requirePresent=*/false, outErr)) {
+            (!IsCaseOnlyPathChange(alias.src, alias.dest) && !NoteAliasHasExpectedIdentity(alias.dest, alias.noteId, /*requirePresent=*/false, outErr))) {
             return false;
         }
         alias.step = "rebinding";
@@ -2572,7 +2610,7 @@ static bool ApplyOperationTransactionNoteAliases(OperationTransaction* transacti
             return false;
         }
         if (!NoteAliasHasExpectedIdentity(alias.dest, alias.noteId, /*requirePresent=*/true, outErr) ||
-            !NoteAliasHasExpectedIdentity(alias.src, alias.noteId, /*requirePresent=*/false, outErr)) {
+            (!IsCaseOnlyPathChange(alias.src, alias.dest) && !NoteAliasHasExpectedIdentity(alias.src, alias.noteId, /*requirePresent=*/false, outErr))) {
             return false;
         }
         alias.step = "postcondition_verified";
@@ -2630,8 +2668,8 @@ static bool ApplyOperationTransactionResourceAliases(OperationTransaction* trans
         if (alias.step != "prepared" || !expectedFingerprint.has_value() ||
             !ResourceAliasHasExpectedIdentity(alias.src, alias.resourceId, alias.kind,
                                               /*requirePresent=*/true, outErr) ||
-            !ResourceAliasHasExpectedIdentity(alias.dest, alias.resourceId, alias.kind,
-                                              /*requirePresent=*/false, outErr)) {
+            (!IsCaseOnlyPathChange(alias.src, alias.dest) && !ResourceAliasHasExpectedIdentity(alias.dest, alias.resourceId, alias.kind,
+                                              /*requirePresent=*/false, outErr))) {
             return false;
         }
         alias.step = "rebinding";
@@ -2649,8 +2687,8 @@ static bool ApplyOperationTransactionResourceAliases(OperationTransaction* trans
         }
         if (!ResourceAliasHasExpectedIdentity(alias.dest, alias.resourceId, alias.kind,
                                               /*requirePresent=*/true, outErr) ||
-            !ResourceAliasHasExpectedIdentity(alias.src, alias.resourceId, alias.kind,
-                                              /*requirePresent=*/false, outErr)) {
+            (!IsCaseOnlyPathChange(alias.src, alias.dest) && !ResourceAliasHasExpectedIdentity(alias.src, alias.resourceId, alias.kind,
+                                              /*requirePresent=*/false, outErr))) {
             return false;
         }
         alias.step = "postcondition_verified";
@@ -2830,7 +2868,7 @@ static bool VerifyWorkspaceOperationDirection(const OperationTransaction& operat
             return false;
         }
         bool absentPresent = false;
-        if (!IsOperationPathPresent(absent, &absentPresent, outErr) || absentPresent ||
+        if (!IsOperationMovePathPresent(absent, current, &absentPresent, outErr) || absentPresent ||
             !FileMatchesOperationFingerprint(
                 current, WorkspaceOperationDirectionMoveFingerprint(operation, move, undo), outErr)) {
             return false;
@@ -2840,8 +2878,8 @@ static bool VerifyWorkspaceOperationDirection(const OperationTransaction& operat
         if (alias.step != "postcondition_verified" ||
             !NoteAliasHasExpectedIdentity(undo ? alias.dest : alias.src, alias.noteId,
                                           /*requirePresent=*/true, outErr) ||
-            !NoteAliasHasExpectedIdentity(undo ? alias.src : alias.dest, alias.noteId,
-                                          /*requirePresent=*/false, outErr)) {
+            (!IsCaseOnlyPathChange(alias.src, alias.dest) && !NoteAliasHasExpectedIdentity(undo ? alias.src : alias.dest, alias.noteId,
+                                          /*requirePresent=*/false, outErr))) {
             return false;
         }
     }
@@ -2850,9 +2888,9 @@ static bool VerifyWorkspaceOperationDirection(const OperationTransaction& operat
             !ResourceAliasHasExpectedIdentity(undo ? alias.dest : alias.src,
                                               alias.resourceId, alias.kind,
                                               /*requirePresent=*/true, outErr) ||
-            !ResourceAliasHasExpectedIdentity(undo ? alias.src : alias.dest,
+            (!IsCaseOnlyPathChange(alias.src, alias.dest) && !ResourceAliasHasExpectedIdentity(undo ? alias.src : alias.dest,
                                               alias.resourceId, alias.kind,
-                                              /*requirePresent=*/false, outErr)) {
+                                              /*requirePresent=*/false, outErr))) {
             return false;
         }
     }

@@ -69,6 +69,12 @@ public:
         const NoteRenderLayoutKey& layout_key,
         NoteRenderFinalMeasuredFrame* out) const noexcept override;
 
+    [[nodiscard]] bool MeasureReusing(
+        const NoteRenderFinalPublication& previous,
+        const NoteRenderSourcePlan& source_plan,
+        const NoteRenderLayoutKey& layout_key,
+        NoteRenderFinalMeasuredFrame* out) const noexcept override;
+
     [[nodiscard]] bool MeasureReplacement(
         const NoteRenderSourcePlan& source_plan,
         const NoteRenderLayoutKey& layout_key,

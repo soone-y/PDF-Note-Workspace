@@ -146,6 +146,24 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Ou
                     self.assertIn("Repository check summary:", result.stdout)
                     reached_pool = aggregate and mode != "interrupt" and case != "serial"
                     self.assertEqual("checks concurrently" in result.stdout, reached_pool, result.stdout)
+            fixture.write_text(fixture.read_text(encoding="utf-8-sig").replace(
+                "$repoCheckExitCode = if ($script:Interrupted) { 130 } elseif ($record.status",
+                "$repoCheckExitCode = if ($WorkerStep) { 7 } elseif ($record.status"), encoding="utf-8-sig")
+            environment["PDF_NOTE_CHECK_FIXTURE_MODE"] = "success"
+            collision = root / "bad_exit"
+            command = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(fixture),
+                       "-LogDir", str(collision), "-MaxParallel", "2", "-PythonToolTestSkipFile", "skip.txt"]
+            failed = subprocess.run(command, capture_output=True, env=environment, timeout=REPO_CHECK_FIXTURE_TIMEOUT)
+            self.assertEqual(failed.returncode, 1)
+            summary = collision / "summary.json"
+            original = summary.read_bytes()
+            data = json.loads(original)
+            self.assertTrue(data["partial_run"])
+            self.assertTrue(any("Inconsistent worker PASS" in row["error"] for row in data["steps"]))
+            self.assertNotEqual(subprocess.run(command, capture_output=True, env=environment, timeout=30).returncode, 0)
+            self.assertEqual(original, summary.read_bytes())
+            subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                           capture_output=True, env=environment, check=True, timeout=30)
             # Without -ContinueOnFailure a concurrent failure stops new launches
             # and every serial check after the pool; Build still passed first.
             environment["PDF_NOTE_CHECK_FIXTURE_MODE"] = "parallel_fail"
@@ -226,7 +244,8 @@ function Assert-SessionUnlocked { param($When) }
 function Test-SessionLocked { $false }
 $fullMarker = Join-Path (Split-Path -Parent $env:PDF_NOTE_FAKE_CHECK_HOST) 'full_called.txt'
 foreach ($case in @(@('PASS', 0, 'PASS'), @('PASS', 7, 'PASS'), @('FAIL', 0, 'PASS'), @('MISSING', 0, 'PASS'),
-    @('PASS', 0, 'PARTIAL'), @('PASS', 0, 'MISSING'), @('PASS', 0, 'NOT_RUN'), @('PASS', 0, 'BUILD_ONLY'))) {
+    @('PASS', 0, 'PARTIAL'), @('PASS', 0, 'MISSING'), @('PASS', 0, 'NOT_RUN'), @('PASS', 0, 'BUILD_ONLY'),
+    @('NO_LEAN', 0, 'PASS'), @('PASS', 0, 'NO_LEAN'))) {
     $env:PDF_NOTE_FAKE_FULL_STATUS = $case[2]
     $env:PDF_NOTE_FAKE_FAST_STATUS = $case[0]
     $env:PDF_NOTE_FAKE_CHECK_EXIT = [string]$case[1]
@@ -254,8 +273,9 @@ Write-Host 'PUBLISH_AGGREGATE_CONTRACT_PASS'
             host.write_text(r"""
 if ($args -contains '-Command') {
     $cmd = [string]$args[[array]::IndexOf($args, '-Command') + 1]
-    foreach ($gate in @('Text Integrity Gate', 'Dependency Security Gate', 'Codebase Validation',
-                        'Repository Script and Text Gate', 'Safety Scans')) {
+    $gates = @('Text Integrity Gate', 'Dependency Security Gate', 'Lean Verification', 'Codebase Validation',
+                        'Repository Script and Text Gate', 'Safety Scans')
+    foreach ($gate in $gates) {
         if ($cmd -notlike "*'$gate'*") { throw "Fast gate missing: $gate" }
     }
     foreach ($flag in @('-OnlyStep', '-SkipBuild', '-ContinueOnFailure', '-LogDir')) {
@@ -266,8 +286,12 @@ if ($args -contains '-Command') {
     $dir = $match.Groups[1].Value.Replace("''", "'")
     if ($env:PDF_NOTE_FAKE_FAST_STATUS -ne 'MISSING') {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        $pass = if ($env:PDF_NOTE_FAKE_FAST_STATUS -eq 'PASS') { 5 } else { 4 }
-        @{ status = $env:PDF_NOTE_FAKE_FAST_STATUS; counts = @{ pass = $pass } } | ConvertTo-Json |
+        if ($env:PDF_NOTE_FAKE_FAST_STATUS -eq 'NO_LEAN') {
+            $gates = $gates -replace '^Lean Verification$', 'Unrelated'
+        }
+        $rows = @($gates | ForEach-Object { @{name = $_; status = 'PASS'} })
+        $result = if ($env:PDF_NOTE_FAKE_FAST_STATUS -eq 'FAIL') { 'FAIL' } else { 'PASS' }
+        @{ status = $result; steps = $rows; counts = @{ pass = $rows.Count } } | ConvertTo-Json -Depth 4 |
             Set-Content -LiteralPath (Join-Path $dir 'summary.json') -Encoding UTF8
     }
     $global:LASTEXITCODE = 1
@@ -283,8 +307,9 @@ if ($env:PDF_NOTE_FAKE_FULL_STATUS -ne 'MISSING') {
     $status = if ($env:PDF_NOTE_FAKE_FULL_STATUS -eq 'NOT_RUN') { 'NOT_RUN' } else { 'PASS' }
     $steps = @(@{name = 'Build'; status = $status})
     if ($env:PDF_NOTE_FAKE_FULL_STATUS -ne 'BUILD_ONLY') {
-        foreach ($name in @('Text Integrity Gate', 'Dependency Security Gate', 'Codebase Validation',
+        foreach ($name in @('Text Integrity Gate', 'Dependency Security Gate', 'Lean Verification', 'Codebase Validation',
                             'Repository Script and Text Gate', 'Safety Scans')) {
+            if ($env:PDF_NOTE_FAKE_FULL_STATUS -eq 'NO_LEAN' -and $name -eq 'Lean Verification') { continue }
             $steps += @{name = $name; status = 'PASS'}
         }
     }
@@ -378,6 +403,7 @@ $tokens = $null; $errors = $null
 $sourcePath = Join-Path $env:PDF_NOTE_CONTRACT_REPO_ROOT 'tests/scripts/run_ui_automation_fault_tests.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($sourcePath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Runner parse failure' }
+if (-not $ast.Extent.Text.Contains('Refusing to overwrite UI evidence')) { throw 'Missing evidence guard' }
 $helper = @($ast.FindAll({param($n)
     $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
     $n.Name -eq 'Write-UiAutomationFailureEvidence'
@@ -1016,7 +1042,7 @@ New-Item -ItemType Directory -Force -Path $scanRoot | Out-Null
 $results = @{}
 Push-Location -LiteralPath $scanRoot
 try {
-    foreach ($relative in @('src/recovery/stage_recovery_window.cpp', 'src/recovery/standalone_recovery.cpp', 'tools/recovery_demo/demo_ui.cpp', 'tests/python/test_site_validation.py')) {
+    foreach ($relative in @('src/slide_editor/editor.cpp', 'src/slide_editor/export.h', 'src/recovery/stage_recovery_window.cpp', 'src/recovery/standalone_recovery.cpp', 'tools/recovery_demo/demo_ui.cpp', 'tests/python/test_site_validation.py')) {
         $path = Join-Path $scanRoot $relative
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
         $original = [IO.File]::ReadAllText((Join-Path $env:PDF_NOTE_CONTRACT_REPO_ROOT $relative))
@@ -1026,6 +1052,10 @@ try {
             extra_call = $original + "`nvoid forbidden() { GetOpenFileNameW(nullptr); }`n"
             extra_same_line = [regex]::Replace($original, '(?m)^(.*GetOpenFileNameW.*)$', '$1 GetSaveFileNameW(nullptr);')
             other_file = $original
+        }
+        if ($relative.EndsWith('export.h')) {
+            $cases.changed_api = $original.Replace('CLSID_FileOpenDialog', 'CLSID_FileSaveDialog')
+            $cases.extra_same_line = $original.Replace('dialog(raw);', 'dialog(raw); IFileSaveDialog *extra;')
         }
         if ($relative.EndsWith('standalone_recovery.cpp')) {
             $cases.changed_api = $original.Replace('IFileOpenDialog *dialog = nullptr;', 'IFileSaveDialog *dialog = nullptr;')
@@ -1065,6 +1095,7 @@ Write-Output ('RESULT:' + ($results | ConvertTo-Json -Compress))
             expected = {"exact_calls": False, "changed_api": True, "extra_call": True,
                         "extra_same_line": True, "other_file": True}
             self.assertEqual(data, {name: expected for name in (
+                "src/slide_editor/editor.cpp", "src/slide_editor/export.h",
                 "src/recovery/stage_recovery_window.cpp", "src/recovery/standalone_recovery.cpp",
                 "tools/recovery_demo/demo_ui.cpp", "tests/python/test_site_validation.py")})
 
@@ -1504,6 +1535,22 @@ Write-Output ('RESULT:' + ($results | ConvertTo-Json -Depth 4 -Compress))
         with mock.patch.object(validator, "iter_source_files", return_value=[app_target]), \
              mock.patch.object(Path, "read_text", return_value=original):
             self.assertTrue(validator.find_new_throwing_filesystem_calls())
+
+    def test_launch_and_symbol_lookup_must_name_their_folder(self):
+        validator = load_module("shared_annotation_validator", "tests/python/validate_codebase.py")
+        self.assertEqual(validator.find_untrusted_search_path_uses(), [])
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src" / "probe.cpp"
+            source.parent.mkdir()
+            for line, rejected in (
+                ('ShellExecuteW(owner, L"open", L"explorer.exe", args, nullptr, SW_SHOW);', True),
+                ("SymInitialize(process, nullptr, TRUE);", True),
+                ('SetWindowTheme(window, L"Explorer", nullptr);', False),
+                ("SymInitializeW(process, symbolFolder, TRUE);", False),
+            ):
+                source.write_text(line, encoding="utf-8")
+                with self.subTest(line=line):
+                    self.assertEqual(bool(validator.find_untrusted_search_path_uses(Path(folder))), rejected)
 
     def test_text_raster_gate_tracks_shared_main_reader_baseline(self):
         validator = load_module("shared_annotation_validator", "tests/python/validate_codebase.py")

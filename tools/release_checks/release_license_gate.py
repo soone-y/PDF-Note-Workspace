@@ -6,9 +6,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import stat
 import sys
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 REQUIRED_LICENSE_FILES = (
@@ -61,17 +62,6 @@ def validate_release_directory(release_dir: Path, locale: str = "ja") -> list[st
     return errors
 
 
-def zip_entry_for_release_file(
-    zip_file: zipfile.ZipFile, release_dir: Path, relative_path: str, archive_root: str | None = None
-) -> str | None:
-    """Find exactly one ZIP member for a required file below the release root."""
-    expected = PurePosixPath(archive_root or release_dir.name, *PurePosixPath(relative_path).parts).as_posix()
-    names = [name for name in zip_file.namelist() if name.rstrip("/") == expected]
-    if len(names) == 1:
-        return names[0]
-    return None
-
-
 def validate_release_zip(
     release_dir: Path, zip_path: Path, locale: str = "ja", archive_root: str | None = None
 ) -> list[str]:
@@ -81,19 +71,29 @@ def validate_release_zip(
         return [f"release ZIP does not exist or is empty: {zip_path}"]
     try:
         with zipfile.ZipFile(zip_path) as archive:
-            bad_entries = [
-                name for name in archive.namelist()
-                if PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts
-            ]
-            for name in bad_entries:
-                errors.append(f"release ZIP contains an unsafe entry: {name}")
+            members: dict[str, list[zipfile.ZipInfo]] = {}
+            for entry in archive.infolist():
+                name = entry.filename
+                parts = name.removesuffix("/").split("/")
+                if (entry.orig_filename != name or PureWindowsPath(name).drive or "\\" in name
+                        or any(not part.rstrip(" .") or part.endswith((" ", ".")) or ":" in part for part in parts)):
+                    errors.append(f"release ZIP contains an unsafe entry: {name}")
+                    continue
+                members.setdefault(name.removesuffix("/").casefold(), []).append(entry)
             for relative_path in required_license_files(locale):
                 directory_path = release_dir / relative_path
-                if not directory_path.is_file():
+                if directory_path.is_symlink() or not directory_path.is_file() or not directory_path.stat().st_size:
+                    errors.append(f"missing or empty unpacked license file: {relative_path}")
                     continue
-                member = zip_entry_for_release_file(archive, release_dir, relative_path, archive_root)
-                if member is None:
-                    errors.append(f"release ZIP is missing required license file: {relative_path}")
+                expected = f"{archive_root or release_dir.name}/{relative_path}"
+                matches = members.get(expected.casefold(), [])
+                if len(matches) != 1 or matches[0].filename != expected or matches[0].is_dir():
+                    errors.append(f"release ZIP is missing required license file: {relative_path} (expected one exact match)")
+                    continue
+                member = matches[0]
+                mode = member.external_attr >> 16
+                if member.external_attr & 0x10 or (member.create_system == 3 and stat.S_IFMT(mode) not in (0, stat.S_IFREG)):
+                    errors.append(f"release ZIP license is not a regular file: {relative_path}")
                     continue
                 if sha256_bytes(archive.read(member)) != sha256_bytes(directory_path.read_bytes()):
                     errors.append(f"release ZIP license file differs from unpacked release: {relative_path}")
@@ -123,7 +123,9 @@ def validate_release_set(release_set: Path) -> list[str]:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as error:
         return [f"invalid release-set manifest: {manifest_path} ({error})"]
 
-    if locale not in {"ja", "en"}:
+    if not isinstance(components, dict):
+        return ["release-set manifest has invalid components"]
+    if locale not in ("ja", "en"):
         return ["release-set locale must be ja or en"]
     errors: list[str] = []
     if not isinstance(zip_roots, dict):

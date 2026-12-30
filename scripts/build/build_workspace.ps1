@@ -623,6 +623,7 @@ try {
         "-lcomdlg32",
         "-lcomctl32",
         "-luuid",
+        "-lbcrypt",
         "-lmsimg32",
         "-limm32",
         "-ldbghelp"

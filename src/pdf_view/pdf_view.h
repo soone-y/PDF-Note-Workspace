@@ -54,6 +54,7 @@ bool LoadPdfDocument(HWND pdfWnd, const std::wstring& path);
 [[nodiscard]] bool RunPdfWorkerConcurrencyProbe(HWND pdfWnd, const std::wstring& alternatePdf,
                                                std::wstring* outError);
 // Test-only, disposable UI fixture; no source PDF or staged data is saved.
+[[nodiscard]] bool SendPdfTextboxProbeChar(wchar_t ch, std::wstring* trace, std::wstring* error);
 [[nodiscard]] bool RunPdfTextboxReeditFontProbe(HWND owner, std::wstring* trace, std::wstring* outError);
 [[nodiscard]] bool RunPdfLinePlacementProbe(HWND owner, std::wstring* trace, std::wstring* outError);
 [[nodiscard]] bool RunPdfPageRotationProbe(HWND owner, const std::wstring& outputDirectory,

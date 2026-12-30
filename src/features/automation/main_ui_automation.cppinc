@@ -3261,7 +3261,10 @@ static bool RunUiAutomationPdfTextboxUndoRedoScenario(HWND owner, std::wstring* 
     if (GetFocus() != g_hPdfView) {
         return fail(L"Could not focus the PDF textbox for undo/redo automation.");
     }
-    SendMessageW(g_hPdfView, WM_CHAR, L'X', 0);
+    if (!SendPdfTextboxProbeChar(L'X', nullptr, outError)) {
+        EndInlineTextEditing(g_hPdfView, false);
+        return false;
+    }
     if (g_pdf.editText != after || !CanExecutePdfUndoRedoFromFocus(true)) {
         return fail(L"PDF textbox typing did not produce an undoable local edit.");
     }

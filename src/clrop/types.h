@@ -54,11 +54,15 @@ struct Item {
     std::vector<double> quads;                   // marker-text / text-color, 8*N
     std::vector<double> path;                    // marker-free/freehand, [x0,y0,x1,y1,...]
     std::vector<double> dash;                    // line dash
+    std::string unknownFields; // raw members this version does not know, each with a leading comma
 };
 
 struct Page {
     int page = 0;
     std::vector<Item> items;
+    // Raw text of items this version could not read. They are not shown, but
+    // saving writes them back unchanged.
+    std::vector<std::string> unreadableItems;
 };
 
 struct Document {

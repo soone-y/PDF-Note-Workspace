@@ -42,6 +42,8 @@ struct SinkRecord {
 class CollectSink final : public clrop::ItemLoadSink {
 public:
     bool OnClropDocumentVersion(int version, std::wstring&) override { documentVersion = version; return true; }
+    void OnClropItemUnreadable() override { ++unreadable; }
+    int unreadable = 0;
     bool OnClropItem(int page, clrop::Item&& item, std::wstring& err) override {
         (void)err;
         records.push_back(SinkRecord{ page, std::move(item) });
@@ -1264,6 +1266,31 @@ int main() {
             clrop::SerializeClrop(doc,saved,error) && clrop::ParseClropFromJson(saved,reopened,error) &&
             reopened.pages[0].items[0].dash==std::vector<double>({8,4}) && reopened.pages[0].items[0].shapeAngle>3.14,
             "arc keeps dashed line style and reversed direction after save/reload");
+    }
+    {
+        const std::string noDate=R"({"type":"text","id":"nodate","content":"keep me","bbox":[1,2,3,4]})";
+        const std::string future=R"({"type":"hologram","id":"new","depth":{"z":[1,2]}})";
+        const std::string badText=std::string(R"({"type":"text","id":"bad","created":"now","updated":"now","bbox":[1,2,3,4],"content":"a)")+"\xFF"+R"(b"})";
+        const std::string good=R"({"type":"text","id":"ok","created":"now","updated":"now","bbox":[1,2,3,4],"content":"x","layer":{"n":7}})";
+        const auto file=[](const std::string& items){return R"({"version":2,"pdf_id":{"size":1},"pages":[{"page":3,"items":[)"+items+"]}]}";};
+        clrop::Document doc,edited,reopened;std::wstring error;std::string saved;
+        Expect(clrop::ParseClropFromJson(file(noDate+","+good+","+future+","+badText+",null"),doc,error) &&
+            doc.pages[0].items.size()==1 && doc.pages[0].unreadableItems.size()==4 && clrop::HasUnreadableItems(doc),
+            "unreadable items are kept aside instead of being dropped");
+        edited.pages.push_back({3,{doc.pages[0].items[0]}});edited.pages[0].items[0].unknownFields.clear();edited.pages[0].items[0].content=L"edited";
+        clrop::CarryOverUnreadable(doc,&edited);
+        Expect(clrop::SerializeClrop(edited,saved,error) && saved.find(noDate)!=std::string::npos && saved.find(future)!=std::string::npos &&
+            saved.find(badText)!=std::string::npos && saved.find(R"("layer":{"n":7})")!=std::string::npos &&
+            clrop::ParseClropFromJson(saved,reopened,error) && reopened.pages[0].items.size()==1 &&
+            reopened.pages[0].items[0].content==L"edited" && reopened.pages[0].unreadableItems==doc.pages[0].unreadableItems,
+            "replacing the file keeps unreadable items and unknown fields byte for byte");
+        clrop::Document emptied;clrop::CarryOverUnreadable(doc,&emptied);
+        Expect(emptied.pages.size()==1 && emptied.pages[0].page==3 && emptied.pages[0].unreadableItems.size()==4 &&
+            clrop::SerializeClrop(emptied,saved,error) && clrop::ParseClropFromJson(saved,reopened,error) && clrop::HasUnreadableItems(reopened),
+            "deleting every readable annotation still keeps the unreadable ones");
+        CollectSink sink;clrop::PdfId id;
+        Expect(clrop::ParseClropFromJsonToSink(file(future+","+good),&id,sink,error) && sink.records.size()==1 && sink.unreadable==1,
+            "the loader reports how many items it left out");
     }
     RunReadableSerializationTests();
     std::cout << "\nFinal Summary: " << (g_failed == 0 ? "ALL PASSED" : "SOME FAILED") << "\n";

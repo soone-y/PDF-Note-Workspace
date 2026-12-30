@@ -17,6 +17,8 @@ import time
 import uuid
 import threading
 
+from smoke_files import with_smoke_files
+
 u = ct.WinDLL('user32', use_last_error=True)
 if hasattr(u, 'SetProcessDpiAwarenessContext'):
     u.SetProcessDpiAwarenessContext.argtypes = [wt.HANDLE]
@@ -145,7 +147,8 @@ def screenshot(hwnd, destination, *, onscreen=False):
     finally:
         g.SelectObject(dc, old); g.DeleteObject(bitmap); g.DeleteDC(dc); u.ReleaseDC(source_window, source)
 
-def main():
+@with_smoke_files
+def main(files):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from tools.dev.isolated_app_test import protect_entry_point
@@ -200,7 +203,9 @@ def main():
         page = document.new_page(); page.insert_text((72, 90), f'Reader page {index + 1}')
         if index >= 1: page.insert_text((72, 150), 'SearchNeedle')
     document.save(pdf); document.close()
-    binary = output / 'bytes.bin'; binary.write_bytes(bytes(range(256)))
+    binary = output / 'bytes.bin'
+    with files.create(binary) as stream:
+        stream.write(bytes(range(256)))
     originals = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in [md, pdf, binary]}
     evidence = []
     if args.variant == 'standard':
@@ -218,8 +223,8 @@ def main():
     runtime_bin = output.parent / (output.name + '-runtime')
     runtime_bin.mkdir()
     for name in (exe.name, 'pdfium.dll', 'libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll', 'LICENSE.md'):
-        shutil.copyfile(exe.parent / name, runtime_bin / name)
-    shutil.copytree(exe.parent / 'licenses', runtime_bin / 'licenses')
+        files.copy(exe.parent / name, runtime_bin / name)
+    shutil.copytree(exe.parent / 'licenses', runtime_bin / 'licenses', copy_function=files.copy)
     exe = runtime_bin / exe.name
 
     def license_view(hwnd):
@@ -265,7 +270,7 @@ def main():
         startup = subprocess.STARTUPINFO(); startup.dwFlags = subprocess.STARTF_USESHOWWINDOW; startup.wShowWindow = 4
         arguments = [str(executable)] if restore_session else ([str(executable), str(path)] if path else [str(executable), '--folder', str(output)])
         arguments.extend(extra_arguments)
-        process = subprocess.Popen(arguments, cwd=executable.parent, startupinfo=startup)
+        process = files.launch(arguments, cwd=executable.parent, startupinfo=startup)
         hwnd = None
         try:
             wait_for(lambda: find_window(process.pid), 'prototype root')
@@ -667,7 +672,7 @@ def main():
         huge = output / 'sparse-terabyte.bin'
         target = (1 << 39) + 123
         payload = b'\x00' + bytes(range(65, 96))
-        with huge.open('w+b') as file:
+        with files.create(huge) as file:
             returned = wt.DWORD()
             require(kernel.DeviceIoControl(wt.HANDLE(msvcrt.get_osfhandle(file.fileno())), 0x900C4,
                     None, 0, None, 0, ct.byref(returned), None), 'mark owned fixture sparse before extending')
@@ -764,7 +769,8 @@ def main():
         run(huge, exact_binary)
         # A single long text line used to lose up to 64 KiB at every range start.
         long_line = output / 'single-long-line.txt'
-        long_line.write_bytes(b'x' * 100000 + b'EXACT_TEXT_RANGE' + b'y' * 100000)
+        with files.create(long_line) as stream:
+            stream.write(b'x' * 100000 + b'EXACT_TEXT_RANGE' + b'y' * 100000)
         digest = hashlib.sha256(long_line.read_bytes()).hexdigest()
         def text_range(hwnd):
             editor = u.GetDlgItem(hwnd, 104)
@@ -1414,7 +1420,7 @@ def main():
 
     def drag_transfer(hwnd):
         startup = subprocess.STARTUPINFO(); startup.dwFlags = subprocess.STARTF_USESHOWWINDOW; startup.wShowWindow = 4
-        recipient = subprocess.Popen([str(exe), str(binary)], cwd=exe.parent, startupinfo=startup)
+        recipient = files.launch([str(exe), str(binary)], cwd=exe.parent, startupinfo=startup)
         target = None
         try:
             wait_for(lambda: find_window(recipient.pid), 'transfer recipient')
@@ -2108,7 +2114,7 @@ def main():
     incomplete_bin = output / 'missing-license-bin'
     incomplete_bin.mkdir()
     for name in (exe.name, 'pdfium.dll', 'libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll'):
-        shutil.copyfile(exe.parent / name, incomplete_bin / name)
+        files.copy(exe.parent / name, incomplete_bin / name)
     run(md, license_missing, incomplete_bin / exe.name)
     session_name = 'readonly_setup.json' if args.variant == 'standard' else 'reader_next_setup.json'
     other_name = 'reader_next_setup.json' if args.variant == 'standard' else 'readonly_setup.json'

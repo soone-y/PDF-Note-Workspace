@@ -12,19 +12,8 @@
 static constexpr size_t kDirectoryHierarchyMaxLines = 600;
 static constexpr int kDirectoryHierarchyMaxDepth = 6;
 
-static bool StartsWithInsensitive(const std::wstring& text, const std::wstring& prefix) {
-    if (text.size() < prefix.size()) return false;
-    for (size_t i = 0; i < prefix.size(); ++i) {
-        if (towlower(text[i]) != towlower(prefix[i])) return false;
-    }
-    return true;
-}
-
 bool IsPotentialNetworkPath(const std::filesystem::path& path) {
-    std::wstring s = path.native();
-    if (StartsWithInsensitive(s, L"\\\\?\\UNC\\")) return true;
-    if (StartsWithInsensitive(s, L"\\\\") && !StartsWithInsensitive(s, L"\\\\?\\")) return true;
-    return false;
+    return IsUncPath(path);
 }
 
 bool IsClropFilePath(const std::filesystem::path& path) {

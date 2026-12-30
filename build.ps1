@@ -132,6 +132,20 @@ if ($AllLocales) {
     exit 0
 }
 
+# 開発環境の増分検証。検査ランナーと公開前検査では Lean を必須とする。
+$leanRoot = Join-Path $PSScriptRoot "tests/lean"
+if (-not $Clean -and -not $HardClean -and (Test-Path -LiteralPath (Join-Path $leanRoot "lean-toolchain"))) {
+    if (Get-Command lake -CommandType Application -ErrorAction SilentlyContinue) {
+        Push-Location -LiteralPath $leanRoot
+        try {
+            & lake build PdfNote
+            if ($LASTEXITCODE -ne 0) { throw "Lean の証明検査に失敗しました。" }
+        } finally { Pop-Location }
+    } else {
+        Write-Warning "Lake がないためビルド時の証明検査を省略しました。tests/lean/README.md を参照してください。"
+    }
+}
+
 $workspaceBuildScript = Join-Path $PSScriptRoot "scripts/build/build_workspace.ps1"
 $readOnlyViewerBuildScript = Join-Path $PSScriptRoot "scripts/build/build_readonly_viewer.ps1"
 $buildSourcesManifest = Join-Path $PSScriptRoot "scripts/build/build_sources.json"

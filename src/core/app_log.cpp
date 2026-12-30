@@ -162,8 +162,18 @@ LONG WINAPI CrashLogFilter(EXCEPTION_POINTERS* ep) {
     constexpr ULONG kStackDepth = static_cast<ULONG>(sizeof(stack) / sizeof(stack[0]));
     ULONG frames = CaptureStackBackTrace(0, kStackDepth, stack, nullptr);
     HANDLE process = GetCurrentProcess();
-    SymSetOptions(SYMOPT_LOAD_LINES);
-    if (SymInitialize(process, nullptr, TRUE)) {
+    // Look for symbols only beside the executable. Without a path, DbgHelp
+    // follows _NT_SYMBOL_PATH and paths recorded in loaded modules, which may
+    // name a symbol server or a network share.
+    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_IGNORE_NT_SYMPATH | SYMOPT_IGNORE_CVREC |
+                  SYMOPT_DISABLE_SYMSRV_AUTODETECT | SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_NO_PROMPTS);
+    static wchar_t symbolFolder[32768]; // static: the stack may be exhausted here
+    const DWORD symbolCapacity = static_cast<DWORD>(std::size(symbolFolder));
+    const DWORD symbolLength = GetModuleFileNameW(nullptr, symbolFolder, symbolCapacity);
+    wchar_t* const symbolName =
+        symbolLength > 0 && symbolLength < symbolCapacity ? wcsrchr(symbolFolder, L'\\') : nullptr;
+    if (symbolName) *symbolName = L'\0';
+    if (symbolName && SymInitializeW(process, symbolFolder, TRUE)) {
         for (ULONG i = 0; i < frames; ++i) {
             AppendSymbol(oss, process, reinterpret_cast<DWORD64>(stack[i]));
         }

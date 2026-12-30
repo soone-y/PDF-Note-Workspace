@@ -217,6 +217,34 @@ int main(int argc, char** argv) {
         Require(crashed.Load(root) == Result::Recovered && crashed.text() == L"unsaved draft", "recover after crash");
         Require(crashed.Save(crashed.text()) == Result::Ok, "integrate recovered draft");
         Require(Read(path.parent_path() / L"backups" / L"workspace_memo.txt") == initial, "previous original backed up");
+        {
+            const auto trimRoot = root / L"trim";
+            fs::create_directories(trimRoot);
+            Document many;
+            Require(many.Load(trimRoot) == Result::Ok && many.Save(L"start") == Result::Ok, "trim fixture");
+            const auto dir = workspace_memo::MemoPath(trimRoot).parent_path() / L"backups";
+            fs::create_directories(dir);
+            const auto now = fs::file_time_type::clock::now();
+            for (int day = 1; day <= 3; ++day) for (int i = 0; i < 10; ++i) {
+                const auto old = dir / (L"workspace_memo.txt.dup.old." + std::to_wstring(day) + L"." + std::to_wstring(i));
+                Write(old, "old");
+                fs::last_write_time(old, now - std::chrono::hours(24 * day * 10) - std::chrono::seconds(i));
+            }
+            const auto draft = dir / L"workspace_memo.conflict.txt";
+            Write(draft, "draft");
+            fs::last_write_time(draft, now - std::chrono::hours(24 * 900));
+            for (int i = 0; i < 25; ++i)
+                Require(many.Save(L"revision " + std::to_wstring(i)) == Result::Ok, "trim save");
+            int recent = 0, old = 0;
+            for (const auto& entry : fs::directory_iterator(dir)) {
+                const auto name = entry.path().filename().wstring();
+                if (name.find(L".old.") != std::wstring::npos) ++old;
+                else if (name != L"workspace_memo.conflict.txt") ++recent;
+            }
+            Require(fs::exists(draft), "conflict draft is never trimmed");
+            Require(old == 3, "one backup of each old day is kept");
+            Require(recent >= 20 && recent <= 22, "recent backups are bounded");
+        }
         Write(path, "external\nversion");
         Require(crashed.Checkpoint(L"local draft") == Result::Ok, "local edited after external change");
         Require(crashed.Save(L"local draft") == Result::Conflict && Read(path) == "external\nversion", "external conflict no overwrite");

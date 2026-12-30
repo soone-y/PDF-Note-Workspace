@@ -4,6 +4,7 @@
 // unit. The opt-in UI automation probes of the worker and the initial
 // viewport live here too because they exercise this unit's private state.
 #include "pdf_view/pdf_view_internal.h"
+#include "pdf_view/page_paint.h"
 
 #include "core/workspace_layout.h"
 #include "core/ui_automation_build.h"

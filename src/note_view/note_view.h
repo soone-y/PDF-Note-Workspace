@@ -169,6 +169,8 @@ bool CaptureCurrentNoteTextCoreForStorage(const std::wstring& expectedPath,
                                           note::SnapshotIdentity* outIdentity,
                                           std::wstring* outError);
 text_encoding::Encoding CurrentNoteStorageEncoding();
+// Editor text with the line endings and characters of the loaded file.
+std::wstring CurrentNoteStorageText(std::wstring_view editorText);
 void FocusNoteEditForNormalMode();
 // Observation-only text, shared with the three status-assist input rows.
 [[nodiscard]] std::wstring CaptureNoteInputStatusText();

@@ -24,7 +24,8 @@ template <class Jobs>
         }
         const double distance = std::isfinite(jobs[i].distance) && jobs[i].distance >= 0.0
             ? jobs[i].distance : std::numeric_limits<double>::infinity();
-        if (!nearestVisible || distance < nearestDistance) {
+        const bool preferFirst = nearestVisible && jobs[i].firstFrame != jobs[*nearestVisible].firstFrame;
+        if (!nearestVisible || (preferFirst ? jobs[i].firstFrame : distance < nearestDistance)) {
             nearestVisible = i;
             nearestDistance = distance;
         }

@@ -293,7 +293,7 @@ static bool OpenSettingsAssetDirectory(HWND owner, const SettingsAssetEntry& ent
     bool isReparsePoint = false;
     if (!TryIsReparsePointNoFollow(entry.path, isReparsePoint) || isReparsePoint) return false;
     const std::wstring parameters = L"\"" + entry.path.wstring() + L"\"";
-    const HINSTANCE opened = ShellExecuteW(owner, L"open", L"explorer.exe", parameters.c_str(),
+    const HINSTANCE opened = ShellExecuteW(owner, L"open", WindowsExplorerPath().c_str(), parameters.c_str(),
                                             nullptr, SW_SHOWNORMAL);
     return reinterpret_cast<INT_PTR>(opened) > 32;
 }

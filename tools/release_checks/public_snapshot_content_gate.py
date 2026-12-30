@@ -110,7 +110,15 @@ def normalized_path(path: PurePosixPath) -> str:
     return path.as_posix().strip("/")
 
 
+def is_local_lean_path(relative: PurePosixPath) -> bool:
+    # Keep the shared proofs and Lake project files in the public source tree.
+    return (relative.parts[:3] == ("tests", "lean", ".lake")
+            or relative.parts == ("tests", "lean", "Scratch.lean"))
+
+
 def path_is_forbidden(relative: PurePosixPath) -> bool:
+    if is_local_lean_path(relative):
+        return True
     value = normalized_path(relative).lower()
     return any(value == prefix or value.startswith(prefix + "/") for prefix in FORBIDDEN_PATH_PREFIXES)
 

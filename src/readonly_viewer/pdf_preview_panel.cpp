@@ -77,7 +77,6 @@ constexpr int kContinuousPageGapPx = 24;
 constexpr int kWheelScrollStepPx = 96;
 constexpr int kKeyScrollStepPx = 72;
 constexpr unsigned long long kMaxSetupJsonBytes = 256ull * 1024ull;
-constexpr unsigned long long kMaxReadonlySettingsJsonBytes = 64ull * 1024ull;
 // ReadOnlyViewerWndProc timers:
 //   0x7101 kFileWatchTimerId
 //   0x7102 kTextSelectionAutoScrollTimerId
@@ -301,7 +300,6 @@ struct ViewerState {
 };
 
 ViewerState g_state;
-bool g_useNativeFileDialogs = false;
 
 void ClearPendingPdfResizeAnchor() {
     g_state.resizeAnchor = {};
@@ -428,73 +426,6 @@ COLORREF HexToColor(const std::string& s, COLORREF fallback = RGB(255, 230, 180)
         }
     }
     return fallback;
-}
-
-bool TryParseHexColorW(const std::wstring& value, COLORREF& out) {
-    if (value.size() != 7 || value[0] != L'#') return false;
-    auto hex = [](wchar_t ch) -> int {
-        if (ch >= L'0' && ch <= L'9') return static_cast<int>(ch - L'0');
-        if (ch >= L'a' && ch <= L'f') return 10 + static_cast<int>(ch - L'a');
-        if (ch >= L'A' && ch <= L'F') return 10 + static_cast<int>(ch - L'A');
-        return -1;
-    };
-    const int r1 = hex(value[1]), r2 = hex(value[2]);
-    const int g1 = hex(value[3]), g2 = hex(value[4]);
-    const int b1 = hex(value[5]), b2 = hex(value[6]);
-    if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return false;
-    out = RGB(r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2);
-    return true;
-}
-
-void ApplyInlineThemePair(ThemeColors& theme, const std::wstring& key, COLORREF value) {
-    if (key == L"windowBg") theme.windowBg = value;
-    else if (key == L"windowText") theme.windowText = value;
-    else if (key == L"panelBg") theme.panelBg = value;
-    else if (key == L"panelText") theme.panelText = value;
-    else if (key == L"menuBg") theme.menuBg = value;
-    else if (key == L"menuText") theme.menuText = value;
-    else if (key == L"menuSelBg") theme.menuSelBg = value;
-    else if (key == L"menuSelText") theme.menuSelText = value;
-    else if (key == L"toolbarBg") theme.toolbarBg = value;
-    else if (key == L"toolbarText") theme.toolbarText = value;
-    else if (key == L"buttonBg") theme.buttonBg = value;
-    else if (key == L"buttonText") theme.buttonText = value;
-    else if (key == L"buttonBorder") theme.buttonBorder = value;
-    else if (key == L"buttonHot") theme.buttonHot = value;
-    else if (key == L"buttonPressed") theme.buttonPressed = value;
-    else if (key == L"splitterBg") theme.splitterBg = value;
-    else if (key == L"splitterLine") theme.splitterLine = value;
-    else if (key == L"pdfBg") theme.pdfBg = value;
-    else if (key == L"pdfPageBg") theme.pdfPageBg = value;
-    else if (key == L"noteBg") theme.noteBg = value;
-    else if (key == L"noteText") theme.noteText = value;
-    else if (key == L"selectionBg") theme.selectionBg = value;
-    else if (key == L"selectionText") theme.selectionText = value;
-    else if (key == L"accent") theme.accent = value;
-}
-
-bool ApplyInlineThemeSpec(ThemeColors& base, const std::wstring& spec) {
-    if (spec.empty()) return false;
-    bool applied = false;
-    size_t start = 0;
-    while (start < spec.size()) {
-        size_t end = spec.find_first_of(L";,", start);
-        if (end == std::wstring::npos) end = spec.size();
-        std::wstring token = spec.substr(start, end - start);
-        size_t eq = token.find(L'=');
-        if (eq != std::wstring::npos) {
-            std::wstring key = token.substr(0, eq);
-            std::wstring valueText = token.substr(eq + 1);
-            COLORREF color{};
-            if (TryParseHexColorW(valueText, color)) {
-                ApplyInlineThemePair(base, key, color);
-                applied = true;
-            }
-        }
-        start = end + 1;
-    }
-    if (applied) base.name = L"inline";
-    return applied;
 }
 
 std::wstring FormatZoomArg(double value) {
@@ -636,48 +567,6 @@ std::optional<std::string> ParseJsonStringFieldLocal(const std::string& json, co
     return std::nullopt;
 }
 
-std::optional<bool> ParseJsonBoolFieldLocal(const std::string& json, const std::string& key) {
-    const std::string quotedKey = "\"" + key + "\"";
-    size_t pos = json.find(quotedKey);
-    if (pos == std::string::npos) return std::nullopt;
-    pos += quotedKey.size();
-    while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) ++pos;
-    if (pos >= json.size() || json[pos] != ':') return std::nullopt;
-    ++pos;
-    while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) ++pos;
-    if (json.compare(pos, 4, "true") == 0) return true;
-    if (json.compare(pos, 5, "false") == 0) return false;
-    return std::nullopt;
-}
-
-std::filesystem::path ReadonlyViewerSettingsPath() {
-    const std::filesystem::path exePath(CurrentExePath());
-    const std::filesystem::path exeDir = exePath.parent_path();
-    if (exeDir.empty()) return {};
-    return exeDir / L"readonly_viewer_settings.json";
-}
-
-void LoadReadonlyViewerSettings() {
-    const std::filesystem::path path = ReadonlyViewerSettingsPath();
-    if (path.empty() || !FileExistsRegular(path.wstring())) {
-        g_useNativeFileDialogs = false;
-        return;
-    }
-    std::vector<unsigned char> bytes;
-    if (!ReadFileBytesSharedLimited(path.wstring(), kMaxReadonlySettingsJsonBytes, bytes)) return;
-    std::string json(bytes.begin(), bytes.end());
-    const unsigned char bom[] = {0xEF, 0xBB, 0xBF};
-    if (json.size() >= 3 &&
-        static_cast<unsigned char>(json[0]) == bom[0] &&
-        static_cast<unsigned char>(json[1]) == bom[1] &&
-        static_cast<unsigned char>(json[2]) == bom[2]) {
-        json.erase(0, 3);
-    }
-    if (auto enabled = ParseJsonBoolFieldLocal(json, "useNativeFileDialogs")) {
-        g_useNativeFileDialogs = *enabled;
-    }
-}
-
 std::optional<std::filesystem::path> ReadSetupWorkspaceRootForOpenDialog(
     const std::filesystem::path& exeDir) {
     const std::filesystem::path canonicalSetup = exeDir / L"pdf_note_workspace_setup.json";
@@ -701,7 +590,7 @@ std::optional<std::filesystem::path> ReadSetupWorkspaceRootForOpenDialog(
     auto rootValue = ParseJsonStringFieldLocal(json, "workspaceRoot");
     if (!rootValue || rootValue->empty()) return std::nullopt;
     std::filesystem::path root = Utf8ToWideLocal(*rootValue);
-    if (root.empty()) return std::nullopt;
+    if (root.empty() || HasNetworkOrDevicePrefix(root.native())) return std::nullopt;
     if (root.is_relative()) root = exeDir / root;
     if (!DirectoryExists(root)) return std::nullopt;
     return root;
@@ -844,7 +733,7 @@ std::optional<std::wstring> PromptLocalOpenPath(HWND owner) {
         state.result = state.result.substr(1, state.result.size() - 2);
     }
     if (state.result.empty()) return std::nullopt;
-    if (state.result.rfind(L"\\\\", 0) == 0) {
+    if (HasNetworkOrDevicePrefix(state.result)) {
         g_state.status = localization::Text(L"readonly.pdf.path.network_device");
         if (owner) InvalidateRect(owner, nullptr, FALSE);
         return std::nullopt;
@@ -930,7 +819,7 @@ std::optional<std::wstring> PromptNativeOpenPath(HWND owner) {
     dialog->Release();
     if (!result || result->empty()) return std::nullopt;
 
-    if (result->rfind(L"\\\\", 0) == 0) {
+    if (HasNetworkOrDevicePrefix(*result)) {
         g_state.status = localization::Text(L"readonly.pdf.path.network_device");
         if (owner) InvalidateRect(owner, nullptr, FALSE);
         return std::nullopt;
@@ -2453,7 +2342,7 @@ void DrawPolylineAlpha(HDC hdc, const std::vector<POINT>& pts, int penWidth, COL
     if (alpha >= 250) {
         HPEN pen = CreatePen(PS_SOLID, penWidth, color);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
-        Polyline(hdc, pts.data(), static_cast<int>(pts.size()));
+        gdi_polyline::Draw(hdc, pts.data(), pts.size());
         SelectObject(hdc, oldPen);
         DeleteObject(pen);
         return;
@@ -2492,7 +2381,7 @@ void DrawPolylineAlpha(HDC hdc, const std::vector<POINT>& pts, int penWidth, COL
     }
     HPEN pen = CreatePen(PS_SOLID, penWidth, color);
     HGDIOBJ oldPen = SelectObject(mem, pen);
-    Polyline(mem, localPts.data(), static_cast<int>(localPts.size()));
+    gdi_polyline::Draw(mem, localPts.data(), localPts.size());
     SelectObject(mem, oldPen);
     DeleteObject(pen);
 
@@ -3152,37 +3041,6 @@ RECT ItemBoundsClient(const clrop::Item& item, const RECT& pageRect, double page
         InflateRect(&r, 4, 4);
     }
     return r;
-}
-
-void DrawArrowHead(HDC hdc, POINT p1, POINT p2, int sizePx, bool doubleHead) {
-    const double dx = static_cast<double>(p2.x - p1.x);
-    const double dy = static_cast<double>(p2.y - p1.y);
-    const double len = std::sqrt(dx * dx + dy * dy);
-    if (len <= 0.1) return;
-    const double ux = dx / len;
-    const double uy = dy / len;
-    const double px = -uy;
-    const double py = ux;
-    POINT pts[3] = {
-        p2,
-        { static_cast<LONG>(std::lround(p2.x - ux * sizePx + px * sizePx * 0.45)),
-          static_cast<LONG>(std::lround(p2.y - uy * sizePx + py * sizePx * 0.45)) },
-        { static_cast<LONG>(std::lround(p2.x - ux * sizePx - px * sizePx * 0.45)),
-          static_cast<LONG>(std::lround(p2.y - uy * sizePx - py * sizePx * 0.45)) },
-    };
-    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    Polyline(hdc, pts, 3);
-    if (doubleHead) {
-        POINT startPts[3] = {
-            p1,
-            { static_cast<LONG>(std::lround(p1.x + ux * sizePx + px * sizePx * 0.45)),
-              static_cast<LONG>(std::lround(p1.y + uy * sizePx + py * sizePx * 0.45)) },
-            { static_cast<LONG>(std::lround(p1.x + ux * sizePx - px * sizePx * 0.45)),
-              static_cast<LONG>(std::lround(p1.y + uy * sizePx - py * sizePx * 0.45)) },
-        };
-        Polyline(hdc, startPts, 3);
-    }
-    SelectObject(hdc, oldBrush);
 }
 
 void TintRenderedTextRect(HDC hdc, const RECT& rect, COLORREF color,
@@ -4060,15 +3918,8 @@ void OpenInputPath(HWND hwnd, const std::wstring& path) {
     OpenPdfInViewer(hwnd, abs);
 }
 
-std::optional<std::wstring> PromptOpenPath(HWND owner) {
-    if (g_useNativeFileDialogs) {
-        return PromptNativeOpenPath(owner);
-    }
-    return PromptLocalOpenPath(owner);
-}
-
 void OpenFileDialog(HWND hwnd) {
-    auto path = PromptOpenPath(hwnd);
+    auto path = PromptLocalOpenPath(hwnd);
     if (path && !path->empty()) {
         OpenInputPath(hwnd, *path);
     }

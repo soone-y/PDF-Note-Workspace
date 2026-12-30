@@ -184,7 +184,7 @@ bool LaunchReadOnlyViewerForFolder(HWND owner, const std::wstring& folderPath) {
     std::error_code ec;
     const std::filesystem::path folder = CanonicalOrSelf(std::filesystem::path(folderPath));
     if (folder.empty() || !std::filesystem::is_directory(folder, ec) || ec ||
-        folder.wstring().rfind(L"\\\\", 0) == 0) {
+        HasNetworkOrDevicePrefix(folder.wstring())) {
         ShowSoftNotice(owner,
                        localization::Text(L"main.ui.6537951f6941").c_str(),
                        SoftNoticeKind::Warning);

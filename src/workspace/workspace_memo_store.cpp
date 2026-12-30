@@ -1,6 +1,7 @@
 #include "workspace/workspace_memo_store.h"
 #include "core/atomic_write.h"
 #include "diagnostics/normal_operations.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <vector>
@@ -165,6 +166,49 @@ std::string Record(const std::string& base, bool exists, const std::string& draf
     std::memcpy(info->FileName, name.data(), info->FileNameLength);
     return SetFileInformationByHandle(file, FileRenameInfo, info, static_cast<DWORD>(size)) != FALSE;
 }
+
+// Each save sets the previous file aside. Keep the recent ones and the last one
+// of each day; archived conflict drafts (another name) are never removed.
+constexpr size_t kRecentBackups = 20;
+constexpr size_t kDailyBackups = 60;
+
+void TrimBackups(const std::filesystem::path& dir) noexcept {
+    try {
+        struct Backup { std::filesystem::path path; ULONGLONG time; };
+        std::vector<Backup> backups;
+        WIN32_FIND_DATAW item{};
+        const HANDLE search = FindFirstFileW(
+            ToExtendedWin32PathIfAbsoluteLocal(dir / L"workspace_memo.txt*").c_str(), &item);
+        if (search == INVALID_HANDLE_VALUE) return;
+        do {
+            const std::wstring name = item.cFileName;
+            if ((item.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+                (name != L"workspace_memo.txt" && name.rfind(L"workspace_memo.txt.dup.", 0) != 0)) continue;
+            backups.push_back({dir / name, (static_cast<ULONGLONG>(item.ftLastWriteTime.dwHighDateTime) << 32) |
+                                               item.ftLastWriteTime.dwLowDateTime});
+        } while (FindNextFileW(search, &item));
+        const bool listed = GetLastError() == ERROR_NO_MORE_FILES;
+        FindClose(search);
+        if (!listed || backups.size() <= kRecentBackups) return;
+        std::sort(backups.begin(), backups.end(), [](const Backup& a, const Backup& b) {
+            return a.time != b.time ? a.time > b.time : a.path.native() > b.path.native();
+        });
+        constexpr ULONGLONG kTicksPerDay = 24ull * 60 * 60 * 10'000'000;
+        ULONGLONG lastDay = backups[kRecentBackups - 1].time / kTicksPerDay;
+        size_t daily = 0;
+        for (size_t i = kRecentBackups; i < backups.size(); ++i) {
+            const ULONGLONG day = backups[i].time / kTicksPerDay;
+            if (day != lastDay && daily < kDailyBackups) {
+                lastDay = day;
+                ++daily;
+                continue;
+            }
+            DeleteFileW(ToExtendedWin32PathIfAbsoluteLocal(backups[i].path).c_str());
+        }
+    } catch (...) {
+        // Cleanup only; the memo itself is already saved.
+    }
+}
 }
 
 std::filesystem::path MemoPath(const std::filesystem::path& root) {
@@ -272,7 +316,10 @@ Result Document::Save(const std::wstring& text) {
     if (WMEMO_FAIL(AfterInstall)) return Result::IoError;
     baseline_ = bytes; exists_ = true; text_ = text;
     const bool settled = SettleRecovery(path_, bytes, true, text);
-    if (settled) observation.Success();
+    if (settled) {
+        observation.Success();
+        if (!backup.empty()) TrimBackups(backup.parent_path());
+    }
     return settled ? Result::Ok : Result::IoError;
 }
 

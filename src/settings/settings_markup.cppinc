@@ -276,8 +276,8 @@ static LRESULT CALLBACK MarkupSettingsProc(HWND hWnd, UINT msg, WPARAM wParam, L
         double headingPt = notePt * 1.35;
         std::wstring headingDefault = FormatPtLabel(headingPt);
         std::wstring markDefault = FormatPtLabel(notePt);
-        std::wstring headingDefaultLabel = L"初期: " + headingDefault;
-        std::wstring markDefaultLabel = L"初期: " + markDefault;
+        std::wstring headingDefaultLabel = localization::Text(L"settings.markup.default_prefix") + headingDefault;
+        std::wstring markDefaultLabel = localization::Text(L"settings.markup.default_prefix") + markDefault;
 
         HWND contentParent = ctx->scrollPanel ? ctx->scrollPanel : hWnd;
         auto addLabel = [&](const std::wstring& text) -> HWND {

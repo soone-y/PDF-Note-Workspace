@@ -526,6 +526,10 @@ struct RenameResult {
     DWORD protectionError = ERROR_SUCCESS;
     bool moved = false;
 };
+// Never replaces an existing destination: std::filesystem::rename would, so a
+// file created after the caller's existence check would be lost. Callers rely
+// on this to undo an interrupted move without destroying anything.
+// Modelled in tests/lean/PdfNote/MoveRecovery.lean.
 [[nodiscard]] inline RenameResult Rename(const std::filesystem::path& from, const std::filesystem::path& to) {
     RenameResult result;
     Mutation mutation(from, to, true);
@@ -534,7 +538,11 @@ struct RenameResult {
         return result;
     }
     std::error_code ec;
-    std::filesystem::rename(from, to, ec);
+    if (!MoveFileExW(ToExtendedWin32PathIfAbsoluteLocal(from).c_str(),
+                     ToExtendedWin32PathIfAbsoluteLocal(to).c_str(),
+                     MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
+        ec.assign(static_cast<int>(GetLastError()), std::system_category());
+    }
     result.operationError = ec;
     result.moved = !ec;
     (void)mutation.Finish(result.moved, &result.protectionError);

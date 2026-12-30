@@ -179,5 +179,51 @@ bool RunPdfTextBoxFontShortcutProbe(HWND owner, std::wstring* trace, std::wstrin
         if (error) *error = L"Ctrl+Alt+Plus/Minus did not target the visible text box or report its state.";
         return false;
     }
+    // Exercise the PDF window with a pending typed character and a selection.
+    for (int rotation = 0; rotation < 4; ++rotation) {
+        BeginTextEdit(g_hPdfView, 0, 160, 200, 80, 30, L"Edit", g_textFontName, 12, rotation);
+        if (!setModifiers(false, false, false)) return false;
+        if (!SendPdfTextboxProbeChar(L'X', trace, error)) return false;
+        g_pdf.editSelStart = g_pdf.editSelAnchor = 1;
+        g_pdf.editSelEnd = g_pdf.editCaret = 3;
+        const double x = g_pdf.editX1, y = g_pdf.editY1;
+        const auto at = [&](double dx, double dy) {
+            return g_pdf.editingText && GetFocus() == g_hPdfView && g_pdf.editText == L"EditX" &&
+                g_pdf.editSelStart == 1 && g_pdf.editSelEnd == 3 && g_pdf.editCaret == 3 &&
+                std::abs(g_pdf.editX1 - x - dx) < 0.001 && std::abs(g_pdf.editY1 - y - dy) < 0.001;
+        };
+        const auto move = [&](UINT key, bool fast, bool repeat) {
+            if (!setModifiers(true, false, fast)) return false;
+            SendMessageW(g_hPdfView, WM_KEYDOWN, key, 1);
+            if (repeat) SendMessageW(g_hPdfView, WM_KEYDOWN, key, 0x40000001);
+            SendMessageW(g_hPdfView, WM_KEYUP, key, 0);
+            return setModifiers(false, false, false);
+        };
+        if (!move('H', false, true) || !at(-2, 0) || !UndoTextEdit(g_hPdfView) || !at(0, 0) ||
+            !RedoTextEdit(g_hPdfView) || !at(-2, 0) || !move('L', true, false) || !at(3, 0) ||
+            !move('J', false, false) || !at(3, -1) || !move('K', true, false) || !at(3, 4) ||
+            !UndoTextEdit(g_hPdfView) || !at(3, -1)) {
+            if (error) *error = L"PDF text box movement or history failed at rotation " + std::to_wstring(rotation);
+            return false;
+        }
+        g_pdf.imeComposing = true;
+        const bool imeStayed = move('L', false, false) && at(3, -1);
+        g_pdf.imeComposing = false;
+        if (!imeStayed || !RedoTextEdit(g_hPdfView) || !at(3, 4)) {
+            if (error) *error = L"IME navigation moved the PDF box or discarded redo.";
+            return false;
+        }
+        CommitTextEditing(g_hPdfView, false);
+        if (rotation == 0) {
+            BeginTextEdit(g_hPdfView, 0, 2, 200, 80, 30, L"Edge", g_textFontName, 12);
+            if (!move('H', true, false) || !move('H', false, false) || g_pdf.editX1 != 0 ||
+                !UndoTextEdit(g_hPdfView) || g_pdf.editX1 != 2 || CanExecutePdfUndoRedoFromFocus(true)) {
+                if (error) *error = L"PDF box did not stop cleanly at the page edge.";
+                return false;
+            }
+            CommitTextEditing(g_hPdfView, false);
+        }
+    }
+    if (trace) *trace += L"pdf_textbox_move:completed rotations=4\n";
     return true;
 }

@@ -1,0 +1,109 @@
+diff --git a/sw/source/writerfilter/dmapper/DomainMapper.cxx b/sw/source/writerfilter/dmapper/DomainMapper.cxx
+--- a/sw/source/writerfilter/dmapper/DomainMapper.cxx
++++ b/sw/source/writerfilter/dmapper/DomainMapper.cxx
+@@ -2069,14 +2069,27 @@
+         rContext->Insert( PROP_PARA_ORPHANS, aVal );
+     }
+     break;  // sprmPFWidowControl
++    case NS_ooxml::LN_CT_PPrBase_kinsoku:
++        if (IsOOXMLImport())
++            rContext->Insert(PROP_PARA_IS_FORBIDDEN_RULES, uno::Any(nIntValue != 0));
++        break;
+     case NS_ooxml::LN_CT_PPrBase_overflowPunct:
+-        rContext->Insert(PROP_PARA_IS_HANGING_PUNCTUATION, uno::Any( nIntValue == 0 ));
++        rContext->Insert(PROP_PARA_IS_HANGING_PUNCTUATION,
++                         uno::Any(IsOOXMLImport() ? nIntValue != 0 : nIntValue == 0));
+         break;
+     case NS_ooxml::LN_CT_PPrBase_topLinePunct:
+         break;
+     case NS_ooxml::LN_CT_PPrBase_autoSpaceDE:
+-        break;
+     case NS_ooxml::LN_CT_PPrBase_autoSpaceDN:
++        if (IsOOXMLImport())
++        {
++            if (nSprmId == NS_ooxml::LN_CT_PPrBase_autoSpaceDE)
++                rContext->m_bAutoSpaceDE = nIntValue != 0;
++            else
++                rContext->m_bAutoSpaceDN = nIntValue != 0;
++            rContext->Insert(PROP_PARA_IS_CHARACTER_DISTANCE,
++                             uno::Any(rContext->m_bAutoSpaceDE || rContext->m_bAutoSpaceDN));
++        }
+         break;
+     case NS_ooxml::LN_CT_PPrBase_textAlignment:
+         {
+diff --git a/sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx b/sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx
+--- a/sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx
++++ b/sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx
+@@ -3180,6 +3180,34 @@
+                                 assert(pParaContext->isSet(eId) && "where is fallback margin?");
+                                 xParaProps->setPropertyValue(getPropertyName(eId),
+                                     pParaContext->getProperty(eId)->second);
++                            }
++                        }
++
++                        // Word can use the opening run's CJK size for
++                        // hangingChars, while leftChars uses the paragraph size.
++                        // Only correct the unit if the physical indent confirms it.
++                        if (bFirstChSet && stFirstCh.First < 0 && IsOOXMLImport())
++                        {
++                            auto oFirst = pParaContext->getProperty(PROP_PARA_FIRST_LINE_INDENT);
++                            sal_Int32 nFirst = 0;
++                            float fPara = 0;
++                            if (oFirst && (oFirst->second >>= nFirst) && nFirst != 0
++                                && (xParaProps->getPropertyValue(u"CharHeightAsian"_ustr) >>= fPara)
++                                && fPara > 0)
++                            {
++                                auto xStart = xTextRange->getText()->createTextCursorByRange(
++                                    xTextRange->getStart());
++                                if (xStart.is() && xStart->goRight(1, true))
++                                {
++                                    uno::Reference<beans::XPropertySet> xRun(xStart, uno::UNO_QUERY);
++                                    float fRun = 0;
++                                    if (xRun.is()
++                                        && (xRun->getPropertyValue(u"CharHeightAsian"_ustr) >>= fRun)
++                                        && fRun > 0 && fRun != fPara
++                                        && std::abs(stFirstCh.First * fRun * 2540.0 / 72.0
++                                                    - nFirst) <= 1.0)
++                                        stFirstCh.First *= fRun / fPara;
++                                }
+                             }
+                         }
+
+diff --git a/sw/source/writerfilter/dmapper/PropertyIds.cxx b/sw/source/writerfilter/dmapper/PropertyIds.cxx
+--- a/sw/source/writerfilter/dmapper/PropertyIds.cxx
++++ b/sw/source/writerfilter/dmapper/PropertyIds.cxx
+@@ -109,6 +109,8 @@
+         { PROP_PARA_HYPHENATION_KEEP_TYPE, u"ParaHyphenationKeepType"_ustr},
+         { PROP_PARA_HYPHENATION_KEEP_LINE, u"ParaHyphenationKeepLine"_ustr},
+         { PROP_PARA_LINE_NUMBER_COUNT, u"ParaLineNumberCount"_ustr},
++        { PROP_PARA_IS_FORBIDDEN_RULES, u"ParaIsForbiddenRules"_ustr},
++        { PROP_PARA_IS_CHARACTER_DISTANCE, u"ParaIsCharacterDistance"_ustr},
+         { PROP_PARA_IS_HANGING_PUNCTUATION, u"ParaIsHangingPunctuation"_ustr},
+         { PROP_PARA_LINE_SPACING, u"ParaLineSpacing"_ustr},
+         { PROP_PARA_TAB_STOPS, u"ParaTabStops"_ustr},
+diff --git a/sw/source/writerfilter/dmapper/PropertyIds.hxx b/sw/source/writerfilter/dmapper/PropertyIds.hxx
+--- a/sw/source/writerfilter/dmapper/PropertyIds.hxx
++++ b/sw/source/writerfilter/dmapper/PropertyIds.hxx
+@@ -249,6 +249,8 @@
+         ,PROP_PARA_FIRST_LINE_INDENT
+         ,PROP_PARA_FIRST_LINE_INDENT_UNIT
+         ,PROP_PARA_IS_HANGING_PUNCTUATION
++        ,PROP_PARA_IS_FORBIDDEN_RULES
++        ,PROP_PARA_IS_CHARACTER_DISTANCE
+         ,PROP_PARA_IS_HYPHENATION
+         ,PROP_PARA_HYPHENATION_NO_CAPS
+         ,PROP_PARA_HYPHENATION_ZONE
+diff --git a/sw/source/writerfilter/dmapper/PropertyMap.hxx b/sw/source/writerfilter/dmapper/PropertyMap.hxx
+--- a/sw/source/writerfilter/dmapper/PropertyMap.hxx
++++ b/sw/source/writerfilter/dmapper/PropertyMap.hxx
+@@ -156,6 +156,10 @@
+     typedef std::pair< PropertyIds, css::uno::Any > Property;
+
+     PropertyMap() {}
++
++    // Writer has one switch for both kinds of automatic script spacing.
++    bool m_bAutoSpaceDE = true;
++    bool m_bAutoSpaceDN = true;
+
+     // Sequence: Grab Bags: The CHAR_GRAB_BAG has Name "CharInteropGrabBag" and the PARA_GRAB_BAG has Name "ParaInteropGrabBag"
+     // the contained properties are their Value.

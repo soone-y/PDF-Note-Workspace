@@ -128,7 +128,7 @@ static int ReportTopLevelExceptionAndShutdown(const wchar_t* message,
         ShowMainMessageDialog(nullptr,
                               L"PDF Note Workspace",
                               message ? message
-                                      : L"予期しない内部エラーが発生したため、安全のため終了します。",
+                                      : localization::Text(L"startup.fatal.unexpected_short").c_str(),
                               SoftNoticeKind::Error);
     }
     ShutdownBootstrapResources(coInitialized, pdfiumInitialized);
@@ -205,15 +205,13 @@ static bool PromptAndRequestExistingInstanceShutdown(HANDLE mutex) {
     SilentDialogOptions dialog;
     dialog.title = L"PDF Note Workspace";
     dialog.message =
-        L"別のインスタンスが起動中ですが、ウィンドウが見つかりませんでした。\n"
-        L"バックグラウンドで停止している可能性があります。\n\n"
-        L"既存インスタンスへ通常終了を要求できます。保存保護を通すため、強制終了はしません。";
+        localization::Text(L"startup.existing.no_window");
     dialog.kind = SoftNoticeKind::Error;
     dialog.buttons = SilentDialogButtons::YesNo;
     dialog.defaultResult = SilentDialogResult::Yes;
     dialog.escapeResult = SilentDialogResult::No;
-    dialog.yesLabel = L"終了を試みる";
-    dialog.noLabel = L"閉じる";
+    dialog.yesLabel = localization::Text(L"startup.existing.try_close");
+    dialog.noLabel = localization::Text(L"menu.view.close");
     dialog.preferredWidthPx = 620;
 
     if (ShowSilentDialog(nullptr, dialog) != SilentDialogResult::Yes) {
@@ -224,9 +222,7 @@ static bool PromptAndRequestExistingInstanceShutdown(HANDLE mutex) {
         ShowMainMessageDialog(
             nullptr,
             L"PDF Note Workspace",
-            L"既存インスタンスへ終了要求を送れませんでした。\n\n"
-            L"古いバージョンのプロセス、または起動途中で停止したプロセスの可能性があります。\n"
-            L"タスクマネージャーで \"pdf_note_workspace.exe\" を確認してください。",
+            localization::Text(L"startup.existing.request_failed"),
             SoftNoticeKind::Error);
         return false;
     }
@@ -238,9 +234,7 @@ static bool PromptAndRequestExistingInstanceShutdown(HANDLE mutex) {
     ShowMainMessageDialog(
         nullptr,
         L"PDF Note Workspace",
-        L"終了要求を送信しましたが、既存インスタンスの終了を確認できませんでした。\n\n"
-        L"保存処理中、終了確認中、または応答停止中の可能性があります。\n"
-        L"しばらく待ってから再起動してください。",
+        localization::Text(L"startup.existing.still_running"),
         SoftNoticeKind::Warning);
     return false;
 }
@@ -348,13 +342,17 @@ static void RecoverSelfMainWindowOrRequestClose() {
     }
 }
 
-int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
+int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR args, int nCmdShow) {
     bool coInitialized = false;
     bool pdfiumInitialized = false;
     const ui::ScopedAuxiliaryWindowCorners auxiliaryWindowCorners;
 
     try {
     g_hInst = hInstance;
+    if (args && wcscmp(args, slide_editor::mode) == 0) {
+        InstallGlobalBeepFilter();
+        return slide_editor::Run(hInstance);
+    }
     int searchExitCode = 0;
     if (search::TryRunProcess(&searchExitCode)) return searchExitCode;
     int recoveryExitCode = 0;
@@ -741,20 +739,17 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     } catch (const std::filesystem::filesystem_error& ex) {
         AppendTopLevelExceptionLog("filesystem_error", ex.what());
         return ReportTopLevelExceptionAndShutdown(
-            L"ファイル操作中に予期しない内部エラーが発生したため、安全のため終了します。\n"
-            L"原本ファイルは変更していません。",
+            localization::Text(L"startup.fatal.file_operation").c_str(),
             coInitialized, pdfiumInitialized);
     } catch (const std::exception& ex) {
         AppendTopLevelExceptionLog("std::exception", ex.what());
         return ReportTopLevelExceptionAndShutdown(
-            L"予期しない内部エラーが発生したため、安全のため終了します。\n"
-            L"原本ファイルは変更していません。",
+            localization::Text(L"startup.fatal.unexpected").c_str(),
             coInitialized, pdfiumInitialized);
     } catch (...) {
         AppendTopLevelExceptionLog("unknown", nullptr);
         return ReportTopLevelExceptionAndShutdown(
-            L"予期しない内部エラーが発生したため、安全のため終了します。\n"
-            L"原本ファイルは変更していません。",
+            localization::Text(L"startup.fatal.unexpected").c_str(),
             coInitialized, pdfiumInitialized);
     }
 }

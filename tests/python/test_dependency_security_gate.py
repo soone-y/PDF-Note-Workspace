@@ -15,7 +15,8 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GATE = REPO_ROOT / "tools" / "release_checks" / "dependency_security_gate.py"
 REVIEW = REPO_ROOT / "tools" / "release_checks" / "dependency_security_review.json"
-PDFIUM_NOTICE_PATCH = ("third_party/pdfium", "patches/0001-fix-ijg-notice-link.patch")
+MD4C_FENCE_PATCH = ("third_party/md4c", "patches/0006-code-fence-source-extents.patch")
+MICROTEX_PATCH = ("third_party/microtex", "patches/0001-embedded-windows-math-compatibility.patch")
 
 
 class DependencySecurityGateTests(unittest.TestCase):
@@ -26,8 +27,10 @@ class DependencySecurityGateTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         # Keep Git from discovering a parent checkout and skipping fixture paths.
         subprocess.run(["git", "init", "--quiet", str(self.root)], check=True, capture_output=True)
-        self.assertIn(PDFIUM_NOTICE_PATCH, self.gate.LOCAL_PATCHES)
-        self.enterContext(mock.patch.object(self.gate, "LOCAL_PATCHES", (PDFIUM_NOTICE_PATCH,)))
+        self.assertIn(MD4C_FENCE_PATCH, self.gate.LOCAL_PATCHES)
+        # Source-only CI has the complete MicroTeX tree but no native MD4C sources.
+        self.assertIn(MICROTEX_PATCH, self.gate.LOCAL_PATCHES)
+        self.enterContext(mock.patch.object(self.gate, "LOCAL_PATCHES", (MICROTEX_PATCH,)))
         self.enterContext(mock.patch.object(self.gate, "REPO_ROOT", self.root))
 
     def copy_tracked_input(self, relative: Path) -> Path:
@@ -36,19 +39,22 @@ class DependencySecurityGateTests(unittest.TestCase):
         shutil.copyfile(REPO_ROOT / relative, target)
         return target
 
-    def install_patch_evidence(self) -> Path:
-        vendor, patch = PDFIUM_NOTICE_PATCH
-        self.copy_tracked_input(Path(vendor) / patch)
-        return self.copy_tracked_input(Path(vendor) / "licenses/libjpeg_turbo.md")
+    def install_patch_evidence(self) -> None:
+        vendor, _ = MICROTEX_PATCH
+        shutil.copytree(REPO_ROOT / vendor, self.root / vendor)
 
     def test_missing_or_unapplied_local_patch_fails_closed(self) -> None:
         errors = self.gate.validate_local_patches(self.root)
         self.assertEqual(1, len(errors))
         self.assertIn("required local patch missing", errors[0])
-        notice = self.install_patch_evidence()
+        self.install_patch_evidence()
         self.assertEqual([], self.gate.validate_local_patches(self.root))
-        notice.write_text(notice.read_text(encoding="utf-8").replace(
-            "[README.ijg](libjpeg_turbo.ijg)", "[README.ijg](README.ijg)"), encoding="utf-8")
+        vendor, patch = MICROTEX_PATCH
+        subprocess.run(
+            ["git", "-C", str(self.root), "apply", "--reverse", f"--directory={vendor}",
+             str(self.root / vendor / patch)],
+            check=True, capture_output=True,
+        )
         errors = self.gate.validate_local_patches(self.root)
         self.assertEqual(1, len(errors))
         self.assertIn("required local patch is not reproducible", errors[0])
@@ -83,7 +89,6 @@ class DependencySecurityGateTests(unittest.TestCase):
         review["review_valid_until"] = (today + timedelta(days=1)).isoformat()
         for component in review["components"]:
             if component["name"] == "MicroTeX":
-                shutil.copytree(REPO_ROOT / "third_party/microtex", self.root / "third_party/microtex")
                 continue
             self.copy_tracked_input(Path(component["evidence_file"]))
             for artifact in component["artifacts"]:

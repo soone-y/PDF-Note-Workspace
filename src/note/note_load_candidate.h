@@ -3,6 +3,7 @@
 #include "core/text_encoding.h"
 #include "file_output/staged_note_restore_view_state.h"
 #include "note/note_identity.h"
+#include "note/note_load_decode.h"
 #include "note/note_load_policy.h"
 
 #include <optional>
@@ -13,7 +14,8 @@ namespace note_snapshot { struct TextStorageSnapshot; }
 namespace note {
 
 struct NoteLoadCandidate {
-    text_encoding::DecodedText decoded;
+    text_encoding::DecodedText decoded; // text as the editor holds it
+    note_load_decode::StorageForm storageForm;
     SnapshotIdentity snapshot;
     bool needsIntegration;
     std::optional<file_output::StagedNoteRestoreViewState> restoreView;

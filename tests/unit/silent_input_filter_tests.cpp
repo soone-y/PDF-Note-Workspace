@@ -17,6 +17,7 @@ void Check(bool condition, const char* what) {
     }
 }
 
+using ui::silent_input::IsDisabledWindowClick;
 using ui::silent_input::ShouldDropQueuedInput;
 using ui::silent_input::ShouldSwallowMenuLoopInput;
 using ui::silent_input::TargetKind;
@@ -183,10 +184,20 @@ void HookTests() {
     }
     DestroyWindow(host);
 }
+
+void DisabledWindowClickTests() {
+    const UINT error = static_cast<UINT>(static_cast<WORD>(HTERROR));
+    Check(IsDisabledWindowClick(error, WM_LBUTTONDOWN), "click on a disabled window is taken over");
+    Check(IsDisabledWindowClick(error, WM_NCRBUTTONDOWN), "caption click on a disabled window is taken over");
+    Check(!IsDisabledWindowClick(error, WM_MOUSEMOVE), "moving over a disabled window is left alone");
+    Check(!IsDisabledWindowClick(error, WM_LBUTTONUP), "releasing over a disabled window is left alone");
+    Check(!IsDisabledWindowClick(HTCLIENT, WM_LBUTTONDOWN), "click on an enabled window is left alone");
+}
 } // namespace
 
 int wmain() {
     DecisionTests();
+    DisabledWindowClickTests();
     FormatTests();
     HookTests();
     if (g_failures == 0) std::printf("silent_input_filter_tests: ok\n");

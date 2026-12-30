@@ -235,16 +235,7 @@ class DenyNewFixtureFiles {
     std::vector<unsigned char> original_;
     bool applied_ = false;
     bool RestoreAcl() noexcept {
-        BOOL present = FALSE, defaulted = FALSE;
-        PACL acl = nullptr;
-        SECURITY_DESCRIPTOR_CONTROL control = 0;
-        DWORD revision = 0;
-        if (!GetSecurityDescriptorDacl(original_.data(), &present, &acl, &defaulted) ||
-            !GetSecurityDescriptorControl(original_.data(), &control, &revision)) return false;
-        const SECURITY_INFORMATION protection = (control & SE_DACL_PROTECTED)
-            ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION;
-        return SetNamedSecurityInfoW(path_.data(), SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | protection, nullptr, nullptr, present ? acl : nullptr, nullptr) == ERROR_SUCCESS;
+        return SetFileSecurityW(path_.c_str(), DACL_SECURITY_INFORMATION, original_.data()) != FALSE;
     }
 public:
     explicit DenyNewFixtureFiles(const fs::path& path) : path_(ToExtendedWin32PathIfAbsoluteLocal(path)) {

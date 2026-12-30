@@ -318,6 +318,9 @@ static bool PromptAutoIntegrateCustomMinutes(HWND owner, int currentMinutes, int
         input = TrimWhitespace(input);
         if (input.empty()) continue;
         try {
+            // stoi alone accepts "15abc" and "1.5" by reading only the start.
+            if (!std::all_of(input.begin(), input.end(), [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; }))
+                throw std::invalid_argument("minutes");
             int minutes = std::stoi(input);
             if (minutes < kAutoIntegrateCustomMinutesMin || minutes > kAutoIntegrateCustomMinutesMax) {
                 const std::wstring err = localization::Text(L"settings.general_foundation.a71366e67a11");

@@ -11,7 +11,9 @@
 #include <string_view>
 #include <vector>
 
+#ifndef MD4C_USE_UTF16
 #define MD4C_USE_UTF16
+#endif
 extern "C" {
 #include "md4c.h"
 }

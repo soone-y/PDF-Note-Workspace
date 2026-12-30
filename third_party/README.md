@@ -21,7 +21,7 @@
 | `zlib/` | DOCX staging ZIP の展開・検証 | 1.4 のヘッダ、import library、DLL、版・ライセンス証跡 | 固定した `zlib1.dll` とライセンスを同梱 |
 | `mingw_runtime_licenses/` | MinGW-w64 runtime DLL のライセンス証跡 | `libstdc++`, `libgcc`, `winpthread` 向けライセンス文書 | runtime DLL と対応ライセンスを同梱 |
 
-2026-12-12時点の採用版は、PDFium `161.0.8206.0`、アプリ側MD4C `0.6.0` + 固定commit・日本語patch、zlib `1.4`、LibreOffice custom runtime `26.8.3.1`。2026-11-24にMicroTeX openmath commit `086f4eb740270b28bd0c61a0a359aea9300d61ae` + 局所patchとXITS Math CLM2を追加した。固定版・hashの正本は各依存の `VERSION` とmanifest、[ライセンス一覧](../LICENSES_INDEX.md)、[第三者notice](../THIRD_PARTY_NOTICES.md)で確認する。LibreOffice内蔵MD4Cは別のUTF-8コピーで、26.8.3.1では公式の `0.6.0` がallocation失敗処理の修正を含むため、26.2系で使ったbackport `0050` は撤回した。アプリ側の更新だけで内蔵コピーも更新済みと扱わない。
+2026-12-30時点の採用版は、PDFium `162.0.8244.0`、アプリ側MD4C `0.6.0` + 固定commit・日本語patch、zlib `1.4`、LibreOffice custom runtime `26.8.3.1`。2026-11-24にMicroTeX openmath commit `086f4eb740270b28bd0c61a0a359aea9300d61ae` + 局所patchとXITS Math CLM2を追加した。固定版・hashの正本は各依存の `VERSION` とmanifest、[ライセンス一覧](../LICENSES_INDEX.md)、[第三者notice](../THIRD_PARTY_NOTICES.md)で確認する。LibreOffice内蔵MD4Cは別のUTF-8コピーで、26.8.3.1では公式の `0.6.0` がallocation失敗処理の修正を含むため、26.2系で使ったbackport `0050` は撤回した。アプリ側の更新だけで内蔵コピーも更新済みと扱わない。
 
 ## 共通ルール
 

@@ -1,4 +1,5 @@
 #include "ui/core/main_window_api.h"
+#include "core/workspace_write_boundary.h"
 #include "workspace/temp_external_lectures.h"
 #include "ui/office_conversion_progress.h"
 #include "workspace/workspace_config_io.h"
@@ -47,6 +48,17 @@
 #include "office/handoff_paths.h"
 #include "office/docx_space_protection.h"
 
+// A lecture folder is created only inside the workspace or a registered
+// external folder. classesDir in workspace.json may name another place; that
+// place can be listed, but nothing is created there.
+static bool LectureCreationAllowed(HWND owner, const std::filesystem::path& target) {
+    std::vector<std::filesystem::path> roots{std::filesystem::path(g_workspaceRoot)};
+    for (const auto& entry : temp_external_lectures::Current()) roots.emplace_back(entry.path);
+    if (workspace_write_boundary::IsBelowChosenRoot(roots, target)) return true;
+    ShowSoftNotice(owner, localization::Text(L"workspace.lecture_create.outside_workspace"), SoftNoticeKind::Warning);
+    return false;
+}
+
 // file: main/workspace_actions.cppinc
 // NOTE: Included by workspace_controller.cppinc. This fragment owns user-triggered
 // workspace mutations such as create/import/open helpers.
@@ -58,6 +70,7 @@ void ShowNewLectureDialog(HWND owner) {
     if (!PromptNewLectureName(owner, name)) return;
     name = TrimWhitespace(name);
     if (name.empty()) return;
+    if (!LectureCreationAllowed(owner, WorkspaceClassesPath(g_workspaceRoot, g_config) / name)) return;
     std::wstring createdPath;
     bool ok = CreateLectureFolder(name, createdPath);
     if (!ok) {
@@ -169,12 +182,14 @@ std::vector<std::wstring> NewSessionNameSuggestions() {
     }
     const int next = NextSessionNumberForSuggestions(siblings, ParseSessionNumberingMode(g_config.sessionNumberingMode));
     PushUniqueSuggestion(suggestions, std::to_wstring(next));
-    PushUniqueSuggestion(suggestions, L"第" + std::to_wstring(next) + L"回");
-    PushUniqueSuggestion(suggestions, L"第" + ToJapaneseNumeralForName(next) + L"回");
-    PushUniqueSuggestion(suggestions, ToJapaneseNumeralForName(next));
+    PushUniqueSuggestion(suggestions, localization::Format(L"workspace.session_name.numbered", {{L"number", std::to_wstring(next)}}));
+    if (!localization::IsEnglishBuild()) {
+        PushUniqueSuggestion(suggestions, L"第" + ToJapaneseNumeralForName(next) + L"回");
+        PushUniqueSuggestion(suggestions, ToJapaneseNumeralForName(next));
+    }
     PushUniqueSuggestion(suggestions, TodayDateForName());
-    PushUniqueSuggestion(suggestions, L"補講");
-    PushUniqueSuggestion(suggestions, L"試験");
+    PushUniqueSuggestion(suggestions, localization::Text(L"workspace.session_name.extra"));
+    PushUniqueSuggestion(suggestions, localization::Text(L"workspace.session_name.exam"));
     return suggestions;
 }
 
@@ -553,7 +568,7 @@ std::optional<std::wstring> PickWorkspaceFolder(HWND parent) {
                                           localization::Text(L"ui.local_path.3b3a39d56026"));
     if (result) {
         // No-network requirement: block UNC / device prefix paths for workspace root selection.
-        if (result->rfind(L"\\\\", 0) == 0) {
+        if (HasNetworkOrDevicePrefix(*result)) {
             const std::wstring msg = localization::Text(L"workspace.actions.e36d2c0dd193").c_str();
             ShowSoftNotice(parent, msg, SoftNoticeKind::Warning);
             return std::nullopt;
@@ -993,15 +1008,20 @@ bool SaveBlankPdfDocumentAtomically(const std::filesystem::path& dest,
         std::filesystem::remove(tmp, rmEc);
         return false;
     }
-    if (std::filesystem::exists(dest, ec) && !ec) {
+    // Place without replacing: a file that appears at the last moment is kept.
+    if (!MoveFileExW(ToExtendedWin32PathIfAbsoluteLocal(tmp).c_str(),
+                     ToExtendedWin32PathIfAbsoluteLocal(dest).c_str(), MOVEFILE_WRITE_THROUGH)) {
+        const DWORD error = GetLastError();
         std::error_code rmEc;
         std::filesystem::remove(tmp, rmEc);
-        if (outErr) *outErr = localization::Text(L"workspace.actions.98eb9325bc9a").c_str();
+        if (outErr) {
+            *outErr = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS
+                ? localization::Text(L"workspace.actions.98eb9325bc9a") : atomic_write::Win32ErrorMessage(error);
+        }
         return false;
     }
-    const bool placed = atomic_write::AtomicReplaceFile(dest, tmp, dest.parent_path(), outErr);
-    if (placed) observation.Success();
-    return placed;
+    observation.Success();
+    return true;
 }
 
 void CreateBlankPdfInCurrentSession(HWND hWnd) {
@@ -1753,6 +1773,7 @@ bool ImportDroppedDirectories(HWND hWnd, const std::vector<std::wstring>& paths,
         return false;
     }
     if (workspace.empty() || !VerifyWorkspaceWritableForEditing(hWnd)) return false;
+    if (asLecture && !LectureCreationAllowed(hWnd, parent / L"lecture")) return false;
     const std::wstring title = asLecture ? ui.menuImportDirAsLecture : ui.menuImportDirAsSession;
     std::vector<std::filesystem::path> destinations;
     for (const auto& name : paths) {
@@ -2059,7 +2080,7 @@ bool FileUrlFromLocalPath(const std::filesystem::path& path,
         const std::filesystem::path absolutePath = std::filesystem::absolute(path, ec);
         if (ec || absolutePath.empty()) {
             if (outErr) {
-                *outErr = L"Failed to resolve a local file URL path: " + path.wstring();
+                *outErr = localization::Text(L"workspace.file_url.resolve_failed") + path.wstring();
                 if (ec) *outErr += L" (" + UTF8ToWide(ec.message()) + L")";
             }
             return false;
@@ -2092,7 +2113,7 @@ bool FileUrlFromLocalPath(const std::filesystem::path& path,
         *outUrl = L"file://" + UTF8ToWide(encoded);
         return true;
     } catch (...) {
-        if (outErr) *outErr = L"Failed to construct a local file URL path: " + path.wstring();
+        if (outErr) *outErr = localization::Text(L"workspace.file_url.build_failed") + path.wstring();
         return false;
     }
 }

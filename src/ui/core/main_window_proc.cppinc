@@ -4,6 +4,7 @@
 
 // NOTE: Timer IDs must be unique per HWND to avoid collisions in MainWndProc.
 // Keep this in sync with the MainWndProc timer registry in core/constants.h.
+#include "ui/core/silent_input_filter.h"
 static_assert(AllUniqueValues(std::array<UINT_PTR, 12>{
     kAutoSaveTimerId,
     kAutoIntegrateTimerId,
@@ -189,13 +190,13 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         } else if (auto setupRoot = LoadSetupWorkspaceRoot()) {
             g_workspaceRoot = *setupRoot;
         } else {
-            std::error_code currentPathEc;
-            const auto currentPath = std::filesystem::current_path(currentPathEc);
-            if (currentPathEc) {
-                ShowSoftNotice(hWnd, localization::Text(L"main.workspace.current_path_unavailable"), SoftNoticeKind::Error);
-                return -1;
-            }
-            g_workspaceRoot = currentPath.wstring();
+            // Never guess a workspace: the inherited current directory may be
+            // any folder, and starting there would write files into it.
+            std::wstring message = localization::Text(L"main.workspace.setup_unavailable");
+            std::wstring reason;
+            if (ConsumePendingStartupNotice(&reason, nullptr) && !reason.empty()) message += L"\n\n" + reason;
+            ShowSilentMessageDialog(hWnd, localization::Text(L"ui.app_title"), message, SoftNoticeKind::Error);
+            return -1;
         }
         std::wstring workspaceLockError;
         if (!AcquireWorkspaceWriteLock(std::filesystem::path(g_workspaceRoot),
@@ -507,6 +508,7 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return reinterpret_cast<LRESULT>(br);
     }
     case WM_SETCURSOR:
+        if (ui::silent_input::HandleDisabledWindowClick(hWnd, LOWORD(lParam), HIWORD(lParam))) return TRUE;
         if (LOWORD(lParam) == HTCLIENT && reinterpret_cast<HWND>(wParam) == hWnd) {
             if (ui::HandleSetCursor(hWnd)) return TRUE;
         }
@@ -1099,8 +1101,7 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 s_exitPendingSinceTick = GetTickCount64();
                 s_exitWaitPrompted = false;
                 ShowMainSoftNotice(hWnd,
-                                   L"統合保存中です。\n統合保存が完了し次第、終了します。\n\n"
-                                   L"（もし長時間続く場合は、保存先の空き容量や権限をご確認ください）",
+                                   localization::Text(L"main.exit.waiting_for_save"),
                                    SoftNoticeKind::Warning);
             }
             SetTimer(hWnd, kExitRetryTimerId, 200, nullptr);
@@ -1130,6 +1131,8 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         // Windows requires an immediate answer here. The non-interactive,
         // stage-only preservation work belongs to WM_ENDSESSION.
         s_systemEndSessionObserved = true;
+        // Tells Windows that the wait after this answer is for saving.
+        ShutdownBlockReasonCreate(hWnd, localization::Text(L"main.end_session.saving").c_str());
         return TRUE;
     case kMsgOfficeConversionWorkerComplete:
         HandleOfficeConversionWorkerCompletion(hWnd, lParam);
@@ -1139,9 +1142,7 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             // No modal UI while Windows ends the session; every accepted edit
             // already has a durable recovery envelope if integration fails.
             const bool startupSaved = SaveStartupLastOpenTarget();
-            (void)startupSaved;
             const bool memoSaved = SaveWorkspaceMemoForExit(false);
-            (void)memoSaved;
             s_exitInProgress = true;
             s_exitPending = false;
             KillTimer(hWnd, kNoteStageSaveTimerId);
@@ -1166,7 +1167,14 @@ LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 L"SystemEndSession",
                 L"query_seen=" + preview_trace::Bool(s_systemEndSessionObserved) +
                     L" staged=" + preview_trace::Bool(staged));
+            if (!startupSaved || !memoSaved || !staged) {
+                AppendAppLogLine(AppLogKind::Crash,
+                    L"SystemEndSession save_failed startup_target=" + preview_trace::Bool(startupSaved) +
+                        L" memo=" + preview_trace::Bool(memoSaved) + L" edits=" + preview_trace::Bool(staged));
+            }
+            ShutdownBlockReasonDestroy(hWnd);
         } else {
+            ShutdownBlockReasonDestroy(hWnd);
             s_systemEndSessionObserved = false;
         }
         return 0;

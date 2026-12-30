@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('prototype_licenses', ROOT / 'tools/dev/prepare_readonly_viewer_next_licenses.py')
@@ -40,8 +41,8 @@ class PrototypeLicenseTests(unittest.TestCase):
             for variant in ('prototype', 'standard'):
                 output = self.output / locale / variant
                 if variant == 'standard': self.add_math_notices(output)
-                self.assertEqual(licenses.prepare(self.root, output, locale, False, variant), 26)
-                self.assertEqual(licenses.prepare(self.root, output, locale, True, variant), 26)
+                self.assertEqual(licenses.prepare(self.root, output, locale, False, variant), 28)
+                self.assertEqual(licenses.prepare(self.root, output, locale, True, variant), 28)
                 for name, source in licenses.source_files(self.root, locale, variant).items():
                     self.assertEqual((output / name).read_bytes(), source.read_bytes())
 
@@ -75,6 +76,52 @@ class PrototypeLicenseTests(unittest.TestCase):
         (self.output / 'licenses/stale.txt').write_text('stale')
         with self.assertRaises(ValueError): licenses.prepare(self.root, self.output, 'ja', True)
 
+    def test_retired_notice_requires_reviewed_bytes_and_prepare_mode(self):
+        licenses.prepare(self.root, self.output, 'ja', False)
+        manifest = self.output / 'licenses/manifest.json'
+        original = manifest.read_bytes()
+        name = 'licenses/pdfium/libpng.txt'
+        old = self.output / name
+        old.write_bytes(b'edited')
+        with self.assertRaisesRegex(ValueError, 'Modified retired.*libpng'):
+            licenses.prepare(self.root, self.output, 'en', False)
+        self.assertEqual(old.read_bytes(), b'edited')
+        old.write_bytes(b'original')
+        digest = licenses.hashlib.sha256(old.read_bytes()).hexdigest()
+        with mock.patch.dict(licenses.RETIRED_NOTICES, {name: digest}):
+            with self.assertRaisesRegex(ValueError, 'unexpected=.*libpng'):
+                licenses.prepare(self.root, self.output, 'ja', True)
+            unknown = self.output / 'licenses/pdfium/unknown.txt'
+            unknown.write_bytes(b'original')
+            with self.assertRaisesRegex(ValueError, 'unexpected=.*unknown'):
+                licenses.prepare(self.root, self.output, 'en', False)
+            self.assertEqual(old.read_bytes(), unknown.read_bytes())
+            self.assertEqual(manifest.read_bytes(), original)
+            unknown.unlink()
+            licenses.prepare(self.root, self.output, 'en', False)
+            self.assertFalse(old.exists())
+            licenses.prepare(self.root, self.output, 'en', True)
+
+    def test_failed_sync_keeps_previous_manifest_and_allows_retry(self):
+        licenses.prepare(self.root, self.output, 'ja', False)
+        manifest = self.output / 'licenses/manifest.json'
+        original = manifest.read_bytes()
+        with mock.patch.object(Path, 'replace', side_effect=OSError('busy')):
+            with self.assertRaises(OSError):
+                licenses.prepare(self.root, self.output, 'en', False)
+        self.assertEqual(manifest.read_bytes(), original)
+        self.assertFalse(list(self.output.rglob('*.license-copy-tmp')))
+        licenses.prepare(self.root, self.output, 'en', False)
+        licenses.prepare(self.root, self.output, 'en', True)
+
+    def test_hardlinked_retired_notice_is_preserved(self):
+        licenses.prepare(self.root, self.output, 'ja', False)
+        old = self.output / 'licenses/pdfium/libpng.txt'
+        old.hardlink_to(self.output / 'licenses/README.txt')
+        with self.assertRaisesRegex(ValueError, 'Unsafe license file'):
+            licenses.prepare(self.root, self.output, 'ja', False)
+        self.assertTrue(old.exists())
+
     def test_output_outside_local_build_area_fails(self):
         with self.assertRaises(ValueError): licenses.prepare(self.root, self.root / 'outside', 'ja', False)
         self.assertFalse((self.root / 'outside').exists())
@@ -85,7 +132,7 @@ class PrototypeLicenseTests(unittest.TestCase):
         self.assertFalse((self.output / 'licenses/README.txt').exists())
         self.add_math_notices(self.output)
         licenses.prepare(self.root, self.output, 'ja', False, 'standard')
-        self.assertEqual(licenses.prepare(self.root, self.output, 'ja', True, 'standard'), 26)
+        self.assertEqual(licenses.prepare(self.root, self.output, 'ja', True, 'standard'), 28)
         target = self.output / 'licenses/xits/OFL.txt'
         original = target.read_bytes()
         target.write_bytes(b'changed')

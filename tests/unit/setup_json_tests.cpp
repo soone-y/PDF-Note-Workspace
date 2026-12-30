@@ -140,6 +140,13 @@ int main(int argc, char** argv) {
             "wrong priority container accepted");
         Expect(!ReadTempPriorities(R"({"tempExternalLecturePriorities":[{"path":"x","priority":1},{"path":"X","priority":2}]})", *exeDir),
             "duplicate path priority accepted");
+        const std::string original = ReadTextFileUtf8(setup);
+        for (const char* entry : {"//server/share/notes", R"(\\\\server\\share\\notes)", R"(\\\\?\\Unc\\server\\share)"}) {
+            const std::string network = "{\"workspaceRoot\":\"workspace\",\"tempExternalLectureDirs\":[\"" + std::string(entry) + "\"]}";
+            Expect(AtomicWriteSetupJsonIfValid(setup, network), "network fixture save failed");
+            Expect(LoadSetupTempExternalLectureDirs().empty(), "a network folder became a local folder of the same name");
+        }
+        Expect(AtomicWriteSetupJsonIfValid(setup, original), "fixture restore failed");
     } else if (mode == "read-edited") {
         const std::vector<std::wstring> edited = {dirs.back(), dirs.front()};
         Expect(LoadSetupTempExternalLectureDirs() == edited,

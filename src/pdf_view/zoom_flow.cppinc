@@ -290,9 +290,9 @@ int PageAtCurrentView() {
     int viewW = std::max(0, static_cast<int>(rc.right - rc.left));
     int viewH = std::max(0, static_cast<int>(rc.bottom - rc.top));
 
-    double pos = FlowIsVertical(mode)
-        ? (g_pdf.scrollY + static_cast<double>(viewH) * 0.22)
-        : (g_pdf.scrollX + static_cast<double>(viewW) * 0.5);
+    const bool vertical = FlowIsVertical(mode);
+    const double pos = pdf_page_paint::ReadingPosition(vertical,
+        vertical ? g_pdf.scrollY : g_pdf.scrollX, vertical ? viewH : viewW);
     return PageAtPrimaryDocPos(pos);
 }
 

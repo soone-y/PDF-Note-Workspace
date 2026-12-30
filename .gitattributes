@@ -13,6 +13,7 @@ third_party/pdfium/licenses/dragonbox-Boost.txt -text
 third_party/pdfium/licenses/freetype.txt -text
 third_party/pdfium/licenses/harfbuzz.txt -text
 third_party/pdfium/licenses/highway.txt -text
+third_party/pdfium/licenses/libjpeg_turbo.md -text
 
 # Preserve the reviewed PDFium package hashes across checkouts.
 third_party/pdfium/bin/pdfium.dll -text

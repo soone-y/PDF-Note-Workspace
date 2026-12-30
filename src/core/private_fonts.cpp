@@ -67,12 +67,6 @@ std::vector<std::filesystem::path> FontDirectoryCandidates() {
         candidates.push_back(exeDir / L".." / L"third_party" / L"libreoffice" / L"image" / L"Fonts");
         candidates.push_back(exeDir / L".." / L".." / L"third_party" / L"libreoffice" / L"image" / L"Fonts");
     }
-
-    std::error_code ec;
-    const auto cwd = std::filesystem::current_path(ec);
-    if (!ec) {
-        candidates.push_back(cwd / L"third_party" / L"libreoffice" / L"image" / L"Fonts");
-    }
     return candidates;
 }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "core/gdi_polyline.h"
 #include "pdf_view/marker_composite.h"
 #include <vector>
 #include <climits>
@@ -46,7 +47,7 @@ namespace pdf_marker {
             if(path.size()<2)continue;
             if(path.size()>static_cast<size_t>(INT_MAX)){ok=false;break;}
             ok=(fill ? Polygon(mask.dc,path.data(),static_cast<int>(path.size()))
-                     : Polyline(mask.dc,path.data(),static_cast<int>(path.size())))!=0;
+                     : gdi_polyline::Draw(mask.dc,path.data(),path.size()));
             if(!ok)break;
         }
         if(!ok || !BitBlt(target.dc,0,0,width,height,dc,visible.left,top,SRCCOPY) || !GdiFlush()){ok=false;break;}

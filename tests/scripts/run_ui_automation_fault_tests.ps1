@@ -249,11 +249,8 @@ if ($requiresSessionFixture) {
     Set-Content -LiteralPath (Join-Path $workspaceRoot "lecture1\office_prompt_guard.docx") -Encoding UTF8 -Value "UI automation prompt guard sentinel."
 }
 
-if (Test-Path -LiteralPath $resultFile) {
-    Remove-Item -LiteralPath $resultFile -Force
-}
-if (Test-Path -LiteralPath $traceFile) {
-    Remove-Item -LiteralPath $traceFile -Force
+foreach ($evidence in @($resultFile, $traceFile)) {
+    if (Test-Path -LiteralPath $evidence) { throw "Refusing to overwrite UI evidence: $evidence" }
 }
 
 # Every UI mode owns its app directory as well as its workspace.
@@ -345,20 +342,19 @@ try {
         $start.FileName = $exePath; $start.WorkingDirectory = $binDir
         $start.UseShellExecute = $false; $start.CreateNoWindow = $true
         $proc = [Diagnostics.Process]::Start($start)
-        $deadline = (Get-Date).AddSeconds($timeoutSec)
-        while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 250
-        }
-        if (-not $proc.HasExited) {
-            try {
-                $proc.Kill()
-                $proc.WaitForExit()
-            } catch {
+        try {
+            if (-not $proc.WaitForExit($timeoutSec * 1000)) {
+                if (-not $proc.HasExited) { $proc.Kill() }
+                if (-not $proc.WaitForExit(5000)) {
+                    throw "UI automation timed out after $timeoutSec seconds and process exit was not confirmed."
+                }
+                throw "UI automation test timed out after $timeoutSec seconds."
             }
-            throw "UI automation test timed out after $timeoutSec seconds."
-        }
-        if ($proc.ExitCode -ne 0) {
-            throw "UI automation app exit code was $($proc.ExitCode). Result: $resultFile; trace: $traceFile"
+            if ($proc.ExitCode -ne 0) {
+                throw "UI automation app exit code was $($proc.ExitCode). Result: $resultFile; trace: $traceFile"
+            }
+        } finally {
+            $proc.Dispose()
         }
     }
     if (-not (Test-Path -LiteralPath $resultFile)) {
@@ -419,8 +415,14 @@ try {
             throw 'PDF IME prerequisites were not available or not observed; this is not a completed PDF/IME check.'
         }
         Assert-PdfTextboxReeditFontTrace -TraceText $traceText
+        if ($traceText -notmatch '(?m)^pdf_textbox_move:completed rotations=4$') {
+            throw "PDF text box movement probe did not complete."
+        }
         if ($traceText -notmatch '(?m)^pdf_textbox_font_shortcut:completed cases=20 valid=1$') {
             throw 'Ctrl+Alt+Plus/Minus did not target the visible text box, report limits and busy states, or keep Ctrl/Shift rules aligned.'
+        }
+        if ($traceText -notmatch '(?m)^annotation_shortcuts:note_focus_ok$') {
+            throw 'Annotation shortcuts did not preserve details on return from the note.'
         }
         if ($traceText -notmatch '(?m)^annotation_shortcuts:independent_ok cases=34$') {
             throw 'Direct annotation shortcuts did not complete all hidden/disabled tool cases and persistence checks.'
@@ -514,6 +516,7 @@ try {
          $traceText -notmatch "(?m)^open_work:paired_note_failure_ok$" -or
          $traceText -notmatch "(?m)^open_work:paired_long_complex_ok$" -or
          $traceText -notmatch "(?m)^open_work:pdf_worker_concurrency_ok$" -or
+         $traceText -notmatch "(?m)^automation:pdf_cache_tickets_ok superseded=1 evicted=2 reissued=1 coverage=1$" -or
          $traceText -notmatch "(?m)^automation:pdf_worker_faults_ok render=1 publish=1 recovery=1$" -or
          $traceText -notmatch "(?m)^open_work:startup_restore_ok$" -or
          $traceText -notmatch "(?m)^startup_restore:open_closed_matrix_ok cases=12 disabled_preserved=1 write_failure_retry=1$" -or

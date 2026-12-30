@@ -99,7 +99,7 @@ bool RunPdfPageRotationProbe(HWND owner, const std::wstring& outputDirectory,
         const POINT caretClick{caret.x, caret.y - kTextInputDownBiasPx};
         if (!HitTestEditCaretFromClientPoint(caretClick,&caretIndex,true) || caretIndex != g_pdf.editCaret)
             return fail(L"Rotated caret and click position do not round trip.");
-        SendMessageW(g_hPdfView,WM_CHAR,L'Z',0);
+        if (!SendPdfTextboxProbeChar(L'Z', trace, outError)) return false;
         CommitActiveTextEditing(true);
         if (g_pdf.editingText || g_annots.size()!=1 || g_annots.front().contentRotation!=0 ||
             g_annots.front().projectedCoordinates || g_annots.front().text.find(L'Z')==std::wstring::npos)
@@ -145,7 +145,9 @@ bool RunPdfPageRotationProbe(HWND owner, const std::wstring& outputDirectory,
             return fail(L"Empty textbox did not publish its IME position before input.");
         }
         g_activeColor = RGB(230,20,30);
-        for (wchar_t ch : std::wstring(L"New")) SendMessageW(g_hPdfView,WM_CHAR,ch,0);
+        for (wchar_t ch : std::wstring(L"New")) {
+            if (!SendPdfTextboxProbeChar(ch, trace, outError)) return false;
+        }
         CommitActiveTextEditing(true);
         if (g_annots.size()!=2 || g_annots.back().contentRotation!=page_rotation::Normalize(-effective) ||
             ProjectAnnotationForView(g_annots.back()).contentRotation!=0)

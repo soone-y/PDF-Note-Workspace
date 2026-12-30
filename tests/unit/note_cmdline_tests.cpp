@@ -1,5 +1,6 @@
 #include "note/note_cmdline.h"
 
+#include <climits>
 #include <cstdio>
 #include <deque>
 #include <random>
@@ -86,7 +87,16 @@ int main() {
           ParseExCommand(L"q").kind == ExCommandKind::Quit && ParseExCommand(L"q!").kind == ExCommandKind::QuitForce,
           "write and quit commands");
     const ExCommand line = ParseExCommand(L"042");
-    Check(line.kind == ExCommandKind::LineNumber && line.line_digits == L"042", "digits are a line number");
+    Check(line.kind == ExCommandKind::LineNumber && line.line_digits == L"042" && line.line_number == 42,
+          "digits are a line number");
+    const ExCommand huge = ParseExCommand(L"99999999999999999999");
+    Check(huge.kind == ExCommandKind::LineNumber && huge.line_number == INT_MAX,
+          "a long digit run saturates instead of throwing");
+    Check(ParseExCommand(L"2147483648").line_number == INT_MAX && ParseExCommand(L"0").line_number == 0,
+          "values just past int and zero stay representable");
+    const ExCommand wide = ParseExCommand(L"\uFF11\uFF10");
+    Check(wide.kind != ExCommandKind::LineNumber || wide.line_number == 10,
+          "full-width digits never yield a wrong line");
     Check(ParseExCommand(L"").kind == ExCommandKind::Other && ParseExCommand(L"x").kind == ExCommandKind::Other &&
           ParseExCommand(L"s/a").kind == ExCommandKind::Other && ParseExCommand(L"12a").kind == ExCommandKind::Other,
           "other text is ignored (s/ needs four characters)");

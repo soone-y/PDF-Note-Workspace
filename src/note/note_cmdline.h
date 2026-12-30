@@ -49,7 +49,7 @@ enum class ExCommandKind {
     WriteQuit,    // wq
     Quit,         // q
     QuitForce,    // q!
-    LineNumber,   // digits only; line_digits holds them (1-based, unparsed)
+    LineNumber,   // digits only; line_digits holds them, line_number their value
     Substitute,   // s/... or %s/...
     Other,        // anything else: ignored
 };
@@ -57,6 +57,8 @@ enum class ExCommandKind {
 struct ExCommand {
     ExCommandKind kind = ExCommandKind::Other;
     std::wstring line_digits;
+    // LineNumber only: 1-based value, saturated at INT_MAX for long digit runs.
+    int line_number = 0;
     // Substitute only. well_formed is false when the pattern has no closing
     // delimiter; such a command does nothing.
     bool well_formed = false;

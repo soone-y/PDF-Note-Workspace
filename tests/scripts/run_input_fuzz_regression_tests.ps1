@@ -19,6 +19,7 @@ try {
     & (Join-Path $PSScriptRoot "run_text_selection_join_tests.ps1")
     & (Join-Path $PSScriptRoot "run_scroll_input_policy_tests.ps1")
     & (Join-Path $PSScriptRoot "run_md4c_allocation_failure_tests.ps1")
+    & (Join-Path $PSScriptRoot "run_input_boundary_tests.ps1")
     Invoke-TestBuild -Name "input_fuzz_regression_tests" -RepoRoot $repoRoot -Compiler $compiler.Source `
         -CFlags @("-x", "c", "-std=c99", "-O2", "-Wall", "-DMD4C_USE_UTF16", "-Ithird_party/md4c/src") `
         -CxxFlags @("-std=gnu++17", "-O2", "-Wall", "-Isrc", "-Ithird_party/md4c/src", "-Ithird_party/pdfium/include") `

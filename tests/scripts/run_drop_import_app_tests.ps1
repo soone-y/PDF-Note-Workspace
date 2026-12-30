@@ -11,10 +11,9 @@ if (Invoke-AppTestDesktop -ScriptPath $PSCommandPath -Parameters $PSBoundParamet
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 # The linked fixture and runtime copies must come from one completed build.
 # Share the build's lock instead of linking objects while they are being replaced.
-try {
-    $buildLock = [System.IO.File]::Open((Join-Path $repoRoot 'out/build.lock'),
-        [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-} catch { throw 'A build or linked-app test is active. Wait for it to finish before running this test.' }
+# The desktop wrapper already holds it shared, so an exclusive open would always fail.
+. (Join-Path $repoRoot 'scripts/build/out_lock.ps1')
+$buildLock = Enter-OutLock -OutRoot (Join-Path $repoRoot 'out') -Mode Shared -Label 'drop import app test'
 try {
 $objectDir = Join-Path $repoRoot $(if ($Locale -eq 'en') { 'out/obj_en' } else { 'out/obj' })
 $binDir = Join-Path $repoRoot $(if ($Locale -eq 'en') { 'out/bin_en' } else { 'out/bin' })
@@ -65,7 +64,10 @@ foreach ($phase in @('drop', 'restart')) {
         if ($testOutput -notmatch '(?m)^Large import PASS: 7 decisions, 3 tiers,') {
             throw "Large import decision verification was not observed: $outputDir"
         }
-        $requiredRejections = if ($Layout -eq 'separate_directories') { 33 } else { 32 }
+        if ($testOutput -notmatch '(?m)^Lecture places PASS: 4 outside locations') {
+            throw "Lecture creation boundary was not observed: $outputDir"
+        }
+        $requiredRejections = if ($Layout -eq 'separate_directories') { 37 } else { 36 }
         if ($testOutput -notmatch ('(?m)^D&D app PASS: 4 list targets, ' + $requiredRejections + ' notified rejections,')) {
             throw "Required D&D cases were not observed: $outputDir"
         }
@@ -77,4 +79,4 @@ foreach ($phase in @('drop', 'restart')) {
 Write-Host "Retained fixture: $outputDir"
 Write-Host 'WM_DROPFILES control flow was checked; real Explorer pointer dragging, audio, OS DPI and power loss were not observed.'
 
-} finally { $buildLock.Dispose() }
+} finally { Exit-OutLock $buildLock }

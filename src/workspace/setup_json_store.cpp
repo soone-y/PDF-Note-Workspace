@@ -258,13 +258,16 @@ static bool AtomicWriteSetupJsonIfValid(const std::filesystem::path& setup,
                                         const std::filesystem::path& workspaceRoot = {}) {
     if (outErr) outErr->clear();
     if (!ValidateSetupJsonForWrite(json)) {
-        if (outErr) *outErr = L"setup.json として安全に保存できない内容です。";
+        if (outErr) *outErr = localization::Text(L"setup.json.unsafe_content");
         return false;
     }
     auto observationRoot = workspaceRoot;
     if (observationRoot.empty()) if (const auto configured = ParseJsonStringField(json, "workspaceRoot")) {
         observationRoot = UTF8ToWide(*configured);
-        if (observationRoot.is_relative()) observationRoot = setup.parent_path() / observationRoot;
+        // Evidence is written below this root, so a network root must not become
+        // a local folder of the same name. Without a root nothing is recorded there.
+        if (HasNetworkOrDevicePrefix(observationRoot.native())) observationRoot.clear();
+        else if (observationRoot.is_relative()) observationRoot = setup.parent_path() / observationRoot;
     }
     write_checks::NormalOperation observation(observationRoot, setup);
     std::wstring err;
@@ -277,8 +280,8 @@ static bool AtomicWriteSetupJsonIfValid(const std::filesystem::path& setup,
     if (!utf8_file::ReadLimited(setup, kMaxSetupJsonBytes, &reread, &readErr) || reread != json ||
         !ValidateSetupJsonForWrite(reread)) {
         if (outErr) {
-            *outErr = readErr.empty() ? L"setup.json の保存後検証に失敗しました。"
-                                      : L"setup.json の保存後検証に失敗しました: " + readErr;
+            *outErr = readErr.empty() ? localization::Text(L"setup.json.verify_failed")
+                                      : localization::Text(L"setup.json.verify_failed_detail") + readErr;
         }
         return false;
     }
@@ -367,8 +370,8 @@ static bool EnsureDefaultSetupJson(const std::filesystem::path& exeDir,
     if (std::filesystem::exists(setup, setupEc) && !setupEc) return true;
     if (setupEc) {
         if (outError) {
-            *outError = L"setup.json の存在を確認できませんでした。\n\n" + setup.wstring() +
-                        L"\n\n理由:\n" + UTF8ToWide(setupEc.message());
+            *outError = localization::Text(L"setup.json.check_failed") + setup.wstring() +
+                        localization::Text(L"setup.json.reason_label") + UTF8ToWide(setupEc.message());
         }
         return false;
     }
@@ -380,10 +383,10 @@ static bool EnsureDefaultSetupJson(const std::filesystem::path& exeDir,
         if (!ReadExistingSetupJsonForAutoUpdate(legacy, &legacyJson, &legacyReason) ||
             !AtomicWriteSetupJsonIfValid(setup, legacyJson, &legacyReason)) {
             if (outError) {
-                *outError = L"旧 setup.json から新しい設定ファイルへ移行できませんでした。旧ファイルは変更していません。\n\n";
-                *outError += L"旧ファイル:\n" + legacy.wstring();
-                *outError += L"\n\n新ファイル:\n" + setup.wstring();
-                if (!legacyReason.empty()) *outError += L"\n\n理由:\n" + legacyReason;
+                *outError = localization::Text(L"setup.json.migrate_failed");
+                *outError += localization::Text(L"setup.json.old_file") + legacy.wstring();
+                *outError += localization::Text(L"setup.json.new_file") + setup.wstring();
+                if (!legacyReason.empty()) *outError += localization::Text(L"setup.json.reason_label") + legacyReason;
             }
             return false;
         }
@@ -393,12 +396,10 @@ static bool EnsureDefaultSetupJson(const std::filesystem::path& exeDir,
         std::wstring perr;
         if (!TryWriteTempDeleteOnCloseFile(exeDir, &perr)) {
             if (outError) {
-                *outError = L"setup.json を作成できません（exeファイルのあるフォルダに書き込みできません）。\n";
-                *outError += L"この起動では setup.json の自動作成は行いません。\n";
-                *outError += L"設定の一部が永続化されない可能性があります。\n\n";
-                *outError += L"exeDir:\n" + exeDir.wstring();
-                *outError += L"\n\nアクセス権・セキュリティ制御を確認してください。";
-                *outError += L"\nまれにウイルス対策アルゴリズムが自動作成されたファイルをブロックすることがあります。";
+                *outError = localization::Text(L"setup.json.folder_not_writable");
+                *outError += exeDir.wstring();
+                *outError += localization::Text(L"setup.json.check_access");
+                *outError += localization::Text(L"setup.json.antivirus_hint");
                 if (!perr.empty()) *outError += L"\n\n" + perr;
             }
             return false;
@@ -411,22 +412,18 @@ static bool EnsureDefaultSetupJson(const std::filesystem::path& exeDir,
     }
     if (ec || !std::filesystem::exists(root, ec)) {
         if (outError) {
-            *outError = g_config.studentMode ? L"授業フォルダを作成できませんでした。\n"
-                                             : L"上位項目フォルダを作成できませんでした。\n";
-            *outError += L"この起動では setup.json の自動作成は行いません。\n";
-            *outError += L"設定の一部が永続化されない可能性があります。\n\n";
+            *outError = g_config.studentMode ? localization::Text(L"setup.json.lecture_folder_failed")
+                                             : localization::Text(L"setup.json.parent_folder_failed");
             *outError += root.wstring();
-            *outError += L"\n\nアクセス権・セキュリティ制御を確認してください。";
+            *outError += localization::Text(L"setup.json.check_access");
         }
         return false;
     }
     if (!WriteSetupJsonFile(setup, exeDir, root)) {
         if (outError) {
-            *outError = L"setup.json の作成に失敗しました。\n";
-            *outError += L"この起動では setup.json の自動作成は行いません。\n";
-            *outError += L"設定の一部が永続化されない可能性があります。\n\n";
+            *outError = localization::Text(L"setup.json.create_failed") + L"\n\n";
             *outError += setup.wstring();
-            *outError += L"\n\nアクセス権・セキュリティ制御を確認してください。";
+            *outError += localization::Text(L"setup.json.check_access");
         }
         return false;
     }
@@ -463,7 +460,7 @@ bool ConsumePendingStartupNotice(std::wstring* outText, SoftNoticeKind* outKind)
 std::optional<std::wstring> LoadSetupWorkspaceRoot() {
     const auto exeDir = CurrentExecutableDirectoryForSetup();
     if (!exeDir) {
-        QueuePendingStartupNotice(L"実行ファイルのパス取得に失敗しました。", SoftNoticeKind::Error);
+        QueuePendingStartupNotice(localization::Text(L"setup.json.exe_path_failed"), SoftNoticeKind::Error);
         return std::nullopt;
     }
     std::filesystem::path setup = ResolveSetupJsonPath(*exeDir);
@@ -471,7 +468,7 @@ std::optional<std::wstring> LoadSetupWorkspaceRoot() {
     std::wstring setupErr;
     if (!EnsureDefaultSetupJson(*exeDir, setup, &setupErr)) {
         if (setupErr.empty()) {
-            setupErr = L"setup.json の作成に失敗しました。";
+            setupErr = localization::Text(L"setup.json.create_failed");
         }
         QueuePendingStartupNotice(setupErr, SoftNoticeKind::Error);
         return std::nullopt;
@@ -562,6 +559,13 @@ std::optional<std::wstring> LoadSetupWorkspaceRoot() {
     }
     std::filesystem::path root = UTF8ToWide(*ws);
 
+    // Judge the stored text before joining it or calling any file function: an
+    // existence check may contact a server, and joining would turn it into an
+    // unrelated local folder. The setup file itself is left as it is.
+    if (HasNetworkOrDevicePrefix(root.native())) {
+        QueuePendingStartupNotice(localization::Text(L"ui.layout.7f0f004af1ba"), SoftNoticeKind::Warning);
+        return defaultRoot.wstring();
+    }
     if (root.is_relative()) {
         root = *exeDir / root;
     }
@@ -578,15 +582,15 @@ std::optional<std::wstring> LoadSetupWorkspaceRoot() {
     if (!rootExists) {
         if (auto fallback = setup_workspace_path::FindFallback(*exeDir, root)) {
             std::wstring message = g_config.studentMode
-                ? L"指定された授業フォルダが見つからなかったため、候補のワークスペースに切り替えました。\n\n"
-                : L"指定された上位項目フォルダが見つからなかったため、候補のワークスペースに切り替えました。\n\n";
-            message += L"設定: " + root.wstring() + L"\n";
-            message += L"使用: " + fallback->wstring();
+                ? localization::Text(L"setup.json.lecture_folder_switched")
+                : localization::Text(L"setup.json.parent_folder_switched");
+            message += localization::Text(L"setup.json.configured_label") + root.wstring() + L"\n";
+            message += localization::Text(L"setup.json.used_label") + fallback->wstring();
             QueuePendingStartupNotice(message, SoftNoticeKind::Warning);
             root = *fallback;
         } else {
-            std::wstring message = g_config.studentMode ? L"指定された授業フォルダが見つかりません。\n\n"
-                                                        : L"指定された上位項目フォルダが見つかりません。\n\n";
+            std::wstring message = g_config.studentMode ? localization::Text(L"setup.json.lecture_folder_missing")
+                                                        : localization::Text(L"setup.json.parent_folder_missing");
             message += root.wstring();
             QueuePendingStartupNotice(message, SoftNoticeKind::Warning);
         }
@@ -650,7 +654,7 @@ std::optional<std::wstring> LoadSetupWorkspaceRoot() {
 void UpdateSetupJsonWorkspaceRoot(const std::wstring& newRoot) {
     if (newRoot.empty()) return;
     // No-network requirement: never persist UNC/device-prefix workspace roots.
-    if (newRoot.rfind(L"\\\\", 0) == 0) return;
+    if (HasNetworkOrDevicePrefix(newRoot)) return;
     bool isReparse = false;
     if (TryIsReparsePointNoFollow(std::filesystem::path(newRoot), isReparse) && isReparse) return;
     const auto exeDir = CurrentExecutableDirectoryForSetup();
@@ -666,7 +670,7 @@ void UpdateSetupJsonWorkspaceRoot(const std::wstring& newRoot) {
     std::wstring blockedReason;
     if (!ReadExistingSetupJsonForAutoUpdate(setup, &json, &blockedReason)) {
         if (!blockedReason.empty()) {
-            blockedReason += L"\n\n既存 setup.json を保護するため、ワークスペースパスの自動更新を中止しました。";
+            blockedReason += localization::Text(L"setup.json.keep_workspace");
             ShowSoftNotice(g_hMainWnd, blockedReason, SoftNoticeKind::Warning);
         }
         return;
@@ -715,11 +719,12 @@ std::vector<std::wstring> LoadSetupTempExternalLectureDirs() {
     for (const auto& item : entries) {
         if (item.empty()) continue;
         std::filesystem::path p = UTF8ToWide(item);
+        if (HasNetworkOrDevicePrefix(p.native())) continue; // before joining: see path_safety.h
         if (p.is_relative()) {
             p = *exeDir / p;
         }
         std::wstring w = p.wstring();
-        if (w.rfind(L"\\\\", 0) == 0) continue; // block UNC/device paths
+        if (HasNetworkOrDevicePrefix(w)) continue; // block UNC/device paths
         bool isReparse = false;
         if (TryIsReparsePointNoFollow(p, isReparse) && isReparse) continue;
         result.push_back(std::move(w));
@@ -734,7 +739,7 @@ static std::string BuildSetupPathArrayJson(const std::filesystem::path& exeDir,
     bool first = true;
     for (const auto& w : dirs) {
         if (w.empty()) continue;
-        if (w.rfind(L"\\\\", 0) == 0) continue; // block UNC/device paths
+        if (HasNetworkOrDevicePrefix(w)) continue; // block UNC/device paths
         std::filesystem::path p = w;
         bool isReparse = false;
         if (TryIsReparsePointNoFollow(p, isReparse) && isReparse) continue;
@@ -800,7 +805,7 @@ bool PersistSetupTempExternalLectureDirs(const std::vector<std::wstring>& dirs,
     if (outError) outError->clear();
     const auto exeDir = CurrentExecutableDirectoryForSetup();
     if (!exeDir) {
-        if (outError) *outError = L"実行ファイルのあるフォルダを取得できませんでした。";
+        if (outError) *outError = localization::Text(L"setup.json.exe_folder_failed");
         return false;
     }
     std::filesystem::path setup = ResolveSetupJsonPath(*exeDir);
@@ -811,11 +816,11 @@ bool PersistSetupTempExternalLectureDirs(const std::vector<std::wstring>& dirs,
         std::wstring blockedReason;
         if (!ReadExistingSetupJsonForAutoUpdate(setup, &json, &blockedReason)) {
             if (!blockedReason.empty()) {
-                blockedReason += L"\n\n既存 setup.json を保護するため、一時パスの外部フォルダ一覧の保存を中止しました。";
+                blockedReason += localization::Text(L"setup.json.keep_temp_paths");
                 ShowSoftNotice(g_hMainWnd, blockedReason, SoftNoticeKind::Warning);
             }
             if (outError) *outError = blockedReason.empty()
-                ? L"既存の設定ファイルを安全に更新できませんでした。" : blockedReason;
+                ? localization::Text(L"setup.json.update_unsafe") : blockedReason;
             return false;
         }
     } else {
@@ -826,7 +831,7 @@ bool PersistSetupTempExternalLectureDirs(const std::vector<std::wstring>& dirs,
         }
         json = ReadTextFileUtf8(setup);
         if (json.empty()) {
-            if (outError) *outError = L"作成後の設定ファイルを読み込めませんでした。";
+            if (outError) *outError = localization::Text(L"setup.json.read_new_failed");
             return false;
         }
     }
@@ -899,7 +904,7 @@ bool PersistSetupTempExternalLectureDirs(const std::vector<std::wstring>& dirs,
     std::wstring werr;
     const bool saved = AtomicWriteSetupJsonIfValid(setup, json, &werr);
     if (!saved && outError) {
-        *outError = werr.empty() ? L"設定ファイルを安全に保存できませんでした。" : werr;
+        *outError = werr.empty() ? localization::Text(L"setup.json.save_failed") : werr;
     }
     return saved;
 }
@@ -979,7 +984,7 @@ bool PersistAnnotToolUiConfigToSetupJson(const AnnotToolUiConfigCandidate& prepa
         std::wstring blockedReason;
         if (!ReadExistingSetupJsonForAutoUpdate(setup, &json, &blockedReason)) {
             if (!blockedReason.empty()) {
-                blockedReason += L"\n\n既存 setup.json を保護するため、注釈ツールUI設定の保存を中止しました。";
+                blockedReason += localization::Text(L"setup.json.keep_tool_ui");
                 ShowSoftNotice(g_hMainWnd, blockedReason, SoftNoticeKind::Warning);
             }
             return false;

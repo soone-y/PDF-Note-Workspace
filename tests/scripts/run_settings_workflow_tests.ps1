@@ -33,16 +33,17 @@ $buildMetadata = Get-Content -LiteralPath $buildInfo -Raw
 if ($buildMetadata -notmatch "(?m)^locale\s+$Locale\s*$" -or $buildMetadata -notmatch '(?m)^edition\s+full\s*$') {
     throw "The real UI workflow driver requires matching locale and Full build-info."
 }
+. (Join-Path $PSScriptRoot 'test_build_cache.ps1')
 $compiler = (Get-Command g++ -ErrorAction Stop).Source
 $fixture = Join-Path $outDir ("settings_workflow_" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $fixture -ErrorAction Stop | Out-Null
 if (-not $FontBoundaryOnly) {
     $guideUnit = Join-Path $fixture "empty_view_guide_tests.exe"
     $guideLog = Join-Path $fixture "empty_view_guide_tests.log"
-    & $compiler -std=c++17 -Wall -Wextra -Werror -static-libgcc -static-libstdc++ `
-        -I (Join-Path $repoRoot "src") (Join-Path $repoRoot "tests/unit/empty_view_guide_tests.cpp") `
-        (Join-Path $repoRoot "src/ui/empty_view_guide.cpp") -lgdi32 -o $guideUnit
-    if ($LASTEXITCODE -ne 0) { throw "Empty guide component tests did not compile. Evidence: $fixture" }
+    Invoke-TestBuild -Name "empty_view_guide_tests" -RepoRoot $repoRoot -Compiler $compiler `
+        -CxxFlags @("-std=c++17", "-Wall", "-Wextra", "-Werror", "-Isrc") `
+        -Sources @("tests/unit/empty_view_guide_tests.cpp", "src/ui/empty_view_guide.cpp") `
+        -LinkArguments @("-static-libgcc", "-static-libstdc++", "-lgdi32") -Output $guideUnit
     & $guideUnit *> $guideLog
     if ($LASTEXITCODE -ne 0) { Get-Content $guideLog; throw "Empty guide component tests failed. Evidence: $fixture" }
     $guideSummary = Get-Content $guideLog -Raw
@@ -52,11 +53,10 @@ if (-not $FontBoundaryOnly) {
     Write-Host $guideSummary.Trim()
 }
 $driver = Join-Path $fixture "settings_workflow_app_tests.exe"
-& $compiler -std=c++17 -Wall -Wextra -Werror -static-libgcc -static-libstdc++ `
-    -I (Join-Path $repoRoot "src") -I (Join-Path $repoRoot "third_party/pdfium/include") `
-    (Join-Path $repoRoot "tests/integration/settings_workflow_app_tests.cpp") `
-    (Join-Path $repoRoot "src/clrop/json.cpp") -lgdi32 -lcomctl32 -o $driver
-if ($LASTEXITCODE -ne 0) { throw "Settings workflow driver compilation failed." }
+Invoke-TestBuild -Name "settings_workflow_app_tests" -RepoRoot $repoRoot -Compiler $compiler `
+    -CxxFlags @("-std=c++17", "-Wall", "-Wextra", "-Werror", "-Isrc", "-Ithird_party/pdfium/include") `
+    -Sources @("tests/integration/settings_workflow_app_tests.cpp", "src/clrop/json.cpp") `
+    -LinkArguments @("-static-libgcc", "-static-libstdc++", "-lgdi32", "-lcomctl32") -Output $driver
 # Never delete/reuse past test evidence. All app/setup/import/output paths stay
 # under this new fixture; the driver's nested job kills its children on timeout.
 $appDir = Join-Path $fixture "app"

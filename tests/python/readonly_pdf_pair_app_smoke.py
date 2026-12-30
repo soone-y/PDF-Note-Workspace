@@ -14,9 +14,11 @@ import time
 import uuid
 
 import readonly_viewer_next_app_smoke as ui
+from smoke_files import with_smoke_files
 
 
-def main():
+@with_smoke_files
+def main(files):
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root))
     from tools.dev.isolated_app_test import protect_entry_point
@@ -36,8 +38,8 @@ def main():
     output.mkdir(parents=True)
     runtime = output / 'runtime'; runtime.mkdir()
     for name in (exe.name, 'pdfium.dll', 'libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll', 'LICENSE.md'):
-        shutil.copyfile(exe.parent / name, runtime / name)
-    shutil.copytree(exe.parent / 'licenses', runtime / 'licenses')
+        files.copy(exe.parent / name, runtime / name)
+    shutil.copytree(exe.parent / 'licenses', runtime / 'licenses', copy_function=files.copy)
     exe = runtime / exe.name
     ui.WINDOW_CLASS = 'PdfReadonlyViewerWindow'
     pdf = output / 'pair.pdf'
@@ -85,13 +87,22 @@ def main():
     def run(label, check):
         startup = subprocess.STARTUPINFO(); startup.dwFlags = subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = 4
-        process = subprocess.Popen([str(exe), str(pdf)], cwd=runtime, startupinfo=startup)
+        process = files.launch([str(exe), str(pdf)], cwd=runtime, startupinfo=startup)
         hwnd = None
         try:
-            ui.wait_for(lambda: ui.find_window(process.pid), 'owned viewer window')
-            hwnd = ui.find_window(process.pid)
-            ui.wait_for(lambda: ui.u.IsWindowVisible(hwnd), 'visible viewer')
-            time.sleep(0.5)
+            def panel_ready():
+                nonlocal hwnd
+                ui.require(process.poll() is None, 'viewer stays alive until the PDF panel is ready')
+                hwnd = ui.find_window(process.pid)
+                if not hwnd or not ui.u.IsWindowVisible(hwnd):
+                    return False
+                panel = ui.u.GetDlgItem(hwnd, 1002)
+                rect = wt.RECT()
+                return (panel and ui.u.IsWindowVisible(panel)
+                        and ui.u.GetClientRect(panel, ct.byref(rect))
+                        and rect.right > 0 and rect.bottom > 0)
+
+            ui.wait_for(panel_ready, 'visible PDF panel with a nonempty client area')
             check(hwnd)
             evidence.append(label)
         finally:

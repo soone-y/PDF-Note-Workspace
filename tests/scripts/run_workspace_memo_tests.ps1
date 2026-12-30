@@ -11,28 +11,26 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (-not $?) { throw "Artifact capacity test runner failed." }
 $outputDir = Join-Path $repoRoot "out/tests"
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+. (Join-Path $PSScriptRoot 'test_build_cache.ps1')
 $compiler = (Get-Command g++ -ErrorAction Stop).Source
 $resource = Join-Path $outputDir "workspace_memo_tests_resource.o"
 & windres --codepage=65001 -I (Join-Path $repoRoot "src") -I (Join-Path $repoRoot "src/resources") `
     -i (Join-Path $repoRoot "src/resources/app.rc") -o $resource -O coff
 if ($LASTEXITCODE -ne 0) { throw "Resource compilation failed." }
 $testExe = Join-Path $outputDir "workspace_memo_tests.exe"
-& $compiler -std=c++17 -Wall -Wextra -DWORKSPACE_MEMO_TESTING -I (Join-Path $repoRoot "src") `
-    (Join-Path $repoRoot "tests/unit/workspace_memo_tests.cpp") `
-    (Join-Path $repoRoot "src/workspace/workspace_memo_store.cpp") $resource -o $testExe
-if ($LASTEXITCODE -ne 0) { throw "Workspace memo test compilation failed." }
+Invoke-TestBuild -Name "workspace_memo_tests" -RepoRoot $repoRoot -Compiler $compiler `
+    -CxxFlags @("-std=c++17", "-Wall", "-Wextra", "-DWORKSPACE_MEMO_TESTING", "-Isrc") `
+    -Sources @("tests/unit/workspace_memo_tests.cpp", "src/workspace/workspace_memo_store.cpp") `
+    -LinkArguments @($resource) -Output $testExe
 Push-Location $repoRoot
 try {
     & $testExe
     if ($LASTEXITCODE -ne 0) { throw "Workspace memo tests failed." }
     $uiExe = Join-Path $outputDir "workspace_memo_ui_tests.exe"
-    & $compiler -std=c++17 -Wall -Wextra -DWORKSPACE_MEMO_TESTING -I (Join-Path $repoRoot "src") `
-        -I (Join-Path $repoRoot "third_party/pdfium/include") `
-        (Join-Path $repoRoot "tests/unit/workspace_memo_ui_tests.cpp") `
-        (Join-Path $repoRoot "src/workspace/workspace_memo.cpp") `
-        (Join-Path $repoRoot "src/workspace/workspace_memo_store.cpp") $resource `
-        -lcomctl32 -limm32 -lgdi32 -o $uiExe
-    if ($LASTEXITCODE -ne 0) { throw "Workspace memo UI compilation failed." }
+    Invoke-TestBuild -Name "workspace_memo_ui_tests" -RepoRoot $repoRoot -Compiler $compiler `
+        -CxxFlags @("-std=c++17", "-Wall", "-Wextra", "-DWORKSPACE_MEMO_TESTING", "-Isrc", "-Ithird_party/pdfium/include") `
+        -Sources @("tests/unit/workspace_memo_ui_tests.cpp", "src/workspace/workspace_memo.cpp", "src/workspace/workspace_memo_store.cpp") `
+        -LinkArguments @($resource, "-lcomctl32", "-limm32", "-lgdi32") -Output $uiExe
     & $uiExe
     if ($LASTEXITCODE -ne 0) { throw "Workspace memo UI tests failed." }
     & python (Join-Path $repoRoot "tests/python/test_workspace_memo_integration.py")
@@ -43,11 +41,10 @@ try {
         $appTests = Join-Path $outputDir "workspace_memo_app_tests.exe"
         # Pin the test driver's C++ runtime. An earlier unrelated DLL on PATH
         # must not prevent the driver from entering main (0xc0000139).
-        & $compiler -std=c++17 -Wall -Wextra -static-libgcc -static-libstdc++ -I (Join-Path $repoRoot "src") `
-            -I (Join-Path $repoRoot "third_party/pdfium/include") `
-            (Join-Path $repoRoot "tests/integration/workspace_memo_app_tests.cpp") `
-            (Join-Path $repoRoot "src/clrop/json.cpp") $resource -o $appTests
-        if ($LASTEXITCODE -ne 0) { throw "Workspace memo actual-app test compilation failed." }
+        Invoke-TestBuild -Name "workspace_memo_app_tests" -RepoRoot $repoRoot -Compiler $compiler `
+            -CxxFlags @("-std=c++17", "-Wall", "-Wextra", "-Isrc", "-Ithird_party/pdfium/include") `
+            -Sources @("tests/integration/workspace_memo_app_tests.cpp", "src/clrop/json.cpp") `
+            -LinkArguments @($resource, "-static-libgcc", "-static-libstdc++") -Output $appTests
         $fixture = Join-Path $outputDir ("workspace_memo_app_" + [guid]::NewGuid().ToString("N"))
         $appDir = Join-Path $fixture "app"
         New-Item -ItemType Directory -Path $appDir -Force | Out-Null

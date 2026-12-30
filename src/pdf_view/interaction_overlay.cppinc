@@ -315,12 +315,15 @@ static void DrawReadablePathOverlayForPage(HDC hdc, int pageIndex, double pageLe
     }
 }
 
-void DrawReadableTextOverlay(HDC hdc, const RECT& client) {
+void DrawReadableTextOverlay(HDC hdc, const RECT& client, pdf_page_paint::Range range) {
     if (!g_readableTextOverlay || !hdc || g_pdf.kind == DocKind::None) return;
     std::map<std::pair<int, std::wstring>, HFONT> fonts;
     int oldBk = SetBkMode(hdc, TRANSPARENT);
-    for (int pageIndex = 0; pageIndex < static_cast<int>(g_pdf.pages.size()); ++pageIndex) {
+    const size_t end = std::min(range.end, g_pdf.pages.size());
+    for (size_t i = range.first; i < end; ++i) {
+        const int pageIndex = static_cast<int>(i);
         const auto& page = g_pdf.pages[static_cast<size_t>(pageIndex)];
+        if (page.pixels.empty()) continue;
         const double pageLeft = PageClientLeft(pageIndex);
         const double pageTop = PageClientTop(pageIndex);
         const double pageRight = pageLeft + page.w;
@@ -1001,7 +1004,7 @@ void DrawEraserHitVisualization(HDC hdc, const RECT& client) {
                         const int width = static_cast<int>(std::round(ann.width * kDpi / 72.0 * g_pdf.scale));
                         ui::ScopedPen pen(CreatePen(PS_SOLID, std::max(thick, width), hitColor));
                         ui::ScopedSelectObject selected(hdc, pen.get());
-                        Polyline(hdc, pts.data(), static_cast<int>(pts.size()));
+                        gdi_polyline::Draw(hdc, pts.data(), pts.size());
                     }
                 }
                 break;
@@ -1565,6 +1568,42 @@ static bool VerifyTextBoxFontPresetCommands(HWND owner, std::wstring* trace, std
     return true;
 }
 
+// The direct WM_CHAR path ignores printable keys while an IME is open.
+// Isolate just the test window for this synthetic keystroke. Never switch
+// the user's IME mode or terminate a composition to make the test pass.
+bool SendPdfTextboxProbeChar(wchar_t ch, std::wstring* trace, std::wstring* error) {
+    const HWND view = g_hPdfView;
+    if (!view || !g_pdf.editingText) {
+        if (error) *error = L"Textbox direct input requires an active editor.";
+        return false;
+    }
+    const bool imeOpen = IsImeOpen(view);
+    const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (trace) *trace += L"pdf_textbox:direct_char ime_open=" + std::to_wstring(imeOpen) +
+        L" composing=" + std::to_wstring(g_pdf.imeComposing) +
+        L" ctrl=" + std::to_wstring(control) + L"\n";
+    if (control || g_pdf.imeComposing || !g_pdf.imeComp.empty()) {
+        if (error) *error = L"Textbox direct input requires no Ctrl key or active composition.";
+        return false;
+    }
+    HIMC previous = imeOpen ? ImmAssociateContext(view, nullptr) : nullptr;
+    if (imeOpen && !previous) {
+        if (error) *error = L"Could not detach the test window's open IME for direct input.";
+        return false;
+    }
+    const size_t before = g_pdf.editText.size();
+    SendMessageW(view, WM_CHAR, ch, 1);
+    if (previous && !ImmAssociateContextEx(view, previous, 0)) {
+        if (error) *error = L"Could not restore the test window's IME context.";
+        return false;
+    }
+    if (g_pdf.editText.size() != before + 1) {
+        if (error) *error = L"Textbox direct input did not insert one character.";
+        return false;
+    }
+    return true;
+}
+
 // Automation-only: the PDF UI owner borrows and restores its annotation/history state.
 bool RunPdfTextboxReeditFontProbe(HWND owner, std::wstring* trace, std::wstring* outError) {
     if (!owner || !g_hPdfView || g_pdf.kind != DocKind::Pdf || g_pdf.pages.empty() || g_pdf.editingText) {
@@ -1797,10 +1836,8 @@ bool RunPdfTextboxReeditFontProbe(HWND owner, std::wstring* trace, std::wstring*
                 if (!opened) return fail();
                 if (!VerifyTextBoxReeditHoverCaret(outError)) return false;
                 hoverChecks += 9;
-                const size_t beforeInputLength = g_pdf.editText.size();
-                if (cycle % 2) SendMessageW(g_hPdfView, WM_CHAR, L'X', 0);
+                if (cycle % 2 && !SendPdfTextboxProbeChar(L'X', trace, outError)) return false;
                 const auto expectedText = g_pdf.editText;
-                if (expectedText.size() != beforeInputLength + (cycle % 2 ? 1 : 0)) return fail();
                 EndInlineTextEditing(g_hPdfView, true);
                 if (g_pdf.editingText || g_annots.size() != originalAnnots.size() + 1 ||
                     g_annots[index].id != fixture.id || g_annots[index].fontPt != fixture.fontPt ||
@@ -1851,7 +1888,7 @@ bool RunPdfTextboxReeditFontProbe(HWND owner, std::wstring* trace, std::wstring*
             saveSnapshot.size() != g_annots.size() + 1 ||
             saveSnapshot[static_cast<size_t>(index)].writingMode != TextWritingMode::VerticalRl) return fail();
         g_pdf.editCaret = g_pdf.editText.size(); ClearEditSelection();
-        SendMessageW(g_hPdfView, WM_CHAR, L'Z', 0);
+        if (!SendPdfTextboxProbeChar(L'Z', trace, outError)) return false;
         CommitTextEditing(g_hPdfView, true);
         const auto edited = g_annots[static_cast<size_t>(index)];
         if (edited.writingMode != TextWritingMode::VerticalRl || edited.text != box.text + L"Z" ||

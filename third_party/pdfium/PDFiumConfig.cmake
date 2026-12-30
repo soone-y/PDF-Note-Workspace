@@ -16,7 +16,7 @@ find_path(PDFium_INCLUDE_DIR
     PATH_SUFFIXES "include"
 )
 
-set(PDFium_VERSION "161.0.8206.0")
+set(PDFium_VERSION "162.0.8244.0")
 
 if(WIN32)
   find_file(PDFium_LIBRARY

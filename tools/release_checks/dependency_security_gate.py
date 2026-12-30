@@ -35,7 +35,6 @@ LOCAL_PATCHES = (
     ("third_party/md4c", "patches/0004-explicit-table-continuation.patch"),
     ("third_party/md4c", "patches/0005-clro-line-boundaries.patch"),
     ("third_party/md4c", "patches/0006-code-fence-source-extents.patch"),
-    ("third_party/pdfium", "patches/0001-fix-ijg-notice-link.patch"),
     ("third_party/microtex", "patches/0001-embedded-windows-math-compatibility.patch"),
 )
 

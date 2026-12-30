@@ -507,10 +507,8 @@ static std::wstring LoadHelpText() {
     const auto exeDir = GetExeDir();
     candidates.push_back(exeDir / L"docs" / fileName);
     candidates.push_back(exeDir / fileName);
-    candidates.push_back(std::filesystem::current_path() / L"docs" / fileName);
     if (!isEn) {
         candidates.push_back(exeDir / L"開発ドキュメント" / L"ヘルプについて.txt");
-        candidates.push_back(std::filesystem::current_path() / L"開発ドキュメント" / L"ヘルプについて.txt");
     }
     for (const auto& path : candidates) {
         if (auto text = ReadUtf8TextFile(path)) {

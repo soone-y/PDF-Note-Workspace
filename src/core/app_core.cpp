@@ -543,12 +543,9 @@ void CheckAndPromptClassdirMismatch(HWND hWnd, const std::wstring& workspaceRoot
     if (currentClassdir == setupClassdir) return;
     
     // ずれている場合、ユーザーに選択を促す
-    std::wstring message = L"workspace.jsonのclassesDirが異なります。\n\n";
-    message += L"setup.json側: " + setupClassdir + L"\n";
-    message += L"workspace.json側: " + currentClassdir + L"\n\n";
-    message += L"workspace.jsonを更新して合わせますか？\n";
+    const std::wstring message = localization::Format(L"setup.workspace.classes_dir_mismatch", {{L"setup", setupClassdir}, {L"workspace", currentClassdir}});
     
-    if (ConfirmAppCoreYesNo(hWnd, L"classDirの確認", message, SoftNoticeKind::Warning,
+    if (ConfirmAppCoreYesNo(hWnd, localization::Text(L"setup.workspace.classes_dir_title"), message, SoftNoticeKind::Warning,
                             SilentDialogResult::No, SilentDialogResult::No)) {
         // workspace.jsonのclassesDirをsetup側のディレクトリ名に更新
         std::string newWsjson = wsjson_str;
@@ -556,7 +553,7 @@ void CheckAndPromptClassdirMismatch(HWND hWnd, const std::wstring& workspaceRoot
             json_fields::IsSyntacticallyValidJsonLite(newWsjson)) {
             std::wstring werr;
             if (workspace_config::AtomicWriteUtf8WithWorkspaceDirs(wsjson, newWsjson, std::filesystem::path(workspaceRoot), &werr)) {
-                ShowAppCoreSoftNotice(hWnd, L"workspace.json の classesDir を更新しました。",
+                ShowAppCoreSoftNotice(hWnd, localization::Text(L"setup.workspace.classes_dir_saved"),
                                       SoftNoticeKind::Info);
             }
         }

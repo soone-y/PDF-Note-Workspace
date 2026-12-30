@@ -1,0 +1,207 @@
+diff --git a/sw/source/core/inc/scriptinfo.hxx b/sw/source/core/inc/scriptinfo.hxx
+--- a/sw/source/core/inc/scriptinfo.hxx
++++ b/sw/source/core/inc/scriptinfo.hxx
+@@ -316,7 +316,7 @@
+     static void CJKJustify( const OUString& rText, KernArray& rKernArray,
+                                   TextFrameIndex nStt,
+                                   TextFrameIndex nLen, LanguageType aLang,
+-                                  tools::Long nSpaceAdd, bool bIsSpaceStop );
++                                  tools::Long nScaledSpace, bool bIsSpaceStop );
+
+     /// return a frame for the node, ScriptInfo is its member...
+     /// (many clients need both frame and SI, and both have to match)
+diff --git a/sw/source/core/text/itrform2.cxx b/sw/source/core/text/itrform2.cxx
+--- a/sw/source/core/text/itrform2.cxx
++++ b/sw/source/core/text/itrform2.cxx
+@@ -2401,6 +2401,7 @@
+         // text with emphasis dots, without advancing a whole grid row.
+         const SwFont* pFont = GetInfo().GetFont();
+         SwTwips nDotSpace = 0;
++        SwTwips nDotLeading = 0;
+         if (pFont && (pFont->GetEmphasisMark() & FontEmphasisMark::Style) == FontEmphasisMark::Dot
+             && !(pFont->GetEmphasisMark() & FontEmphasisMark::PosBelow)
+             && pFont->GetActual() == SwFontScript::CJK
+@@ -2410,11 +2411,19 @@
+             && m_pFrame->GetDoc().getIDocumentSettingAccess().get(
+                 DocumentSettingId::MS_WORD_COMP_GRID_METRICS))
+         {
+-            nDotSpace = pFont->GetHeight(SwFontScript::CJK) * 3 / 10;
++            const SwTwips nEm = pFont->GetHeight(SwFontScript::CJK);
++            nDotSpace = nEm * 3 / 10;
++            if (pFont->GetLanguage() == LANGUAGE_JAPANESE)
++            {
++                // The grid centers a font whose ascent already contains
++                // the emphasis band (1/4 em). Avoid counting its half twice.
++                nDotSpace = nEm / 3;
++                nDotLeading = nEm / 8;
++            }
+             nLineHeight += nDotSpace;
+         }
+         m_pCurr->Height( nLineHeight, false );
+-        m_pCurr->SetAscent( nAsc + nDotSpace );
++        m_pCurr->SetAscent( nAsc + nDotSpace - nDotLeading );
+         m_pInf->GetParaPortion()->SetFixLineHeight();
+
+         // we ignore any line spacing options except from ...
+diff --git a/sw/source/core/text/porlay.cxx b/sw/source/core/text/porlay.cxx
+--- a/sw/source/core/text/porlay.cxx
++++ b/sw/source/core/text/porlay.cxx
+@@ -2482,13 +2482,15 @@
+ void SwScriptInfo::CJKJustify( const OUString& rText, KernArray& rKernArray,
+                                      TextFrameIndex const nStt,
+                                      TextFrameIndex const nLen, LanguageType aLang,
+-                                     tools::Long nSpaceAdd, bool bIsSpaceStop )
++                                     tools::Long nScaledSpace, bool bIsSpaceStop )
+ {
+     assert( sal_Int32(nStt) >= 0 );
+     if (sal_Int32(nLen) <= 0)
+         return;
+
+-    tools::Long nSpaceSum = 0;
++    // Accumulate the original fixed-point spacing before converting to
++    // twips. Losing a fraction of a twip per cell displaces the last dots.
++    sal_Int64 nSpaceSum = 0;
+     const lang::Locale &rLocale = g_pBreakIt->GetLocale( aLang );
+     sal_Int32 nDone = 0;
+     sal_Int32 nNext(nStt);
+@@ -2500,9 +2502,9 @@
+                     rLocale,
+                     i18n::CharacterIteratorMode::SKIPCELL, 1, nDone );
+             if (nNext < sal_Int32(nStt + nLen) || !bIsSpaceStop)
+-                nSpaceSum += nSpaceAdd;
+-        }
+-        rKernArray[nI] += nSpaceSum;
++                nSpaceSum += nScaledSpace;
++        }
++        rKernArray[nI] += nSpaceSum / double(SPACING_PRECISION_FACTOR);
+     }
+ }
+ /* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/sw/source/core/txtnode/fntcache.cxx b/sw/source/core/txtnode/fntcache.cxx
+--- a/sw/source/core/txtnode/fntcache.cxx
++++ b/sw/source/core/txtnode/fntcache.cxx
+@@ -890,6 +890,21 @@
+
+ namespace
+ {
++tools::Long lcl_CJKSpacing(const SwDrawTextInfo& rInf)
++{
++    const SwFont* pFont = rInf.GetFont();
++    if (pFont && pFont->GetActual() == SwFontScript::CJK
++        && pFont->GetLanguage() == LANGUAGE_JAPANESE
++        && (pFont->GetEmphasisMark() & FontEmphasisMark::Style) == FontEmphasisMark::Dot
++        && !(pFont->GetEmphasisMark() & FontEmphasisMark::PosBelow)
++        && rInf.GetFrame() && !rInf.GetFrame()->IsVertical()
++        && rInf.GetFrame()->GetDoc().getIDocumentSettingAccess().get(
++            DocumentSettingId::MS_WORD_COMP_GRID_METRICS))
++        return rInf.GetSpace();
++    // Preserve the existing whole-twip advances in other runs.
++    return (rInf.GetSpace() / SPACING_PRECISION_FACTOR) * SPACING_PRECISION_FACTOR;
++}
++
+ void lcl_SnapToGridEdge(const SwDrawTextInfo& rInf, KernArray* pKernArray, tools::Long nGridWidth,
+                         tools::Long nSpaceAdd)
+ {
+@@ -1159,6 +1174,29 @@
+         }
+     }
+
++    // A hanging Japanese stop takes no space in the justified line.
++    // Expose its half cell to the PDF mark renderer, without shifting the
++    // glyph or the following line. An ordinary one-character run has width.
++    if (!rInf.GetWidth() && rInf.GetLen() == TextFrameIndex(1)
++        && rInf.GetIdx() >= TextFrameIndex(0) && sal_Int32(rInf.GetIdx()) < rInf.GetText().getLength()
++        && !bSwitchL2R && !bSwitchH2V && rInf.GetFont()
++        && rInf.GetFrame() && !rInf.GetFrame()->IsVertical()
++        && rInf.GetFont()->GetActual() == SwFontScript::CJK
++        && rInf.GetFont()->GetLanguage() == LANGUAGE_JAPANESE
++        && (rInf.GetFont()->GetEmphasisMark() & FontEmphasisMark::Style) == FontEmphasisMark::Dot
++        && !(rInf.GetFont()->GetEmphasisMark() & FontEmphasisMark::PosBelow)
++        && rInf.GetShell() && rInf.GetShell()->GetViewOptions()->IsPDFExport())
++    {
++        const sal_Int32 nStart = sal_Int32(rInf.GetIdx());
++        const sal_Unicode c = rInf.GetText()[nStart];
++        if (c == 0x3001 || c == 0x3002)
++        {
++            KernArray aCell{ rInf.GetFont()->GetHeight(SwFontScript::CJK) / 2.0 };
++            rInf.GetOut().DrawTextArray(aTextOriginPos, rInf.GetText(), aCell, {}, nStart, 1);
++            return;
++        }
++    }
++
+     // DIRECT PAINTING WITHOUT SCREEN ADJUSTMENT
+
+     if ( bDirectPrint )
+@@ -1241,7 +1279,7 @@
+                     if (!MsLangId::isKorean(aLang))
+                     {
+                         SwScriptInfo::CJKJustify( rInf.GetText(), aKernArray,
+-                                rInf.GetIdx(), rInf.GetLen(), aLang, nSpaceAdd, rInf.IsSpaceStop() );
++                                rInf.GetIdx(), rInf.GetLen(), aLang, lcl_CJKSpacing(rInf), rInf.IsSpaceStop() );
+
+                         bSpecialJust = true;
+                         nSpaceAdd = 0;
+@@ -1462,7 +1500,7 @@
+                 if (!MsLangId::isKorean(aLang))
+                 {
+                     SwScriptInfo::CJKJustify( rInf.GetText(), aKernArray,
+-                            rInf.GetIdx(), rInf.GetLen(), aLang, nSpaceAdd, rInf.IsSpaceStop() );
++                            rInf.GetIdx(), rInf.GetLen(), aLang, lcl_CJKSpacing(rInf), rInf.IsSpaceStop() );
+
+                     nSpaceAdd = 0;
+                 }
+@@ -1954,7 +1992,7 @@
+             if (!MsLangId::isKorean(aLang))
+             {
+                 SwScriptInfo::CJKJustify( rInf.GetText(), aKernArray,
+-                        rInf.GetIdx(), rInf.GetLen(), aLang, nSpaceAdd, rInf.IsSpaceStop() );
++                        rInf.GetIdx(), rInf.GetLen(), aLang, lcl_CJKSpacing(rInf), rInf.IsSpaceStop() );
+
+                 nSpaceAdd = 0;
+             }
+diff --git a/vcl/source/pdf/pdfwriter_impl.cxx b/vcl/source/pdf/pdfwriter_impl.cxx
+--- a/vcl/source/pdf/pdfwriter_impl.cxx
++++ b/vcl/source/pdf/pdfwriter_impl.cxx
+@@ -94,6 +94,7 @@
+ #include <pdf/COSWriter.hxx>
+ #include <fontsubset.hxx>
+ #include <font/EmphasisMark.hxx>
++#include <unicode/uchar.h>
+ #include <font/PhysicalFontFace.hxx>
+ #include <salgdi.hxx>
+ #include <textlayout.hxx>
+@@ -6270,7 +6271,33 @@
+             else
+             {
+                 aAdjOffset = basegfx::B2DPoint(aOffset.X(), aOffset.Y());
+-                aAdjOffset.adjustX(aRectangle.getMinX() + (aRectangle.getWidth() - aEmphasisMark.GetWidth()) / 2 );
++                // A Japanese dot belongs to the full character cell. A comma or
++                // period only occupies one corner of it. The layout positions
++                // are device pixels, while the mark outline uses logic units.
++                const sal_Int32 nChar = pGlyph->charPos();
++                const bool bJapaneseDot
++                    = (nEmphMark & FontEmphasisMark::Style) == FontEmphasisMark::Dot
++                      && !(nEmphMark & FontEmphasisMark::PosBelow)
++                      && !bVertical && fAngle == 0 && fXScale == 1
++                      && m_aCurrentPDFState.m_aFont.GetLanguage() == LANGUAGE_JAPANESE
++                      && pGlyph->charCount() == 1 && pGlyph->origWidth() > 0
++                      && nChar >= 0 && nChar < rText.getLength();
++                const auto nWidthClass = bJapaneseDot
++                    ? u_getIntPropertyValue(rText[nChar], UCHAR_EAST_ASIAN_WIDTH) : U_EA_NEUTRAL;
++                if (nWidthClass == U_EA_WIDE || nWidthClass == U_EA_FULLWIDTH)
++                {
++                    const double fDotWidth = LogicWidthToDevicePixel(aEmphasisMark.GetWidth());
++                    // Use the actual advance for a compressed punctuation cell,
++                    // even if a style boundary put it in a run of its own.
++                    const double fCell = pGlyph->newWidth() > 0
++                        ? std::min(pGlyph->newWidth(), pGlyph->origWidth()) : pGlyph->origWidth();
++                    aAdjOffset.adjustX((fCell - fDotWidth) / 2);
++                    aAdjOffset.adjustY(aEmphasisMark.GetYOffset()
++                                       - LogicHeightToDevicePixel(aEmphasisMark.GetYOffset())
++                                       - nPixelFontHeight / 12.0);
++                }
++                else
++                    aAdjOffset.adjustX(aRectangle.getMinX() + (aRectangle.getWidth() - aEmphasisMark.GetWidth()) / 2);
+             }
+
+             aAdjOffset = aRotScale.transform( aAdjOffset );

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core/path_safety.h"
+#include "core/localization.h"
 #include "file_output/file_output.h"
 #include "note/note_identity_store.h"
 #include <filesystem>
@@ -110,7 +111,7 @@ inline TextStorageSnapshot LoadTextStorageSnapshot(const std::wstring& path,
     if (snapshot.hasStage) {
         if (stageRef->noteId != 0 &&
             stageRef->noteId != snapshot.noteIdentity.note_id.value) {
-            snapshot.stageError = L"note stage の永続IDが対象ノートと一致しません。";
+            snapshot.stageError = localization::Text(L"note.snapshot.stage_identity");
         } else {
             snapshot.stageResolved =
                 file_output::LoadResolvedStagedNoteBytes(path,
@@ -149,7 +150,7 @@ inline LatestTextSnapshot ResolveLatestTextSnapshot(const std::wstring& path,
         return result;
     }
     if (!snapshot.diskOk) {
-        result.error = L"note text の読み込みに失敗しました。";
+        result.error = localization::Text(L"note.snapshot.read_failed");
         return result;
     }
     result.ok = true;
@@ -222,7 +223,7 @@ inline bool LoadStagedTextBytes(const std::wstring& path,
     if (outBytes) outBytes->clear();
     if (outErr) outErr->clear();
     if (path.empty() || stagePath.empty()) {
-        if (outErr) *outErr = L"note stage が見つかりません。";
+        if (outErr) *outErr = localization::Text(L"note.snapshot.stage_missing");
         return false;
     }
     return file_output::LoadResolvedStagedNoteBytes(path, stagePath, outBytes, outErr);

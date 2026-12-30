@@ -1,5 +1,14 @@
 // Isolated PDF automation fixture only. Exercise the real input and deferred
 // render paths without saving the document, annotations or preferences.
+static double ContentWidthWithPadding() {
+    PdfFlowMode mode = CurrentFlowMode();
+    return g_pdf.contentWidth + FlowCrossPaddingX(mode) * 2.0;
+}
+
+static double MaxScrollX(int viewW) {
+    return std::max(0.0, ContentWidthWithPadding() - static_cast<double>(viewW));
+}
+
 static bool ProbePdfTextEditViewFollow(HWND hwnd, const wchar_t* flow, int& cases,
                                      std::wstring* trace, std::wstring* outError) {
     std::array<BYTE, 256> savedKeys{};

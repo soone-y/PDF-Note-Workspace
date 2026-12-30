@@ -12,6 +12,8 @@
 //     beeps on the default MNC_IGNORE result.
 //   - Enter/Esc in a single-line EDIT, Esc in a multi-line EDIT.
 //   - Characters typed into a read-only EDIT or an EDIT already at its limit.
+//   - A click on a window disabled by a modal dialog: the window receives
+//     WM_SETCURSOR with HTERROR and DefWindowProc beeps.
 //   - Backspace at the start / Delete at the end of an editable EDIT or rich
 //     edit (the note editor): the control calls MessageBeep because nothing
 //     can be deleted.  Read-only rich edits are left alone because the note
@@ -81,7 +83,30 @@ struct TargetState {
 // sound diagnostics; nullptr disables it.
 using InputObserver = void (*)(const MSG& msg, bool dropped, bool menuLoop);
 
+[[nodiscard]] inline bool IsDisabledWindowClick(UINT hitTest, UINT message) noexcept {
+    return static_cast<short>(hitTest) == HTERROR &&
+           (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN ||
+            message == WM_XBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_RBUTTONDBLCLK ||
+            message == WM_MBUTTONDBLCLK || message == WM_XBUTTONDBLCLK || message == WM_NCLBUTTONDOWN ||
+            message == WM_NCRBUTTONDOWN || message == WM_NCMBUTTONDOWN || message == WM_NCXBUTTONDOWN);
+}
+
+// Does what DefWindowProc does for such a click, without the beep: brings the
+// dialog that disabled the window to the front and flashes its frame.
+inline bool HandleDisabledWindowClick(HWND window, UINT hitTest, UINT message) noexcept {
+    if (!IsDisabledWindowClick(hitTest, message)) return false;
+    const HWND root = GetAncestor(window, GA_ROOT);
+    const HWND popup = root ? GetLastActivePopup(root) : nullptr;
+    if (popup && popup != root && IsWindowVisible(popup) && IsWindowEnabled(popup)) {
+        SetForegroundWindow(popup);
+        FLASHWINFO flash{sizeof(flash), popup, FLASHW_CAPTION, 3, 60};
+        FlashWindowEx(&flash);
+    }
+    return true;
+}
+
 namespace detail {
+inline HHOOK g_mouseHook = nullptr;
 inline HHOOK g_getMessageHook = nullptr;
 inline HHOOK g_msgFilterHook = nullptr;
 inline InputObserver g_observer = nullptr;
@@ -192,6 +217,17 @@ inline LRESULT CALLBACK GetMessageProc(int code, WPARAM wParam, LPARAM lParam) {
     return CallNextHookEx(g_getMessageHook, code, wParam, lParam);
 }
 
+// Runs before the window receives WM_SETCURSOR, so it covers every window of the
+// thread, including dialogs disabled by a nested dialog.
+inline LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HC_ACTION && lParam) {
+        const auto* info = reinterpret_cast<const MOUSEHOOKSTRUCT*>(lParam);
+        if (HandleDisabledWindowClick(info->hwnd, static_cast<UINT>(info->wHitTestCode),
+                                      static_cast<UINT>(wParam))) return 1;
+    }
+    return CallNextHookEx(g_mouseHook, code, wParam, lParam);
+}
+
 inline LRESULT CALLBACK MessageFilterProc(int code, WPARAM wParam, LPARAM lParam) {
     if (code == MSGF_MENU && lParam) {
         const MSG* msg = reinterpret_cast<const MSG*>(lParam);
@@ -211,6 +247,9 @@ inline void Install() noexcept {
     const DWORD thread = GetCurrentThreadId();
     if (!detail::g_getMessageHook) {
         detail::g_getMessageHook = SetWindowsHookExW(WH_GETMESSAGE, detail::GetMessageProc, nullptr, thread);
+    }
+    if (!detail::g_mouseHook) {
+        detail::g_mouseHook = SetWindowsHookExW(WH_MOUSE, detail::MouseProc, nullptr, thread);
     }
     if (!detail::g_msgFilterHook) {
         detail::g_msgFilterHook = SetWindowsHookExW(WH_MSGFILTER, detail::MessageFilterProc, nullptr, thread);

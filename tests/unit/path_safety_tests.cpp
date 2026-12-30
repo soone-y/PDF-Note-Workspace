@@ -3,6 +3,7 @@
 #endif
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <filesystem>
 #include <fstream>
@@ -12,6 +13,7 @@
 #include "core/app_core.h"
 #include "core/atomic_write.h"
 #include "core/explorer_path_text.h"
+#include "core/windows_command_line.h"
 #include "core/workspace_layout.h"
 #include "core/workspace_relocation.h"
 #include "workspace/operation_record_store.h"
@@ -29,6 +31,76 @@ void Expect(bool condition, const char* message) {
     }
     std::cout << "[FAIL] " << message << "\n";
     ++g_failed;
+}
+
+// Compares the network check with Windows' own lexical resolution, which does
+// not contact anything. Counterpart of tests/lean/PdfNote/NetworkPath.lean.
+void TestNetworkSpellings() {
+    for (const wchar_t* path : {LR"(//server/share/a.pdf)", LR"(\/server/share)", LR"(/\server\share)",
+                                LR"(\\?\Unc\server\share)", LR"(//?/UNC/server/share)", LR"(\\.\UNC\server\share)",
+                                LR"(\\.\C:\..\UNC\server\share)", LR"(\??\UNC\server\share)",
+                                LR"(\\?\GLOBALROOT\Device\Mup\server\share)", LR"(\\)", LR"(\\?\)"}) {
+        Expect(IsUncPathString(path) && HasNetworkOrDevicePrefix(path), "a network spelling is refused");
+    }
+    for (const wchar_t* path : {LR"(C:\a\b.pdf)", LR"(C:/a/b.pdf)", LR"(a\..\b.pdf)", LR"(\a\b.pdf)", L"",
+                                LR"(\\?\Volume{0a}\a.pdf)", LR"(\\?\C:\a..b\.c\d...pdf)"}) {
+        Expect(!IsUncPathString(path), "a local spelling is accepted");
+    }
+    const auto staysLocal = [](std::wstring_view full) {
+        if (full.size() >= 4 && full.substr(0, 2) == L"\\\\" && (full[2] == L'?' || full[2] == L'.') && full[3] == L'\\') {
+            full.remove_prefix(4);
+            if (full.substr(0, 9) == L"Volume{1}") return full.size() == 9 || full[9] == L'\\';
+        }
+        return full.size() >= 2 && full[1] == L':' && (full.size() == 2 || full[2] == L'\\');
+    };
+    const wchar_t* parts[] = {L"", L"C:", L"UNC", L"s", L".", L"..", L"...", L".. ", L"?", L"??", L"Volume{1}"};
+    constexpr size_t kParts = std::size(parts);
+    size_t accepted = 0, wrong = 0;
+    wchar_t full[512];
+    size_t count = 1;
+    // A fixed prefix keeps "\\\\.\\C:\\..\\UNC\\s" within reach of four parts.
+    for (int length = 1; length <= 4; ++length) {
+        count *= kParts;
+        for (const auto* prefix : {L"", L"\\\\.\\", L"//./", L"\\\\?\\", L"//?/", L"\\??\\"})
+        for (size_t code = 0; code < count; ++code) {
+            for (const auto* separators : {L"\\\\\\\\", L"////", L"\\/\\/", L"/\\/\\"}) {
+                std::wstring path = prefix;
+                size_t rest = code;
+                for (int i = 0; i < length; ++i, rest /= kParts) {
+                    if (i) path += separators[i - 1];
+                    path += parts[rest % kParts];
+                }
+                if (path.empty() || IsUncPathString(path)) continue;
+                ++accepted;
+                const DWORD size = GetFullPathNameW(path.c_str(), static_cast<DWORD>(std::size(full)), full, nullptr);
+                if (size == 0 || size >= std::size(full) || staysLocal({full, size})) continue;
+                if (++wrong <= 5) std::wcout << L"  accepted: " << path << L" => " << full << L"\n";
+            }
+        }
+    }
+    std::cout << "network spellings: accepted=" << accepted << " wrong=" << wrong << "\n";
+    Expect(accepted > 1000 && wrong == 0, "no accepted spelling resolves outside local drives");
+    Expect(ToExtendedWin32PathIfAbsoluteLocal(LR"(\\.\C:\a)") == LR"(\\?\C:\a)",
+           "a local device path is not converted to a server named dot");
+}
+
+// Counterpart of tests/lean/PdfNote/CommandLine.lean against the real parser.
+void TestCommandLineRoundTrip() {
+    constexpr wchar_t alphabet[] = {L'\\', L'"', L' ', L'a', L'\t'};
+    size_t failures = 0, count = 1;
+    for (int length = 0; length <= 6; ++length, count *= std::size(alphabet)) {
+        for (size_t code = 0; code < count; ++code) {
+            std::wstring value;
+            size_t rest = code;
+            for (int i = 0; i < length; ++i, rest /= std::size(alphabet)) value += alphabet[rest % std::size(alphabet)];
+            const std::wstring line = L"x " + QuoteWindowsCommandLineArg(value) + L" " + QuoteWindowsCommandLineArg(L"end");
+            int argc = 0;
+            wchar_t** argv = CommandLineToArgvW(line.c_str(), &argc);
+            if (!argv || argc != 3 || value != argv[1] || std::wstring_view(argv[2]) != L"end") ++failures;
+            LocalFree(argv);
+        }
+    }
+    Expect(failures == 0, "every quoted value is read back as one argument");
 }
 
 fs::path MakeTestRoot() {
@@ -203,6 +275,8 @@ int main() {
     const fs::path root = MakeTestRoot();
     TestMoveRecordAside(root / L"set_aside");
 
+    TestNetworkSpellings();
+    TestCommandLineRoundTrip();
     Expect(IsUncPathString(L"\\\\server\\share\\doc.pdf"),
            "plain UNC path is classified as UNC");
     Expect(IsUncPathString(L"\\\\?\\UNC\\server\\share\\doc.pdf"),

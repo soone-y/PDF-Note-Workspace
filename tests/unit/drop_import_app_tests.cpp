@@ -1,6 +1,8 @@
 // Link the actual application objects and exercise WM_DROPFILES on its UI thread.
 #include "core/app_core.h"
 #include "core/localization.h"
+#include "core/command_ids.h"
+#include "workspace/temp_external_lectures.h"
 #include "workspace/workspace_actions.h"
 #include "workspace/import_size.h"
 #include <winioctl.h>
@@ -10,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <shellapi.h>
+#include <utility>
 
 extern "C" int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int);
 void CollectOfficeFilesMissingPdfForOpen(const std::filesystem::path&, std::vector<std::filesystem::path>&);
@@ -18,6 +21,7 @@ static constexpr UINT_PTR kOperationTimer = 4917;
 static constexpr UINT_PTR kFailureDialogTimer = 4918;
 static constexpr UINT_PTR kUnexpectedDialogTimer = 4919;
 static constexpr UINT_PTR kSizeDecisionTimer = 4920;
+static constexpr UINT_PTR kLectureNameTimer = 4921;
 static UINT_PTR ownedTimer = 0;
 static bool completed = false;
 static bool verifyRestart = false;
@@ -93,6 +97,78 @@ static void Reject(HWND target, const std::vector<std::filesystem::path>& paths,
     assert(!PathExistsWin32(mustNotExist));
     assert(g_currentLecturePath == lecture && g_currentSessionPath == session && g_currentNotePath == note);
     ++rejectedCases;
+}
+// Keep what the user would read: the notice has no window text to compare.
+static void SaveNotice(const wchar_t* name) {
+    const HWND notice = Notice(); assert(notice);
+    RECT area{}; assert(GetClientRect(notice, &area));
+    BITMAPINFO info{}; info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = area.right; info.bmiHeader.biHeight = area.bottom;
+    info.bmiHeader.biPlanes = 1; info.bmiHeader.biBitCount = 32;
+    void* pixels = nullptr;
+    const HDC dc = CreateCompatibleDC(nullptr);
+    const HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0); assert(dc && bitmap);
+    const HGDIOBJ previous = SelectObject(dc, bitmap);
+    assert(PrintWindow(notice, dc, PW_CLIENTONLY)); GdiFlush();
+    const DWORD bytes = static_cast<DWORD>(area.right * area.bottom * 4);
+    BITMAPFILEHEADER header{}; header.bfType = 0x4D42;
+    header.bfOffBits = sizeof(header) + sizeof(info.bmiHeader); header.bfSize = header.bfOffBits + bytes;
+    std::string file(reinterpret_cast<const char*>(&header), sizeof(header));
+    file.append(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(info.bmiHeader));
+    file.append(static_cast<const char*>(pixels), bytes);
+    Write(root / name, file);
+    SelectObject(dc, previous); DeleteObject(bitmap); DeleteDC(dc);
+}
+static std::wstring lectureName;
+static void CALLBACK EnterLectureName(HWND, UINT, UINT_PTR, DWORD) {
+    const HWND dialog = OwnedWindow(L"NewLectureDlgClass", nullptr);
+    if (!dialog || !IsWindowVisible(dialog) || lectureName.empty()) return;
+    const auto name = std::exchange(lectureName, {});
+    assert(SetWindowTextW(FindWindowExW(dialog, nullptr, L"EDIT", nullptr), name.c_str()));
+    SendMessageW(dialog, WM_COMMAND, IDOK, 0);
+}
+static void NewLecture(const std::wstring& name) {
+    lectureName = name;
+    const UINT_PTR timer = SetTimer(nullptr, kLectureNameTimer, 20, EnterLectureName); assert(timer);
+    SendMessageW(g_hMainWnd, WM_COMMAND, ID_FILE_NEW_LECTURE, 0);
+    KillTimer(nullptr, timer);
+    assert(lectureName.empty() && IsWindowEnabled(g_hMainWnd));
+}
+// classesDir may name any place, but a lecture is created only in the
+// workspace or in a registered external folder.
+static void CheckLecturePlaces(const std::filesystem::path& source) {
+    const auto classes = g_config.classesDir;
+    const auto lecture = g_currentLecturePath;
+    const auto outside = root / L"outside", registered = root / L"registered";
+    std::error_code ec;
+    assert(std::filesystem::create_directory(outside, ec) && !ec);
+    assert(std::filesystem::create_directory(registered, ec) && !ec);
+    const std::vector<std::pair<std::wstring, std::filesystem::path>> refused{
+        {L"..\\outside", outside}, {outside.wstring(), outside}, {L"..\\missing", root / L"missing"},
+        {L"\\\\pdf-note-no-server\\share", root.root_path() / L"pdf-note-no-server/share"}};
+    for (const auto& [value, place] : refused) {
+        g_config.classesDir = value;
+        Reject(g_hLectureList, {source}, place / source.filename());
+        NewLecture(L"created");
+        assert(!PathExistsWin32(place / L"created") && g_currentLecturePath == lecture);
+    }
+    SaveNotice(L"outside-notice.bmp");
+    assert(!PathExistsWin32(root / L"missing") && !PathExistsWin32(root.root_path() / L"pdf-note-no-server"));
+    assert(std::filesystem::is_empty(outside, ec) && !ec);
+    g_config.classesDir = classes;
+    NewLecture(L"..\\outside\\typed");
+    assert(!PathExistsWin32(outside / L"typed") && g_currentLecturePath == lecture);
+    g_config.classesDir = registered.wstring(); // Imports refuse ".." in any destination.
+    temp_external_lectures::Publish({{registered.wstring()}});
+    Drop(g_hLectureList, {source});
+    assert(PathExistsWin32(registered / source.filename()));
+    NewLecture(L"created");
+    assert(PathExistsWin32(registered / L"created"));
+    temp_external_lectures::Publish({});
+    g_config.classesDir = classes;
+    NewLecture(L"created-inside");
+    assert(PathExistsWin32(root / L"workspace/created-inside"));
+    std::cout << "Lecture places PASS: 4 outside locations and a typed parent path refused; workspace and registered folder accepted.\n";
 }
 static void CALLBACK CloseExpectedFailure(HWND, UINT, UINT_PTR, DWORD) {
     const HWND dialog = OwnedWindow(L"SilentDialogClass", expectedFailureTitle.c_str());
@@ -345,6 +421,7 @@ static void CALLBACK Operate(HWND, UINT, UINT_PTR, DWORD) {
         assert(PathExistsWin32(session.parent_path() / L"new-session/empty"));
         assert(Read(session.parent_path() / L"new-session-next/next.txt") == "next note");
         assert(std::filesystem::path(g_currentSessionPath) == session.parent_path() / L"new-session-next");
+        CheckLecturePlaces(source / L"z-lecture");
         Drop(g_hLectureList, {source / L"z-lecture", source / L"z-other-lecture"});
         assert(Read(root / L"workspace/z-lecture/session-a/document.txt") == "lecture note");
         assert(Read(root / L"workspace/z-other-lecture/session-b/document.txt") == "other lecture note");

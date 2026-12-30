@@ -172,6 +172,7 @@ static bool g_noteShowLineNumbers = false;
 static ULONGLONG g_noteNoOpenNoticeTick = 0;
 static uint64_t g_noteDocumentRevisionSeed = 0;
 static text_encoding::Encoding g_currentNoteStorageEncoding = text_encoding::Encoding::Utf8;
+static note_load_decode::StorageForm g_currentNoteStorageForm;
 static thread_local HWND g_boundNoteViewContextHwnd = nullptr;
 static HWND CurrentNoteViewContextWindow();
 static bool IsCurrentNoteTextCoreSynchronizedWithEditor(HWND hWnd);
@@ -187,6 +188,10 @@ static note::ViewIdentity CurrentActiveNoteViewIdentity();
 
 text_encoding::Encoding CurrentNoteStorageEncoding() {
     return g_currentNoteStorageEncoding;
+}
+
+std::wstring CurrentNoteStorageText(std::wstring_view editorText) {
+    return note_load_decode::ToStorageText(editorText, g_currentNoteStorageForm);
 }
 
 static note::LocalNoteKernel* CurrentNoteKernel() {
@@ -275,14 +280,15 @@ static bool SaveCurrentNoteEditorCopy(HWND owner, std::wstring* outPath) {
     if (input.empty()) return false;
 
     std::filesystem::path out(input);
-    if (out.is_relative()) {
+    const bool network = IsUncPathString(input);
+    if (!HasNetworkOrDevicePrefix(input) && out.is_relative()) {
         out = std::filesystem::path(g_currentNotePath).parent_path() / out;
     }
     if (!out.has_extension()) {
         out.replace_extension(std::filesystem::path(g_currentNotePath).extension());
     }
 
-    if (IsUncPath(out) ||
+    if (network || IsUncPath(out) ||
         NormalizePathKey(out.wstring()) == NormalizePathKey(g_currentNotePath)) {
         ShowSoftNotice(owner ? owner : g_hMainWnd,
                        localization::Text(L"note.copy_save.different_path"),
@@ -3451,7 +3457,7 @@ void RefreshCurrentNotePersistenceIdentity(const std::wstring& path) {
     }
     std::string editorBytes;
     std::wstring encodeError;
-    if (!text_encoding::EncodeText(GetEditText(editor), g_currentNoteStorageEncoding,
+    if (!text_encoding::EncodeText(CurrentNoteStorageText(GetEditText(editor)), g_currentNoteStorageEncoding,
                                    &editorBytes, &encodeError)) {
         return;
     }
@@ -6272,7 +6278,7 @@ static bool ExecuteNoteCmdlineSearch(HWND owner) {
             }
             break;
         case note_cmdline::ExCommandKind::LineNumber: {
-            int line = std::stoi(ex.line_digits);
+            int line = ex.line_number;
             if (line < 1) line = 1;
             if (const auto sourceLine = GetFinalRouteCanonicalLineAt(g_hNoteEdit, line - 1)) {
                 g_noteNormalCaret = static_cast<DWORD>(sourceLine->start.value);
@@ -7435,7 +7441,7 @@ bool CaptureCurrentNoteTextCoreForStorage(const std::wstring& expectedPath,
     note::NoteTextCore* core = CurrentNoteTextCore();
     if (!g_hNoteEdit || !core || expectedPath.empty() ||
         NormalizePathKey(expectedPath) != NormalizePathKey(g_currentNotePath)) {
-        if (outError) *outError = L"現在のノート本文を取得できません。";
+        if (outError) *outError = localization::Text(L"note.save.text_unavailable");
         return false;
     }
     const std::wstring editorText = GetEditTextForIndexing(g_hNoteEdit);
@@ -7449,13 +7455,13 @@ bool CaptureCurrentNoteTextCoreForStorage(const std::wstring& expectedPath,
     if (!core || !view.valid() || view.note_id != core->note_id() ||
         !pathOwner || pathOwner->note_id != view.note_id ||
         !core->MatchesRaw(editorText)) {
-        if (outError) *outError = L"ノート編集状態を保存用に同期できません。";
+        if (outError) *outError = localization::Text(L"note.save.sync_failed");
         return false;
     }
 
     std::string bytes;
     text_encoding::ErrorCode encodingCode = text_encoding::ErrorCode::None;
-    if (!text_encoding::EncodeText(core->BuildStorageTextCrlf(),
+    if (!text_encoding::EncodeText(CurrentNoteStorageText(core->BuildStorageTextCrlf()),
                                    g_currentNoteStorageEncoding, &bytes, outError, &encodingCode)) {
         if (outError) *outError = localization::Text(text_encoding::ErrorTextId(encodingCode));
         return false;

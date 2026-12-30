@@ -2,6 +2,7 @@
 // Saved view positions, zoom state, layout units, scrolling helpers and
 // selection colors of the PDF view, built as its own translation unit; the
 // body stays in view_state.cppinc.
+#include "pdf_view/bgra_pixels.h"
 #include "pdf_view/pdf_view_internal.h"
 
 #include "core/workspace_layout.h"

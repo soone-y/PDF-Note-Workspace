@@ -187,7 +187,7 @@ bool AcquireWorkspaceWriteLock(const std::filesystem::path& workspaceRoot,
 
     const std::wstring key = NormalizeWorkspaceWriteLockKey(workspaceRoot);
     if (key.empty()) {
-        if (outError) *outError = L"ワークスペースのパスを正規化できません。";
+        if (outError) *outError = localization::Text(L"workspace.lock.workspace_path");
         return false;
     }
     if (key != g_workspaceWriteLockKey) ReleaseManagementFolderPins();
@@ -207,19 +207,19 @@ WorkspaceOperationLock::WorkspaceOperationLock(const std::filesystem::path& work
     if (outError) outError->clear();
     const std::wstring key = NormalizeWorkspaceWriteLockKey(workspaceRoot);
     if (key.empty()) {
-        if (outError) *outError = L"ワークスペースのパスを正規化できません。";
+        if (outError) *outError = localization::Text(L"workspace.lock.workspace_path");
         return;
     }
 
     const std::wstring name = WorkspaceWriteLockName(key);
     HANDLE candidate = CreateMutexW(nullptr, TRUE, name.c_str());
     if (!candidate) {
-        if (outError) *outError = L"ワークスペース操作の排他を作成できません。";
+        if (outError) *outError = localization::Text(L"workspace.lock.workspace_mutex");
         return;
     }
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(candidate);
-        if (outError) *outError = L"このワークスペースでは別の共有操作が進行中です。";
+        if (outError) *outError = localization::Text(L"workspace.lock.workspace_busy");
         return;
     }
     handle_ = candidate;
@@ -237,7 +237,7 @@ DocumentOpenLockCandidate::DocumentOpenLockCandidate(const std::filesystem::path
     if (outError) outError->clear();
     key_ = NormalizeDocumentOpenLockKey(path);
     if (key_.empty()) {
-        if (outError) *outError = L"開くファイルのパスを正規化できません。";
+        if (outError) *outError = localization::Text(L"workspace.lock.file_path");
         return;
     }
 
@@ -257,7 +257,7 @@ DocumentOpenLockCandidate::DocumentOpenLockCandidate(const std::filesystem::path
     const std::wstring name = DocumentOpenLockName(key_);
     HANDLE candidate = CreateMutexW(nullptr, TRUE, name.c_str());
     if (!candidate) {
-        if (outError) *outError = L"ファイル排他を作成できません。";
+        if (outError) *outError = localization::Text(L"workspace.lock.file_mutex");
         --g_documentOpenLockTransitionDepth;
         return;
     }
@@ -266,7 +266,7 @@ DocumentOpenLockCandidate::DocumentOpenLockCandidate(const std::filesystem::path
         if (g_documentOpenLockNoticeSuppressionDepth > 0) {
             ++g_suppressedDocumentOpenLockConflictSequence;
         }
-        if (outError) *outError = L"このファイルは別の PDF Note Workspace ウィンドウで開かれています。";
+        if (outError) *outError = localization::Text(L"workspace.lock.file_busy");
         --g_documentOpenLockTransitionDepth;
         return;
     }
