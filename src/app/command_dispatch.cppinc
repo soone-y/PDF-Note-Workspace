@@ -3,6 +3,7 @@
 // single translation unit while physically splitting responsibilities.
 
 #include "core/browser_handoff.h"
+#include "core/note_text_metadata.h"
 
 static void DismissNoteInputAssistNotice(HWND owner) {
     for (const wchar_t* key : {L"note.input_assist.need_body", L"note.input_assist.markdown_only",
@@ -11,44 +12,17 @@ static void DismissNoteInputAssistNotice(HWND owner) {
     }
 }
 
-struct NoteAssistSelection {
-    DWORD start = 0;
-    DWORD end = 0;
-    bool hasRange = false;
-    std::wstring text;
-};
-
-[[nodiscard]] static NoteAssistSelection ReadNoteAssistSelection() {
-    NoteAssistSelection selection{};
-    if (!g_hNoteEdit) return selection;
+[[nodiscard]] static note::InputAssistPlan ReadNoteAssistPlan(note::InputAssistAction action, bool hasDraft) {
     CommitPendingNoteClickCaret();
-    SendMessageW(g_hNoteEdit, EM_GETSEL,
-                 reinterpret_cast<WPARAM>(&selection.start),
-                 reinterpret_cast<LPARAM>(&selection.end));
-    if (selection.end < selection.start) std::swap(selection.start, selection.end);
-    selection.hasRange = selection.end > selection.start;
-    if (selection.hasRange) selection.text = GetNoteAssistRangeText(selection.start, selection.end);
-    return selection;
-}
-
-static std::wstring PrefixNoteAssistLines(const std::wstring& text, const std::wstring& prefix) {
-    if (text.empty()) return prefix;
-    std::wstring out;
-    out.reserve(text.size() + prefix.size() * 4);
-    out += prefix;
-    for (size_t i = 0; i < text.size(); ++i) {
-        out.push_back(text[i]);
-        if (text[i] == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') {
-            out.push_back(text[++i]);
-            if (i + 1 < text.size()) out += prefix;
-        } else if ((text[i] == L'\r' || text[i] == L'\n') && i + 1 < text.size()) {
-            out += prefix;
-        }
+    DWORD start = 0, end = 0;
+    if (g_hNoteEdit) {
+        SendMessageW(g_hNoteEdit, EM_GETSEL,
+                     reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
     }
-    return out;
+    return note::PlanInputAssistEdit(action, start, end, hasDraft);
 }
 
-[[nodiscard]] static bool InsertNoteAssistSnippet(const NoteAssistSelection& selection, const std::wstring& snippet) {
+[[nodiscard]] static bool InsertNoteAssistSnippet(const note::InputAssistPlan& selection, const std::wstring& snippet) {
     if (snippet.empty()) return false;
     CommitPendingNoteClickCaret();
     DWORD originalStart = 0, originalEnd = 0;
@@ -59,6 +33,16 @@ static std::wstring PrefixNoteAssistLines(const std::wstring& text, const std::w
         SendMessageW(g_hNoteEdit, EM_SETSEL,
                      static_cast<WPARAM>(selection.start),
                      static_cast<LPARAM>(selection.end));
+        // EM_REPLACESEL acts on the actual control selection. A failed collapse
+        // must never turn an insertion into deletion of the old selection.
+        DWORD actualStart = 0, actualEnd = 0;
+        SendMessageW(g_hNoteEdit, EM_GETSEL,
+                     reinterpret_cast<WPARAM>(&actualStart), reinterpret_cast<LPARAM>(&actualEnd));
+        if (actualStart != selection.start || actualEnd != selection.end) {
+            SendMessageW(g_hNoteEdit, EM_SETSEL, originalStart, originalEnd);
+            ShowSoftNotice(g_hMainWnd, localization::Text(L"note.input_assist.insert_failed"));
+            return false;
+        }
     }
     const bool inserted = TryInsertSnippetIntoNote(snippet);
     if (!inserted && g_hNoteEdit) {
@@ -105,10 +89,44 @@ static bool ExecuteFocusedUndoRedo(HWND owner, bool undo) {
     return true;
 }
 
+static void ApplyNoteAssistBody(HWND owner, note::InputAssistAction action) {
+    using Action = note::InputAssistAction;
+    const auto format = action == Action::Apply ? CollectShortcutTagSpec(false) : note::InputAssistFormat{};
+    if (format.has_formatting() && !NoteInputAssistSupportsMarkup()) {
+        ShowSoftNotice(owner, localization::Text(L"note.input_assist.markdown_only"));
+        return;
+    }
+    bool complete = false;
+    auto body = GetShortcutBodyInput(&complete);
+    const auto plan = ReadNoteAssistPlan(action, !body.empty());
+    if (plan.start < plan.end) body = GetNoteAssistRangeText(plan.start, plan.end);
+    // Never replace a range with a partial read or a truncated Win32 string.
+    if (!complete || !plan.acceptsBody(body)) {
+        ShowSoftNotice(owner, localization::Text(L"note.input_assist.insert_failed"));
+        return;
+    }
+    if (action == Action::Apply && body.empty()) {
+        ShowSoftNotice(owner, localization::Text(L"note.input_assist.need_body"));
+        return;
+    }
+    auto snippet = action == Action::Apply ? note::BuildInputAssistSnippet(body, format)
+        : note::PrefixInputAssistLines(body, action == Action::Quote);
+    if (action != Action::Apply || format.heading_level > 0)
+        snippet = FrameNoteAssistBlock(std::move(snippet), plan.start, plan.end);
+    if (!InsertNoteAssistSnippet(plan, snippet)) return;
+    if (plan.useDraft && g_hShortcutTagEdit) SetWindowTextW(g_hShortcutTagEdit, L"");
+    if (body.empty() && snippet.size() >= 2 && snippet.compare(snippet.size() - 2, 2, L"\r\n") == 0) {
+        // Keep the caret after the empty marker, before the paragraph boundary.
+        DWORD end = 0;
+        SendMessageW(g_hNoteEdit, EM_GETSEL, 0, reinterpret_cast<LPARAM>(&end));
+        if (end > 0) SendMessageW(g_hNoteEdit, EM_SETSEL, end - 1, end - 1);
+    }
+}
+
 static bool HandleNoteAssistCommand(HWND hWnd, int id) {
     // Other commands must not read the note selection, especially a long one.
     if (id != ID_NOTE_ASSIST_BULLET && id != ID_NOTE_ASSIST_QUOTE &&
-        id != ID_NOTE_ASSIST_PAGE_REF) return false;
+        id != ID_NOTE_ASSIST_PAGE_REF && id != ID_NOTE_ASSIST_ESCAPE) return false;
     // A prior empty-input notice belongs to the previous attempt. Any assist
     // command is a fresh interaction, so do not leave that notice floating
     // while the user is applying a selection or block action.
@@ -118,31 +136,16 @@ static bool HandleNoteAssistCommand(HWND hWnd, int id) {
         ShowSoftNotice(hWnd, localization::Text(L"note.input_assist.markdown_only"));
         return true;
     }
-    NoteAssistSelection selection = ReadNoteAssistSelection();
+    using Action = note::InputAssistAction;
     switch (id) {
     case ID_NOTE_ASSIST_BULLET:
-    case ID_NOTE_ASSIST_QUOTE: {
-        const std::wstring typedBody = GetShortcutBodyInput();
-        if (!typedBody.empty()) {
-            selection.start = selection.end;
-            selection.text = typedBody;
-        }
-        const std::wstring prefix = id == ID_NOTE_ASSIST_BULLET ? L"- " : L"> ";
-        const auto block = PrefixNoteAssistLines(selection.text, prefix);
-        const auto snippet = FrameNoteAssistBlock(block, selection.start, selection.end);
-        if (InsertNoteAssistSnippet(selection, snippet)) {
-            if (!typedBody.empty()) SetWindowTextW(g_hShortcutTagEdit, L"");
-            if (selection.text.empty() && snippet.size() >= 2 && snippet.substr(snippet.size() - 2) == L"\r\n") {
-                // Continue typing directly after the marker, before its suffix
-                // boundary rather than on the following paragraph's line.
-                DWORD start = 0, end = 0;
-                SendMessageW(g_hNoteEdit, EM_GETSEL,
-                    reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
-                if (end > 0) SendMessageW(g_hNoteEdit, EM_SETSEL, end - 1, end - 1);
-            }
-        }
+    case ID_NOTE_ASSIST_QUOTE:
+        ApplyNoteAssistBody(hWnd, id == ID_NOTE_ASSIST_BULLET ? Action::Bullet : Action::Quote);
         return true;
-    }
+    case ID_NOTE_ASSIST_ESCAPE:
+        (void)InsertNoteAssistSnippet(ReadNoteAssistPlan(Action::Escape, false),
+            note::IsClroMarkdownFile(g_currentNotePath) ? L"!/" : L"\\");
+        return true;
     case ID_NOTE_ASSIST_PAGE_REF: {
         if (g_pdf.kind == DocKind::None || CurrentLogicalPdfPath().empty() || g_pdf.pageCount <= 0) {
             ShowSoftNotice(hWnd,
@@ -157,8 +160,7 @@ static bool HandleNoteAssistCommand(HWND hWnd, int id) {
         if (name.empty()) name = localization::Text(L"app.command.beb82eae76ec");
         std::wstring snippet = localization::Format(L"app.command.note_assist_pdf_ref",
                                                      {{L"PAGE", std::to_wstring(page + 1)}, {L"NAME", name}});
-        const bool inserted = InsertNoteAssistSnippet(selection, snippet);
-        (void)inserted;
+        (void)InsertNoteAssistSnippet(ReadNoteAssistPlan(Action::PageReference, false), snippet);
         return true;
     }
     default:
@@ -196,32 +198,7 @@ static bool HandleNoteShortcutCommand(HWND hWnd, int id, UINT code) {
             fromNoteClickRawInsert || (fromButtonLinkInsert && !renderActive);
 
         if (!linkInsertAction) {
-            // A typed body is inserted after the current selection, rather than
-            // replacing it.  An empty body continues to use the selection as the
-            // text to decorate.
-            const bool hasBodyOverride = !GetShortcutBodyInput().empty();
-            std::wstring snippet = BuildNoteShortcutSnippet();
-            if (!snippet.empty()) {
-                DWORD selectionStart = 0;
-                DWORD selectionEnd = 0;
-                if (hasBodyOverride && g_hNoteEdit) {
-                    SendMessageW(g_hNoteEdit, EM_GETSEL,
-                                 reinterpret_cast<WPARAM>(&selectionStart),
-                                 reinterpret_cast<LPARAM>(&selectionEnd));
-                    const DWORD insertPos = std::max(selectionStart, selectionEnd);
-                    SendMessageW(g_hNoteEdit, EM_SETSEL, insertPos, insertPos);
-                }
-                const bool inserted = TryInsertSnippetIntoNote(snippet);
-                if (!inserted && hasBodyOverride && g_hNoteEdit) {
-                    SendMessageW(g_hNoteEdit, EM_SETSEL, selectionStart, selectionEnd);
-                }
-                // Do not discard typed input when there is no open note: the
-                // insertion routine leaves the note untouched in that case.
-                if (inserted && hasBodyOverride && g_hShortcutTagEdit) {
-                    SetWindowTextW(g_hShortcutTagEdit, L"");
-                }
-                if (inserted && g_hNoteEdit) SetFocus(g_hNoteEdit);
-            }
+            ApplyNoteAssistBody(hWnd, note::InputAssistAction::Apply);
             return true;
         }
 
@@ -244,88 +221,43 @@ static bool HandleNoteShortcutCommand(HWND hWnd, int id, UINT code) {
                      reinterpret_cast<LPARAM>(&selEndRaw));
         std::wstring text = GetNoteEditTextForIndexing(g_hNoteEdit);
 
-        size_t rawSelStart = static_cast<size_t>(std::min(selStartRaw, selEndRaw));
-        size_t basePos = note::NormalizeInsertPosForEditControlText(text, rawSelStart);
-        basePos = std::min(basePos, text.size());
-
-        size_t noteAnchorPos = basePos;
-        bool linkPointAdded = false;
-
-        if (rawStyleLinkInsert) {
-            bool insideOpeningTagToken = false;
-            size_t attachedAnchorPos = 0;
-            if (TryAttachPendingLinkToMarkupTagAtSelection(&attachedAnchorPos, &insideOpeningTagToken)) {
-                noteAnchorPos = attachedAnchorPos;
-                linkPointAdded = true;
-            } else if (insideOpeningTagToken) {
-                if (hWnd) {
-                    ShowSoftNotice(hWnd, localization::Text(L"app.command.7c86604079c6"));
-                }
-                FinalizePendingLinkModeIfReady(hWnd);
-                return true;
-            }
+        const auto edit = note::PlanPendingLinkEdit(text, selStartRaw, selEndRaw, g_linkPending.id,
+            rawStyleLinkInsert, BuildNoteTextMetadata(g_config, g_currentNotePath));
+        if (!edit || edit->position > static_cast<size_t>(LONG_MAX)) {
+            ShowSoftNotice(hWnd, localization::Text(L"app.command.7c86604079c6"));
+            return true;
         }
 
-        if (!linkPointAdded) {
-            size_t insertPos = basePos;
-            if (rawStyleLinkInsert) {
-                if (auto token = note::FindMarkupTagTokenAtPos(text, insertPos)) {
-                    if (token->closing) {
-                        insertPos = std::min(text.size(), token->open);
-                    } else {
-                        if (hWnd) {
-                            ShowSoftNotice(hWnd, localization::Text(L"app.command.7c86604079c6"));
-                        }
-                        FinalizePendingLinkModeIfReady(hWnd);
-                        return true;
-                    }
-                }
-            } else {
-                insertPos = note::NormalizeInsertPosOutsideMarkupTagToken(text, insertPos);
-            }
-
-            insertPos = note::NormalizeInsertPosForEditControlText(text, insertPos);
-            insertPos = std::min(insertPos, text.size());
-
-            if (note::IsInsertPosInsideMarkupTagToken(text, insertPos)) {
-                if (hWnd) {
-                    ShowSoftNotice(hWnd, localization::Text(L"app.command.0bf909f19d78"));
-                }
-                FinalizePendingLinkModeIfReady(hWnd);
+        std::wstring snippet = edit->attribute;
+        bool consumeDraft = false;
+        if (snippet.empty()) {
+            bool complete = false;
+            auto body = GetShortcutBodyInput(&complete);
+            consumeDraft = fromButtonLinkInsert && !body.empty();
+            if (body.empty()) body = localization::Text(L"note.input_assist.link_body");
+            // A link point must actually produce markup on a single line.
+            if (!complete || body.find_first_of(L"\r\n") != std::wstring::npos ||
+                body.find_first_not_of(L" \t　") == std::wstring::npos) {
+                ShowSoftNotice(hWnd, localization::Text(L"note.input_assist.insert_failed"));
                 return true;
             }
-
-            const bool needPrefixBreak =
-                (insertPos > 0 && !note::IsLinkTokenBoundaryForInsert(text[insertPos - 1]));
-
-            std::wstring snippet = BuildNoteClickLinkSnippet(needPrefixBreak, rawStyleLinkInsert);
-            snippet.erase(std::remove(snippet.begin(), snippet.end(), L'\r'), snippet.end());
-            snippet.erase(std::remove(snippet.begin(), snippet.end(), L'\n'), snippet.end());
-            if (snippet.empty()) {
-                FinalizePendingLinkModeIfReady(hWnd);
-                return true;
-            }
-
-            const bool inserted = InsertSnippetIntoNoteAt(insertPos, snippet);
-            if (!inserted) {
-                FinalizePendingLinkModeIfReady(hWnd);
-                return true;
-            }
-            if (fromButtonLinkInsert && !GetShortcutBodyInput().empty() && g_hShortcutTagEdit) {
-                SetWindowTextW(g_hShortcutTagEdit, L"");
-            }
-            if (g_hNoteEdit) SetFocus(g_hNoteEdit);
-
-            noteAnchorPos = insertPos + (needPrefixBreak ? 1 : 0);
-            linkPointAdded = true;
+            auto spec = CollectShortcutTagSpec(true);
+            spec.heading_level = 0;
+            snippet = note::BuildInputAssistSnippet(body, spec);
+            if (edit->prefixSpace) snippet.insert(0, 1, L' ');
         }
 
-        if (linkPointAdded) {
-            ++g_linkPending.notePoints;
-            g_linkPending.haveNote = (g_linkPending.notePoints > 0);
-            g_linkPending.notePath = g_currentNotePath;
-            g_linkPending.notePos = noteAnchorPos;
+        // Insert only the new units. Do not replace the tag or the selection.
+        const auto pos = static_cast<uint32_t>(edit->position);
+        if (!InsertNoteAssistSnippet({pos, pos, false}, snippet)) return true;
+        if (consumeDraft && g_hShortcutTagEdit) SetWindowTextW(g_hShortcutTagEdit, L"");
+        if (!edit->attribute.empty()) {
+            SendMessageW(g_hNoteEdit, EM_SETSEL, edit->anchor, edit->anchor);
         }
+        ++g_linkPending.notePoints;
+        g_linkPending.haveNote = true;
+        g_linkPending.notePath = g_currentNotePath;
+        g_linkPending.notePos = edit->anchor;
         FinalizePendingLinkModeIfReady(hWnd);
         return true;
     }

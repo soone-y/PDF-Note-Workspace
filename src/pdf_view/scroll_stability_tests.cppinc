@@ -179,6 +179,18 @@ bool RunPdfScrollStabilityProbe(HWND pdfWnd, std::wstring* trace, std::wstring* 
             g_pdf.scrollY = MaxScrollY(rc.bottom) * 0.5;
             ClampPdfScroll(rc.bottom, rc.right, false);
         };
+        for (UINT press : {WM_MBUTTONDOWN, WM_MBUTTONDBLCLK}) {
+            center();
+            const double before = g_pdf.scrollY;
+            const int x = rc.right / 2, y = rc.bottom / 2;
+            SendMessageW(pdfWnd, press, MK_MBUTTON, MAKELPARAM(x, y));
+            const bool captured = GetCapture() == pdfWnd && g_pdf.panning;
+            SendMessageW(pdfWnd, WM_MOUSEMOVE, MK_MBUTTON, MAKELPARAM(x, y - 30));
+            SendMessageW(pdfWnd, WM_MBUTTONUP, 0, MAKELPARAM(x, y - 30));
+            check(captured && !g_pdf.panning && GetCapture() != pdfWnd &&
+                  std::abs(g_pdf.scrollY - before - 30.0) < 0.01, flow,
+                  press == WM_MBUTTONDOWN ? L"middle_drag" : L"middle_repeat_drag");
+        }
         POINT screen{rc.right / 2, rc.bottom / 2};
         if (!ClientToScreen(pdfWnd, &screen)) return false;
         const LPARAM point = MAKELPARAM(screen.x, screen.y);

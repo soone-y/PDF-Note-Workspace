@@ -1,6 +1,7 @@
 #include "theme/built_in_theme.h"
 #include "clrop/json.h"
 #include "core/text_encoding.h"
+#include "note/note_clro_markdown.h"
 #include "core/json_string.h"
 #include "core/atomic_write.h"
 #include "core/localization.h"
@@ -1597,7 +1598,8 @@ void PrepareReading(OpenTab& tab) {
         if (g_isRichEdit && IsMarkdownPath(tab.path))
             tab.math = readonly_viewer::CollectReaderMath(fileName, tab.rawText, readonly_viewer::ReaderMathSource::Note);
         tab.reading = std::make_shared<RenderedDocument>(RenderMarkdown(tab.rawText, g_isRichEdit ? &tab.diagrams : nullptr,
-            tab.math ? &tab.math->spans : nullptr, tab.math ? &tab.math->inlineRuns : nullptr));
+            tab.math ? &tab.math->spans : nullptr, tab.math ? &tab.math->inlineRuns : nullptr,
+            note::IsClroMarkdownFile(tab.path)));
     }
     if (!tab.diagrams.empty()) {
         textviewer::mermaid::DiagramModel model;
@@ -1965,7 +1967,7 @@ void ShowCurrentTab(bool rememberView = true) {
                 g_mermaidPreview.SetVisible(true);
             } else {
                 tab.viewMode = ViewMode::Decorated;
-                const RenderedDocument rendered = RenderMarkdown(tab.rawText);
+                const RenderedDocument rendered = RenderMarkdown(tab.rawText, nullptr, nullptr, nullptr, note::IsClroMarkdownFile(tab.path));
                 ApplyEditorText(rendered.text, rendered.styles, false);
             }
             break;

@@ -184,7 +184,8 @@ void UpdateDrag(HWND hWnd, POINT pt) {
             int minS2 = next.leftSplit1 + split + minLH;
             next.leftSplit2 = std::max(next.leftSplit2, minS2);
         } else {
-            int minS2 = g_leftSplit1 + split + minLH;
+            // Once the session reaches its minimum, push the lecture divider up too.
+            const int minS2 = std::min(maxS2, minS1 + split + minLH);
             int want = g_leftSplitStart2 + dy;
             want = std::clamp(want, minS2, maxS2);
             next.leftSplit2 = want;

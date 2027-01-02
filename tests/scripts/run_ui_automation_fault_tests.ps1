@@ -405,7 +405,7 @@ try {
         throw "UI automation did not verify unsaved annotation preservation during file organization."
     }
     if ($PdfOnly -or $fullSuite) {
-        if ($PdfOnly -and $traceText -notmatch '(?m)^pdf_scroll_stability:completed cases=24 valid=1$') {
+        if ($PdfOnly -and $traceText -notmatch '(?m)^pdf_scroll_stability:completed cases=32 valid=1$') {
             throw 'PDF scrolling did not preserve later input across deferred zoom and scrollbar boundaries in all four flow modes.'
         }
         if ($PdfOnly -and $traceText -notmatch '(?m)^pdf_text_edit_follow:completed cases=72 valid=1$') {
@@ -487,7 +487,7 @@ try {
         throw "Input assist automation completion marker was not found."
     }
     if ($InputAssistOnly) {
-        foreach ($marker in @("notice_timer_failure_recovery_ok", "notice_click_dismissal_ok", "all_guidance_dismissal_ok", "notice_owner_isolation_ok", "font_geometry_matrix_ok", "real_ime_audio_os_dpi_not_observed")) {
+        foreach ($marker in @("pending_link_selection_attributes_undo_ok", "notice_timer_failure_recovery_ok", "notice_click_dismissal_ok", "all_guidance_dismissal_ok", "notice_owner_isolation_ok", "font_geometry_matrix_ok", "real_ime_audio_os_dpi_not_observed")) {
             if ($traceText -notmatch ("(?m)^input_assist:" + [regex]::Escape($marker) + '$')) {
                 throw "Input assist automation did not complete its required check: $marker. Rebuild the executable before rerunning."
             }

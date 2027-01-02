@@ -86,7 +86,7 @@ void AppendStyledText(RenderedDocument& document, std::wstring_view text, unsign
                       uint32_t textColor = kReaderNoColor, uint32_t backColor = kReaderNoColor);
 [[nodiscard]] RenderedDocument RenderMarkdown(const std::wstring& source, std::vector<InlineDiagram>* inline_diagrams = nullptr,
                                               const std::vector<ReaderMathSpan>* math = nullptr,
-                                              const std::vector<ReaderInlineRun>* inlineRuns = nullptr);
+                                              const std::vector<ReaderInlineRun>* inlineRuns = nullptr, bool clro = false);
 // TeX source stays literal except completed math; sectioning commands only feed the outline.
 [[nodiscard]] RenderedDocument RenderTeXSource(const std::wstring& source, const std::vector<ReaderMathSpan>& math);
 // Returns a complete RTF picture group for one formula, or empty to show a neutral mark.

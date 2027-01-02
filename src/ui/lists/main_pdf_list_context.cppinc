@@ -174,10 +174,12 @@ static bool ShowPdfListContextMenu(HWND list, LPARAM lParam) {
         AppendMenuW(menu.get(), MF_STRING, kCmdDeleteEmptyClro,
                     localization::Text(L"ui.pdf_list.985ebbf796f6").c_str());
     }
+    if (!ui::AppendListHighlightMenu(menu, list, file.path)) return false;
     SetForegroundWindow(owner);
     const UINT cmd = menu.TrackCommand(owner, screenPt,
                                        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY);
     menu.Close();
+    if (ui::ApplyListHighlight(list, file.path, cmd)) return true;
     if (cmd == kCmdOpenInApp) {
         if (officeFile) {
             return ConvertOfficeFileToCurrentSession(owner, selectedPath);

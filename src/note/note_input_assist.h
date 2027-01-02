@@ -8,6 +8,23 @@
 
 namespace note {
 
+enum class InputAssistAction { Apply, Bullet, Quote, Escape, PageReference };
+
+struct InputAssistPlan {
+    uint32_t start;
+    uint32_t end;
+    bool useDraft;
+
+    [[nodiscard]] bool acceptsBody(std::wstring_view body) const noexcept {
+        return (useDraft ? !body.empty() : body.size() == end - start) &&
+               body.find(L'\0') == std::wstring_view::npos;
+    }
+};
+
+[[nodiscard]] InputAssistPlan PlanInputAssistEdit(
+    InputAssistAction action, uint32_t anchor, uint32_t focus, bool hasDraft);
+[[nodiscard]] std::wstring PrefixInputAssistLines(std::wstring_view text, bool quote);
+
 // Pure syntax generation. The UI owns selection, IME, history and insertion;
 // this boundary never reads globals or changes the document.
 struct InputAssistFormat {

@@ -1134,6 +1134,7 @@ static bool IsLeftPaneFocusWindow(HWND hwnd) {
         g_hBtnShortcutPdfLink,
         g_hBtnNoteAssistBullet,
         g_hBtnNoteAssistQuote,
+        g_hBtnNoteAssistEscape,
         g_hBtnNoteAssistPageRef,
     };
     for (HWND h : hiddenWhenCollapsed) {

@@ -114,8 +114,7 @@ constexpr COLORREF kReaderLink = RGB(24, 69, 91);
 enum class ColorMode { Inherit, Explicit, HighContrast };
 struct ResolvedColor { ColorMode mode = ColorMode::Inherit; COLORREF value = 0; };
 
-[[nodiscard]] ResolvedColor ResolveColor(std::wstring_view value) {
-    const auto parsed = note::ResolveNoteMarkupColor(value);
+[[nodiscard]] ResolvedColor ToReaderColor(note::NoteMarkupColor parsed) {
     if (parsed.kind == note::NoteMarkupColorKind::HighContrast) return {ColorMode::HighContrast, 0};
     if (parsed.kind != note::NoteMarkupColorKind::Explicit) return {};
     return {ColorMode::Explicit, RGB((parsed.rgb >> 16) & 0xff, (parsed.rgb >> 8) & 0xff, parsed.rgb & 0xff)};
@@ -129,12 +128,16 @@ struct ResolvedColor { ColorMode mode = ColorMode::Inherit; COLORREF value = 0; 
 // Same decoration rules as the main note painter (ResolvePaintRunStyle), with
 // the reader's paper and ink in place of the editor theme.
 void ResolveRunStyle(const note::NoteRenderSourceRun& source, ReaderInlineRun* run) {
-    ResolvedColor text, back;
+    note::NoteMarkupColor foreground, background;
     bool linkAccent = false;
     for (const auto& attribute : source.styles) {
         switch (attribute.kind) {
-        case note::StyleKind::TextColor: text = ResolveColor(attribute.value); break;
-        case note::StyleKind::BackgroundColor: back = ResolveColor(attribute.value); break;
+        case note::StyleKind::TextColor:
+            foreground = note::OverlayNoteMarkupColor(foreground, attribute.value);
+            break;
+        case note::StyleKind::BackgroundColor:
+            background = note::OverlayNoteMarkupColor(background, attribute.value);
+            break;
         case note::StyleKind::Bold: run->style |= TextStyleBold; break;
         case note::StyleKind::Italic: run->style |= TextStyleItalic; break;
         case note::StyleKind::Strike: run->style |= TextStyleStrike; break;
@@ -144,6 +147,8 @@ void ResolveRunStyle(const note::NoteRenderSourceRun& source, ReaderInlineRun* r
         default: break;
         }
     }
+    const auto text = ToReaderColor(foreground);
+    const auto back = ToReaderColor(background);
     if (text.mode == ColorMode::Explicit) run->textColor = text.value;
     if (back.mode == ColorMode::Explicit) run->backColor = back.value;
     if (text.mode == ColorMode::HighContrast && back.mode == ColorMode::HighContrast) {

@@ -43,4 +43,5 @@ extern const HWND& g_hBtnShortcutPdfLink;
 extern const HWND& g_hBtnNoteWritingGuide;
 extern const HWND& g_hBtnNoteAssistBullet;
 extern const HWND& g_hBtnNoteAssistQuote;
+extern const HWND& g_hBtnNoteAssistEscape;
 extern const HWND& g_hBtnNoteAssistPageRef;

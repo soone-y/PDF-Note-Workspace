@@ -1282,6 +1282,8 @@ static void FinishEmbeddedPdfLinkClick(HWND hwnd, WPARAM keys, POINT point) {
 // ---------------------------------------------------------------------
 
 LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // CS_DBLCLKS replaces the second press, including the start of a new drag.
+    if (msg == WM_MBUTTONDBLCLK) msg = WM_MBUTTONDOWN;
     // Keep the pointer on the link. Modified wheel gestures still go to the PDF.
     if (msg == WM_MOUSEWHEEL && g_embeddedLinkPreview.scroll.limit > 0 &&
         CanUseEmbeddedPdfLink(GET_KEYSTATE_WPARAM(wParam))) {
@@ -2632,6 +2634,7 @@ LRESULT CALLBACK PdfViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     case WM_MBUTTONDOWN: {
         EnsurePdfViewFocus(hwnd);
         SetCapture(hwnd);
+        if (GetCapture() != hwnd) return 0;
         g_pdf.panning = true;
         g_pdf.panAnchor.x = GET_X_LPARAM(lParam);
         g_pdf.panAnchor.y = GET_Y_LPARAM(lParam);

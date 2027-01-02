@@ -17,6 +17,26 @@ import readonly_viewer_next_app_smoke as ui
 from smoke_files import with_smoke_files
 
 
+def observe_rejection(label, sample):
+    # Preserve the former 0.5 s startup allowance plus 2.2 s of file watching.
+    # Always start a final capture at or after the deadline, even on slow hosts.
+    start = time.monotonic_ns()
+    deadline = start + 2_700_000_000
+    observations = []
+    while True:
+        captured_at = time.monotonic_ns()
+        count = sample()
+        elapsed = (captured_at - start) / 1_000_000_000
+        ui.require(count < 10, f'{label}: unexpected CLROP marker at {elapsed:.3f}s '
+                               f'({count} green pixels, see {label}.png)')
+        observations.append({'elapsed_seconds': elapsed, 'green_pixels': count})
+        if captured_at >= deadline:
+            ui.require(len(observations) >= 3, f'{label}: missing intermediate observation')
+            return observations
+        next_sample = min(captured_at + 100_000_000, deadline)
+        time.sleep(max(0, next_sample - time.monotonic_ns()) / 1_000_000_000)
+
+
 @with_smoke_files
 def main(files):
     root = Path(__file__).resolve().parents[2]
@@ -66,7 +86,10 @@ def main(files):
         image_path = output / (name + '.png')
         ui.screenshot(hwnd, image_path)
         window_rect = wt.RECT(); panel_rect = wt.RECT()
-        ui.u.GetWindowRect(hwnd, ct.byref(window_rect)); ui.u.GetWindowRect(panel, ct.byref(panel_rect))
+        ui.require(ui.u.GetWindowRect(hwnd, ct.byref(window_rect))
+                   and ui.u.GetWindowRect(panel, ct.byref(panel_rect))
+                   and panel_rect.right > panel_rect.left and panel_rect.bottom > panel_rect.top,
+                   'PDF panel has measurable bounds')
         with Image.open(image_path) as image:
             area = image.convert('RGB').crop((panel_rect.left - window_rect.left,
                 panel_rect.top - window_rect.top, panel_rect.right - window_rect.left,
@@ -122,11 +145,12 @@ def main(files):
         if handle != invalid: kernel.CloseHandle(handle)
         ui.require(handle == invalid and ct.get_last_error() == 32, 'viewer denies external PDF writes')
 
-    def rejected(hwnd):
-        # Wait through several file-watch ticks: a rejected candidate must not
-        # be attached later by a different reload path.
-        time.sleep(2.2)
-        ui.require(marker(hwnd, 'rejected') < 10, 'mismatched CLROP is never rendered')
+    rejection_samples = {}
+
+    def run_rejected(label):
+        def rejected(hwnd):
+            rejection_samples[label] = observe_rejection(label, lambda: marker(hwnd, label))
+        run(label, rejected)
 
     put(base); run('matching-hash-and-write-lock', accepted)
     handle = writer(); ui.require(handle != invalid, 'close releases PDF write lock'); kernel.CloseHandle(handle)
@@ -134,7 +158,7 @@ def main(files):
                          ('page_sizes_pt', [[610, 800], [600, 800]]), ('sha256', '0' * 64)]:
         changed = copy.deepcopy(base); changed['pdf_id'][field] = value
         put(changed); before = sidecar.read_bytes()
-        run('mismatch-' + field, rejected)
+        run_rejected('mismatch-' + field)
         ui.require(sidecar.read_bytes() == before, 'viewer never rewrites mismatched sidecar')
     legacy = copy.deepcopy(base); legacy['pdf_id'].pop('sha256'); legacy['pdf_id'].pop('page_sizes_pt')
     put(legacy); run('legacy-fallback', accepted)
@@ -171,11 +195,12 @@ def main(files):
     pdf, sidecar, original, base = initial
     external = writer(); ui.require(external != invalid, 'external editor starts before viewer')
     try:
-        run('preexisting-writer-rejected', rejected)
+        run_rejected('preexisting-writer-rejected')
     finally:
         kernel.CloseHandle(external)
     ui.require(pdf.read_bytes() == original, 'all cases preserve PDF bytes')
     (output / 'result.json').write_text(json.dumps({'passed': evidence, 'locale': args.locale,
+        'rejection_samples': rejection_samples,
         'exe_sha256': hashlib.sha256(exe.read_bytes()).hexdigest(),
         'not_verified': ['audible silence', 'power loss', 'full viewer suite']}, indent=2), encoding='utf-8')
     print(f'PASS: read-only PDF pairing / {len(evidence)} cases / {output}')

@@ -25,15 +25,38 @@ inline bool IsMarkdownBackslashEscapeAt(std::wstring_view text, size_t pos) {
            IsMarkdownEscapableCharacter(text[pos + 1]);
 }
 
-inline std::wstring DecodeMarkdownBackslashEscapes(std::wstring_view text) {
+// Consume exactly one displayed UTF-16 unit. A trailing !/ stays visible,
+// including at a line ending. A following surrogate continues normally.
+[[nodiscard]] inline size_t MarkdownEscapeLength(std::wstring_view text, size_t pos, bool clro) noexcept {
+    if (pos >= text.size()) return 0;
+    if (clro && text.size() - pos >= 3 && text[pos] == L'!' && text[pos + 1] == L'/' &&
+        text[pos + 2] != L'\r' && text[pos + 2] != L'\n') return 3;
+    return IsMarkdownBackslashEscapeAt(text, pos) ? 2 : 0;
+}
+
+// Walk only the adjacent prefixes, including overlapping !/! and escaped !.
+[[nodiscard]] inline bool IsMarkdownDelimiterEscaped(std::wstring_view text, size_t position,
+                                                      bool clro = false) noexcept {
+    if (position > text.size()) return false;
+    size_t first = position;
+    while (first > 0) {
+        if (text[first - 1] == L'\\') --first;
+        else if (clro && first >= 2 && text[first - 2] == L'!' && text[first - 1] == L'/') first -= 2;
+        else break;
+    }
+    if (!clro) return (position - first) % 2 != 0;
+    while (first < position) {
+        const size_t length = MarkdownEscapeLength(text, first, clro);
+        first += length ? length : 1;
+    }
+    return first > position;
+}
+
+inline std::wstring DecodeMarkdownEscapes(std::wstring_view text, bool clro) {
     std::wstring out;
     out.reserve(text.size());
     for (size_t i = 0; i < text.size(); ++i) {
-        if (IsMarkdownBackslashEscapeAt(text, i)) {
-            out.push_back(text[i + 1]);
-            ++i;
-            continue;
-        }
+        if (const size_t length = MarkdownEscapeLength(text, i, clro)) i += length - 1;
         out.push_back(text[i]);
     }
     return out;

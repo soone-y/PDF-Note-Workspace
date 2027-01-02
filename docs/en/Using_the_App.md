@@ -16,13 +16,17 @@ Select material and files on the left, then read a PDF and write a note alongsid
 4. Select the session, then use Ctrl+O to import a PDF or drop it onto either the PDF or note pane. It copies into the session, leaving the original in place. Conflicting names/duplicates are reported before starting; 100 MB or more requires confirmation.
 5. Select the PDF in that session's list. Select a note separately to keep writing beside the material.
 
+Right-click a Lecture, Session, PDF, or note and choose **Temporary highlight** to pick a color. The stripe remains visible when selected. Choose **Clear** to remove it. Colors apply to paths in each list, so they do not follow moves or renames. All colors disappear when you exit the app.
+
+Drag the divider above the PDF list upward to shrink the Session list. Once it reaches its minimum height, keep dragging to shrink the Lecture list down to its minimum height.
+
 Drag the divider between the PDF and note lists up or down to adjust how much height each list gets.
 
 Folder imports require different drop targets and hierarchy for lectures and sessions. **Temporary Paths** registers external originals without copying; subsequent saving affects those actual files. Read [Files and locations](Help_Reference.md#files-and-locations) before using these routes.
 
 ## Make the PDF comfortable to read
 
-Ctrl+E fits the current page, Ctrl+G goes to a page number, and Ctrl+wheel changes zoom. Pan drags the displayed position. View offers reading direction, single/continuous pages and workspace-list visibility.
+Ctrl+E fits the current page, Ctrl+G goes to a page number, and Ctrl+wheel changes zoom. Left-drag with Pan to move the page. With another tool selected, hold down the mouse wheel (middle button) and drag on the PDF to pan. View offers reading direction, single/continuous pages and workspace-list visibility.
 
 ### Rotate a PDF page
 

@@ -1,11 +1,13 @@
 [CmdletBinding()]
 param(
     [string]$ArtifactName = "note_parser_tests_alias",
-    [switch]$Md4cFatalFaults
+    [switch]$Md4cFatalFaults,
+    [switch]$LeanComparison
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+if ($LeanComparison -and $Md4cFatalFaults) { throw "Lean comparison requires real MD4C." }
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $outDir = Join-Path $repoRoot "out\tests"
@@ -53,6 +55,7 @@ $cxxFlags = @(
 
 $testSources = @(
     "tests/unit/note_parser_tests.cpp",
+    "src/note/note_visible_text.cpp",
     "src/core/localization.cpp",
     "src/note/note_model.cpp",
     "src/note/note_dirty_graph.cpp",
@@ -98,8 +101,12 @@ $testSources = @(
     "src/note/note_semantic_index.cpp",
     "src/note/note_math.cpp",
     "src/note/note_export.cpp",
+    "src/readonly_viewer/reader_document.cpp",
+    "src/readonly_viewer/reader_math.cpp",
+    "src/readonly_viewer/mermaid_subset_parser.cpp",
     "src/note/note_md4c_adapter.cpp",
     "src/note/note_parser.cpp",
+    "src/note/note_link_markup.cpp",
     "src/note/note_markdown_shortcut.cpp",
     "src/note/note_input_assist.cpp",
     "src/math/math_render.cpp",
@@ -112,7 +119,10 @@ $testSources = @(
 
 $linkArguments = @(
     "-lgdi32",
-    "-lgdiplus"
+    "-lgdiplus",
+    "-lwindowscodecs",
+    "-lole32",
+    "-luuid"
 )
 
 $microtexSources = (Get-Content -Raw -LiteralPath (Join-Path $repoRoot "scripts/build/build_sources.json") | ConvertFrom-Json).BuildSourceFiles |
@@ -140,8 +150,18 @@ try {
     try {
         $env:PATH = "$compilerDir;$oldPath"
         & $exe
-        if ($LASTEXITCODE -ne 0) {
-            throw "test failed"
+        if ($LASTEXITCODE -ne 0) { throw "test failed" }
+        if ($LeanComparison) {
+            Push-Location tests/lean
+            try {
+                & lake build PdfNote
+                if ($LASTEXITCODE) { throw "Lean proof build failed" }
+                $vectors = & lake env lean --run NoteVectors.lean
+                if ($LASTEXITCODE) { throw "Lean vector generation failed: $vectors" }
+                $vectors | & $exe --lean
+                if ($LASTEXITCODE) { throw "Lean comparison failed" }
+            }
+            finally { Pop-Location }
         }
     }
     finally {

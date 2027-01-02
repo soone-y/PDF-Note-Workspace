@@ -4941,7 +4941,7 @@ static bool BuildNoteVisibleUnits(std::vector<NoteVisibleUnit>* out, size_t* out
                 std::wstring rawSeg = cache.rawLine.substr(seg.rawStart, SegmentRawLen(seg));
                 for (size_t i = 0; i < seg.text.size(); ++i) {
                     size_t afterRaw = lineStart + seg.rawStart + note::RawOffsetForVisibleCharCount(
-                        rawSeg, i + 1, note_view::SegmentDecodesMarkdownBackslashEscapes(cache, seg));
+                        rawSeg, i + 1, note_view::SegmentDecodesMarkdownEscapes(cache, seg), cache.clroEscapes);
                     afterRaw = std::clamp(afterRaw, prevBoundary, lineEnd);
                     out->push_back({seg.text[i], prevBoundary, afterRaw, note_view::IsVisibleWordSeparator(seg.text[i])});
                     prevBoundary = afterRaw;
@@ -5161,7 +5161,7 @@ static bool BuildRenderedBoundariesForLineWithScratch(
                 }
             }
             size_t raw = linePlacement.raw_start + seg.rawStart + note::RawOffsetForVisibleCharCount(
-                rawSeg, i, note_view::SegmentDecodesMarkdownBackslashEscapes(cache, seg));
+                rawSeg, i, note_view::SegmentDecodesMarkdownEscapes(cache, seg), cache.clroEscapes);
             raw = std::min(raw, linePlacement.raw_end);
             const int x = placement.x + prefixW;
             if (!out->empty() && out->back().raw == raw) {
@@ -5898,9 +5898,9 @@ static std::wstring ExtractRenderedTextRange(size_t rawStart, size_t rawEnd) {
                 size_t partEnd = std::min(segSelEnd, segEnd);
                 if (partEnd > partStart) {
                     std::wstring rawSeg = cache.rawLine.substr(seg.rawStart, SegmentRawLen(seg));
-                    const bool decodeEscapes = note_view::SegmentDecodesMarkdownBackslashEscapes(cache, seg);
-                    size_t visStart = note::VisibleCharsBeforeRawOffset(rawSeg, partStart - segStart, decodeEscapes);
-                    size_t visEnd = note::VisibleCharsBeforeRawOffset(rawSeg, partEnd - segStart, decodeEscapes);
+                    const bool decodeEscapes = note_view::SegmentDecodesMarkdownEscapes(cache, seg);
+                    size_t visStart = note::VisibleCharsBeforeRawOffset(rawSeg, partStart - segStart, decodeEscapes, cache.clroEscapes);
+                    size_t visEnd = note::VisibleCharsBeforeRawOffset(rawSeg, partEnd - segStart, decodeEscapes, cache.clroEscapes);
                     if (visEnd > visStart) {
                         out.append(seg.text.substr(visStart, visEnd - visStart));
                     }

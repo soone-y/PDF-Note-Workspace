@@ -1,8 +1,7 @@
 #include "note/note_link_markup.h"
-
-#include "core/ascii_case.h"
-#include "core/trim_whitespace.h"
-#include "workspace/navigation_paths.h"
+#include "note/note_markdown_escape.h"
+#include "note/note_parser.h"
+#include "note/note_clro_markdown.h"
 
 #include <algorithm>
 #include <cwctype>
@@ -10,135 +9,6 @@
 
 namespace note {
 namespace {
-
-static bool IsLiteralEscapedMarkupCharAt(const std::wstring& text, size_t pos) {
-    return pos >= 2 && text[pos - 2] == L'!' && text[pos - 1] == L'/';
-}
-
-static bool IsMarkupTagIdentifier(const std::wstring& s) {
-    if (s.empty()) return false;
-    for (wchar_t ch : s) {
-        if (!(iswalnum(ch) || ch == L'_' || ch == L'-')) return false;
-    }
-    return true;
-}
-
-static bool IsRecognizedMarkupTagKey(const std::wstring& keyLower) {
-    // Distinguish legacy markup from literal angle-bracketed text.
-    // Headings accept any numeric level like "h1", "h2", "h3", ...
-    if (keyLower.size() >= 2 && keyLower[0] == L'h') {
-        bool allDigits = true;
-        for (size_t i = 1; i < keyLower.size(); ++i) {
-            wchar_t ch = keyLower[i];
-            if (ch < L'0' || ch > L'9') { allDigits = false; break; }
-        }
-        if (allDigits) return true;
-    }
-    if (keyLower == L"c") return true;
-    if (keyLower.size() >= 2 && keyLower[0] == L'c') {
-        bool allDigits = true;
-        for (size_t i = 1; i < keyLower.size(); ++i) {
-            wchar_t ch = keyLower[i];
-            if (ch < L'0' || ch > L'9') { allDigits = false; break; }
-        }
-        if (allDigits) return true;
-    }
-    return keyLower == L"b" ||
-           keyLower == L"i" ||
-           keyLower == L"u" ||
-           keyLower == L"x" ||
-           keyLower == L"d" ||
-           keyLower == L"m" ||
-           keyLower == L"s" ||
-           keyLower == L"fs" ||
-           keyLower == L"size" ||
-           keyLower == L"char" ||
-           keyLower == L"back" ||
-           keyLower == L"l" ||
-           keyLower == L"link" ||
-           keyLower == L"la" ||
-           keyLower == L"linkaccent" ||
-           keyLower == L"lu" ||
-           keyLower == L"linkunderline" ||
-           keyLower == L"font" ||
-           keyLower == L"f" ||
-           keyLower == L"math";
-}
-
-struct TagAttribute {
-    std::wstring key;
-    size_t valueStart = 0;
-    size_t valueEnd = 0;
-    bool hasValue = false;
-};
-
-std::optional<TagAttribute> ReadTagAttribute(const std::wstring& content, size_t& cursor) {
-    while (cursor < content.size()) {
-        while (cursor < content.size() && (iswspace(content[cursor]) || content[cursor] == L',')) ++cursor;
-        if (cursor == content.size()) break;
-        const size_t keyStart = cursor;
-        while (cursor < content.size() && !iswspace(content[cursor]) &&
-               content[cursor] != L'=' && content[cursor] != L',') {
-            ++cursor;
-        }
-        if (cursor == keyStart) {
-            ++cursor;
-            continue;
-        }
-
-        TagAttribute attr{content.substr(keyStart, cursor - keyStart)};
-        while (cursor < content.size() && iswspace(content[cursor])) ++cursor;
-        if (cursor == content.size() || content[cursor] != L'=') return attr;
-        ++cursor;
-        while (cursor < content.size() && iswspace(content[cursor])) ++cursor;
-
-        attr.hasValue = true;
-        if (cursor < content.size() && (content[cursor] == L'"' || content[cursor] == L'\'')) {
-            const wchar_t quote = content[cursor++];
-            attr.valueStart = cursor;
-            while (cursor < content.size() && content[cursor] != quote) ++cursor;
-            attr.valueEnd = cursor;
-            if (cursor < content.size()) ++cursor;
-        } else {
-            attr.valueStart = cursor;
-            while (cursor < content.size() && !iswspace(content[cursor]) && content[cursor] != L',') ++cursor;
-            attr.valueEnd = cursor;
-        }
-        return attr;
-    }
-    return std::nullopt;
-}
-
-bool IsMathTagName(const std::wstring& content) {
-    const std::wstring lower = ToLowerAscii(content);
-    if (lower.rfind(L"math", 0) != 0) return false;
-    if (lower.size() == 4) return true;
-    return iswspace(lower[4]) || lower[4] == L',';
-}
-
-static bool IsLikelyMarkupTagTokenContent(const std::wstring& rawContent, bool* outClosing = nullptr) {
-    if (outClosing) *outClosing = false;
-
-    std::wstring content = TrimWhitespace(rawContent);
-    if (content.empty()) return false;
-    if (content.find(L'<') != std::wstring::npos || content.find(L'>') != std::wstring::npos) return false;
-    if (content.find(L'\r') != std::wstring::npos || content.find(L'\n') != std::wstring::npos) return false;
-
-    if (content[0] == L'/') {
-        if (outClosing) *outClosing = true;
-        std::wstring rest = TrimWhitespace(content.substr(1));
-        if (rest.empty()) return true; // </>
-        if (rest.find(L'=') != std::wstring::npos || rest.find(L',') != std::wstring::npos) return false;
-        return IsMarkupTagIdentifier(rest);
-    }
-
-    if (IsMathTagName(content)) return true;
-    size_t cursor = 0;
-    while (const auto attr = ReadTagAttribute(content, cursor)) {
-        if (IsRecognizedMarkupTagKey(ToLowerAscii(attr->key))) return true;
-    }
-    return false;
-}
 
 static bool IsHighSurrogateW(wchar_t ch) {
     return (ch >= 0xD800 && ch <= 0xDBFF);
@@ -151,48 +21,10 @@ static bool IsLowSurrogateW(wchar_t ch) {
 static bool IsSafeLinkIdForMarkupAttr(const std::wstring& linkId) {
     if (linkId.empty()) return false;
     for (wchar_t ch : linkId) {
-        if (iswspace(ch)) return false;
+        if (!ch || iswspace(ch) || ClroMarkdownCharacter(ch) != ch) return false;
         if (ch == L',' || ch == L'<' || ch == L'>' || ch == L'\"' || ch == L'\'' || ch == L'=') return false;
     }
     return true;
-}
-
-} // namespace
-
-std::optional<MarkupTagTokenHit> FindMarkupTagTokenAtPos(const std::wstring& text, size_t pos) {
-    if (text.empty()) return std::nullopt;
-    pos = std::min(pos, text.size());
-
-    // NOTE: pos is an insertion index (like EM_GETSEL), so it can point directly at '<'.
-    // Use rfind that includes pos so nested tags on the same line don't hide the token at pos.
-    const size_t scan = std::min(pos, text.size() - 1);
-    size_t open = text.rfind(L'<', scan);
-    while (open != std::wstring::npos && IsLiteralEscapedMarkupCharAt(text, open)) {
-        if (open == 0) return std::nullopt;
-        open = text.rfind(L'<', open - 1);
-    }
-    if (open == std::wstring::npos) return std::nullopt;
-
-    size_t close = text.find(L'>', open + 1);
-    if (close == std::wstring::npos) return std::nullopt;
-
-    if (pos < open || pos > close) return std::nullopt;
-
-    const std::wstring tokenContent = text.substr(open + 1, close - open - 1);
-    bool closing = false;
-    if (!IsLikelyMarkupTagTokenContent(tokenContent, &closing)) {
-        return std::nullopt;
-    }
-
-    return MarkupTagTokenHit{open, close, closing};
-}
-
-bool IsInsertPosInsideMarkupTagToken(const std::wstring& text, size_t pos) {
-    if (auto token = FindMarkupTagTokenAtPos(text, pos)) {
-        // pos == token->open means insertion is before '<' (safe). Inside means splitting "<...>" content.
-        return pos > token->open;
-    }
-    return false;
 }
 
 size_t NormalizeInsertPosForEditControlText(const std::wstring& text, size_t pos) {
@@ -208,63 +40,84 @@ size_t NormalizeInsertPosForEditControlText(const std::wstring& text, size_t pos
     return pos;
 }
 
-size_t NormalizeInsertPosOutsideMarkupTagToken(const std::wstring& text, size_t pos) {
-    if (auto token = FindMarkupTagTokenAtPos(text, pos)) {
-        // NOTE:
-        // - For opening tags, prefer inserting *after* the tag token so the insertion stays within its scope.
-        // - For closing tags, prefer inserting *before* the tag token so we don't unexpectedly jump outside.
-        if (token->closing) {
-            return std::min(text.size(), token->open);
-        }
-        return std::min(text.size(), token->close + 1);
-    }
-    return std::min(pos, text.size());
-}
-
 bool IsLinkTokenBoundaryForInsert(wchar_t ch) {
     return iswspace(ch) || ch == L',' || ch == L';' || ch == L'(' || ch == L')' ||
            ch == L'[' || ch == L']' || ch == L'<' || ch == L'>';
 }
 
-bool UpsertLinkAttributeInsideMarkupTag(const std::wstring& tokenContent,
-                                               const std::wstring& linkId,
-                                               std::wstring* outContent) {
-    if (!outContent) return false;
-    if (!IsSafeLinkIdForMarkupAttr(linkId)) return false;
-    size_t nonSpace = 0;
-    while (nonSpace < tokenContent.size() && iswspace(tokenContent[nonSpace])) ++nonSpace;
-    if (nonSpace < tokenContent.size() && tokenContent[nonSpace] == L'/') return false;
+// A new </l> alias can change which frame a later closing tag pops.
+// Check the whole scope only for raw tag edits, before touching RichEdit.
+bool PreservesStyleRanges(const std::wstring& text, const NoteMetadata& metadata,
+                          const PendingLinkEdit& edit, const std::wstring& id) {
+    const auto original = ParseNoteDocument(MakeNoteTextModel(metadata, text));
+    if (NoteDocumentHasFatalParseFailure(original)) return false;
+    auto updated = text;
+    updated.insert(edit.position, edit.attribute);
+    const auto candidate = ParseNoteDocument(MakeNoteTextModel(metadata, std::move(updated)));
+    if (NoteDocumentHasFatalParseFailure(candidate) ||
+        candidate.style_spans.size() != original.style_spans.size() + 1) return false;
 
-    size_t cursor = 0;
-    while (const auto attr = ReadTagAttribute(tokenContent, cursor)) {
-        if (!attr->hasValue) continue;
-        const auto key = ascii_case::ToLowerAscii(attr->key);
-        if (key == L"l" || key == L"link") {
-            std::wstring updated = tokenContent;
-            updated.replace(attr->valueStart, attr->valueEnd - attr->valueStart, linkId);
-            *outContent = std::move(updated);
-            return true;
+    const auto shifted = [&](size_t p) { return p > edit.position ? p + edit.attribute.size() : p; };
+    auto old = original.style_spans.begin();
+    const StyleSpan* added = nullptr;
+    for (const auto& span : candidate.style_spans) {
+        if (!added && span.kind == StyleKind::LinkId && span.value == id &&
+            span.span.start.value == edit.anchor) {
+            added = &span;
+            continue;
         }
+        if (old == original.style_spans.end() || old->kind != span.kind || old->value != span.value ||
+            shifted(old->span.start.value) != span.span.start.value ||
+            shifted(old->span.end.value) != span.span.end.value) return false;
+        ++old;
     }
-
-    size_t end = tokenContent.size();
-    while (end > 0 && iswspace(tokenContent[end - 1])) --end;
-    std::wstring trailing = tokenContent.substr(end);
-    std::wstring updated = tokenContent.substr(0, end);
-    if (updated.empty()) {
-        updated = L"l=" + linkId;
-    } else if (updated.back() == L',') {
-        updated += L" l=" + linkId;
-    } else {
-        updated += L", l=" + linkId;
-    }
-    updated += trailing;
-    *outContent = std::move(updated);
-    return true;
+    // Reject literals (code/math) and empty tags with no styled body.
+    return added && std::any_of(original.style_spans.begin(), original.style_spans.end(),
+        [&](const StyleSpan& span) {
+            return shifted(span.span.start.value) == edit.anchor &&
+                shifted(span.span.end.value) == added->span.end.value;
+        });
 }
 
-bool IsMathOpeningTagTokenContent(const std::wstring& rawContent) {
-    return IsMathTagName(TrimWhitespace(rawContent));
+} // namespace
+
+std::optional<PendingLinkEdit> PlanPendingLinkEdit(
+    const std::wstring& text, size_t start, size_t end, const std::wstring& id,
+    bool rawMode, const NoteMetadata& metadata) {
+    const bool clro = IsClroMarkdownFile(metadata.file_name);
+    const bool asciiOnly = metadata.clro_ascii_only;
+    if (!IsSafeLinkIdForMarkupAttr(id) || std::max(start, end) > text.size()) return std::nullopt;
+    size_t pos = NormalizeInsertPosForEditControlText(text, std::min(start, end));
+    const bool wide = clro && !asciiOnly;
+    const auto syntax = [wide](wchar_t ch) { return wide ? ClroMarkdownCharacter(ch) : ch; };
+    const size_t open = text.find_last_of(wide ? L"<＜" : L"<", pos);
+    if (open != std::wstring::npos && !IsMarkdownDelimiterEscaped(text, open, clro)) {
+        const size_t close = text.find_first_of(wide ? L"<>＜＞\r\n" : L"<>\r\n", open + 1);
+        if (close != std::wstring::npos && pos <= close && syntax(text[close]) == L'>') {
+            size_t first = open + 1;
+            while (first < close && iswspace(syntax(text[first]))) ++first;
+            if (first < close && syntax(text[first]) == L'/') {
+                pos = open; // stay in scope
+            } else if (!rawMode) {
+                pos = close + 1;
+            } else {
+                size_t at = close;
+                while (at > first && iswspace(syntax(text[at - 1]))) --at;
+                const bool comma = at > first && syntax(text[at - 1]) == L',';
+                const std::wstring addition = (comma ? L" l=" : L", l=") + id;
+                const auto original = text.substr(open, close + 1 - open);
+                auto candidate = original;
+                candidate.insert(at - open, addition);
+                if ((clro && asciiOnly && !IsAsciiClroTagSyntax(original)) ||
+                    !CanAppendLinkToStyleTag(original, candidate, id, wide)) return std::nullopt;
+                PendingLinkEdit edit{at, close + 1 + addition.size(), addition, false};
+                if (!PreservesStyleRanges(text, metadata, edit, id)) return std::nullopt;
+                return edit;
+            }
+        }
+    }
+    const bool space = pos > 0 && !IsLinkTokenBoundaryForInsert(text[pos - 1]);
+    return PendingLinkEdit{pos, pos + (space ? 1 : 0), {}, space};
 }
 
 } // namespace note

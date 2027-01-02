@@ -4413,7 +4413,8 @@ bool PrepareUiAutomationStagedExitScenario(HWND owner, std::wstring* outError) {
     const bool limitPreserved = GetNoteAutomationIndexingText() == original && GetShortcutBodyInput() == body &&
         failedStart == 1 && failedEnd == 3;
     bool blockLimitPreserved = true;
-    for (const int command : {ID_NOTE_ASSIST_BULLET, ID_NOTE_ASSIST_QUOTE}) {
+    for (const int command : {ID_NOTE_ASSIST_BULLET, ID_NOTE_ASSIST_QUOTE,
+                              ID_NOTE_ASSIST_ESCAPE, ID_NOTE_ASSIST_PAGE_REF}) {
         SendMessageW(owner, WM_COMMAND, MAKEWPARAM(command, 0), 0);
         SendMessageW(g_hNoteEdit, EM_GETSEL,
             reinterpret_cast<WPARAM>(&failedStart), reinterpret_cast<LPARAM>(&failedEnd));
@@ -4422,7 +4423,28 @@ bool PrepareUiAutomationStagedExitScenario(HWND owner, std::wstring* outError) {
     }
     SendMessageW(g_hNoteEdit, EM_EXLIMITTEXT, 0, savedLimit);
     if (!limitPreserved) return fail(L"Input assist text-limit failure lost input, selection or note text.");
-    if (!blockLimitPreserved) return fail(L"Bullet/quote text-limit failure lost input, selection or note text.");
+    if (!blockLimitPreserved) return fail(L"Assist text-limit failure lost input, selection or note text.");
+    SendMessageW(g_hNoteEdit, EM_SETSEL, 3, 1);
+    SendMessageW(owner, WM_COMMAND, MAKEWPARAM(ID_NOTE_SHORTCUT_INPUT, 0), 0);
+    if (GetNoteAutomationIndexingText() != original.substr(0, 3) + body + original.substr(3) ||
+        !GetShortcutBodyInput().empty() || !SendUiAutomationNoteMenuUndoRedoChangedText(owner, true) ||
+        GetNoteAutomationIndexingText() != original) return fail(L"Typed assist replaced a selection or lost undo.");
+
+    SetWindowTextW(g_hShortcutTagEdit, body.c_str());
+    SendMessageW(g_hNoteEdit, EM_SETSEL, 1, 3);
+    const auto pdfName = std::filesystem::path(CurrentLogicalPdfPath()).filename().wstring();
+    const auto page = std::max(0, PageAtCurrentView()) + 1;
+    const auto reference = localization::Format(L"app.command.note_assist_pdf_ref",
+        {{L"PAGE", std::to_wstring(page)}, {L"NAME", pdfName}});
+    SendMessageW(owner, WM_COMMAND, MAKEWPARAM(ID_NOTE_ASSIST_PAGE_REF, 0), 0);
+    if (GetNoteAutomationIndexingText() != original.substr(0, 3) + reference + original.substr(3) ||
+        GetShortcutBodyInput() != body || !SendUiAutomationNoteMenuUndoRedoChangedText(owner, true) ||
+        GetNoteAutomationIndexingText() != original) return fail(L"PDF reference lost selection text, draft or undo.");
+    SendMessageW(g_hNoteEdit, EM_SETSEL, 1, 3);
+    SendMessageW(owner, WM_COMMAND, MAKEWPARAM(ID_NOTE_ASSIST_ESCAPE, 0), 0);
+    if (GetNoteAutomationIndexingText() != original.substr(0, 1) + (note::IsClroMarkdownFile(g_currentNotePath) ? L"!/" : L"\\") + original.substr(1) ||
+        GetShortcutBodyInput() != body || !SendUiAutomationNoteMenuUndoRedoChangedText(owner, true) ||
+        GetNoteAutomationIndexingText() != original) return fail(L"Escape assist lost selection text, draft or undo.");
 
     SendMessageW(g_hNoteEdit, EM_SETSEL, originalEnd, originalEnd);
     SendMessageW(owner, WM_COMMAND, MAKEWPARAM(ID_NOTE_ASSIST_BULLET, 0), 0);
@@ -4439,6 +4461,43 @@ bool PrepareUiAutomationStagedExitScenario(HWND owner, std::wstring* outError) {
     if (GetNoteAutomationIndexingText() != L"> \r" + original || markerStart != 2 || markerEnd != 2 ||
         !SendUiAutomationNoteMenuUndoRedoChangedText(owner, true) || GetNoteAutomationIndexingText() != original)
         return fail(L"Empty quote assist did not leave the caret after the marker or preserve undo.");
+
+    // A raw pending link must only append to an opening tag. Select from
+    // inside the tag through the body to catch accidental EM_REPLACESEL.
+    const std::wstring tag = L"<b, font='A, B', c=red  >";
+    const std::wstring tail = L"選択文字</>後";
+    const std::wstring source = tag + tail + original;
+    const std::wstring updated = L"<b, font='A, B', c=red, l=probe  >" + tail + original;
+    if (!InsertSnippetIntoNoteAt(0, tag + tail) || GetNoteAutomationIndexingText() != source)
+        return fail(L"Cannot prepare pending link selection.");
+    SetWindowTextW(g_hShortcutTagEdit, body.c_str());
+    const auto savedPending = g_linkPending;
+    const auto tryLink = [&](const wchar_t* id, const std::wstring& expected, bool accepted) {
+        g_linkPending = {};
+        g_linkPending.active = true;
+        g_linkPending.id = id;
+        SendMessageW(g_hNoteEdit, EM_SETSEL, tag.size() + 4, 2);
+        SendMessageW(owner, WM_COMMAND, MAKEWPARAM(ID_NOTE_SHORTCUT_INPUT, kNoteShortcutInputCodeClickRaw), 0);
+        const bool ok = GetNoteAutomationIndexingText() == expected && GetShortcutBodyInput() == body &&
+            g_linkPending.notePoints == (accepted ? 1 : 0) &&
+            (!accepted || g_linkPending.notePos == expected.find(L'>') + 1);
+        g_linkPending = savedPending;
+        return ok;
+    };
+    SendMessageW(g_hNoteEdit, EM_EXLIMITTEXT, 0, source.size());
+    const bool limitSafe = tryLink(L"probe", source, false);
+    SendMessageW(g_hNoteEdit, EM_EXLIMITTEXT, 0, savedLimit);
+    if (!limitSafe || !tryLink(L"probe", updated, true) || !tryLink(L"other", updated, false))
+        return fail(L"Pending link damaged text, attributes, draft or point count.");
+    DismissSoftNotice(owner, localization::Text(L"app.command.7c86604079c6"));
+    SetFocus(g_hNoteEdit);
+    if (!SendUiAutomationNoteMenuUndoRedoChangedText(owner, true) || GetNoteAutomationIndexingText() != source ||
+        !SendUiAutomationNoteMenuUndoRedoChangedText(owner, false) || GetNoteAutomationIndexingText() != updated ||
+        !SendUiAutomationNoteMenuUndoRedoChangedText(owner, true) || GetNoteAutomationIndexingText() != source ||
+        !SendUiAutomationNoteMenuUndoRedoChangedText(owner, true) || GetNoteAutomationIndexingText() != original)
+        return fail(L"Pending link undo/redo changed the original selection or attributes.");
+    SetWindowTextW(g_hShortcutTagEdit, L"");
+    AppendUiAutomationTrace(L"input_assist:pending_link_selection_attributes_undo_ok");
 
     if (!RunUiAutomationInputAssistChecks(owner, outError, GetShortcutBodyInput, DismissNoteInputAssistNotice)) {
         restorePalette();

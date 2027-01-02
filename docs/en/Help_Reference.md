@@ -315,9 +315,11 @@ Choose **Writing guide** to open the bundled [Note writing guide](Note_Writing_G
 
 Use the lower-left input and formatting palette to insert text with **Apply** or Enter. Half-width and full-width spaces are preserved, and no trailing newline is added automatically. With the input field empty, formatting applies to the selected note text. With text in the input field, insertion occurs immediately after the selection. If both are empty, the note stays unchanged and a notice explains what to do.
 
+**Escape** inserts `!/` in `.clro` or `\` in `.md` and `.markdown` at the caret or immediately before the selection. It keeps the selected text and input field contents. To keep both asterisks in `*important*`, click once before each one. In `.clro` this gives `!/*important!/*`. Even `!/abc` displays as `abc`. Existing `\*important\*` still works.
+
 Bold, italic and strike use Markdown `**`, `*` and `~~`; headings use `#` through `######`. Supported auxiliary attributes add text color, background, underline, size and other display properties. Headings, bullets and quotes inserted within a paragraph receive the necessary boundary newlines. Formatting generation requires a Markdown note. For `.txt`, `.csv` and `.tex`, formatting is declined and the input field is kept; clear the formatting controls to insert ordinary text.
 
-While IME composition is active, Enter commits composition; apply after committing. The Apply button also waits for composition to finish. The input field clears only after insertion is verified, and stays intact when no note is open or formatting cannot be applied. Note undo and redo restore both insertion and selected-text formatting.
+While IME composition is active, Enter commits composition; apply after committing. The Apply button also waits for composition to finish. The input field clears only when its contents are inserted successfully. Note undo and redo restore both insertion and selected-text formatting.
 
 ### Markup, math and links
 
@@ -430,7 +432,9 @@ PNG accepts one page number. Choose Standard (144 DPI), High detail (288 DPI), S
 
 ### Note export choices
 
-TXT is useful for literal text; markup removal is initially OFF. Choose whether to retain comments and how math is represented. Quick Note always uses TXT with its saved defaults. Markdown retains markup; CLRO-to-Markdown normalization of full-width syntax is initially ON. This converts recognized syntax names and symbols, retaining body text, code, math, link targets and attribute values. The option does not apply to TXT or HTML. Math handling, full-width syntax conversion, and heading shifting appear muted when the current note has nothing for the respective option to process. You can still change those options and use the available controls to save defaults. HTML provides a separate formatted result. Review comments before sharing, and inspect the actual target format rather than assuming all other tools render it identically.
+HTML export preserves consecutive spaces and line breaks in `.clro` body text. Table headers follow the column alignment and default to left alignment. Image references display their descriptions. Long words wrap to fit the available width.
+
+TXT is useful for literal text; markup removal is initially OFF. Choose whether to retain comments and how math is represented. Quick Note always uses TXT with its saved defaults. Markdown retains markup. **Convert fullwidth syntax and !/ (CLRO → md)** is initially ON. It converts recognized syntax names and symbols, writes `!/*` as `\*` and writes `!/abc` as `abc`. Code, math, link targets and attribute values stay unchanged. The option does not apply to TXT or HTML. Math handling, CLRO conversion, and heading shifting appear muted when the current note has nothing for the respective option to process. You can still change those options and use the available controls to save defaults. HTML provides a separate formatted result. Review comments before sharing, and inspect the actual target format rather than assuming all other tools render it identically.
 
 ### PDF annotation output
 

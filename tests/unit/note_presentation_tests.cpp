@@ -4,6 +4,7 @@
 
 #include "note/note_presentation.h"
 #include "note/note_visible_text.h"
+#include "note/note_markdown_escape.h"
 
 namespace {
 
@@ -22,23 +23,31 @@ void Expect(bool condition, std::string_view message) {
 
 int main() {
     const std::wstring_view escaped = L"A!/*\\!Z";
-    Expect(note::DecodeLiteralEscapes(escaped) == L"A*\\!Z" &&
-               note::DecodeLiteralEscapes(L"!/") == L"!/",
-           "only complete literal escapes decode");
-    Expect(note::VisibleCharsBeforeRawOffset(escaped, 3, true) == 1 &&
-               note::VisibleCharsBeforeRawOffset(escaped, 4, true) == 2 &&
-               note::VisibleCharsBeforeRawOffset(escaped, 5, true) == 2 &&
-               note::VisibleCharsBeforeRawOffset(escaped, 6, true) == 3,
+    Expect(note::DecodeMarkdownEscapes(escaped, true) == L"A*!Z" &&
+               note::DecodeMarkdownEscapes(L"!/", true) == L"!/" &&
+               note::DecodeMarkdownEscapes(escaped, false) == L"A!/*!Z",
+           "only CLRO decodes complete bang-slash escapes");
+    Expect(note::VisibleCharsBeforeRawOffset(escaped, 3, true, true) == 1 &&
+               note::VisibleCharsBeforeRawOffset(escaped, 4, true, true) == 2 &&
+               note::VisibleCharsBeforeRawOffset(escaped, 5, true, true) == 2 &&
+               note::VisibleCharsBeforeRawOffset(escaped, 6, true, true) == 3,
            "offsets inside escaped units belong before the displayed unit");
-    Expect(note::RawOffsetForVisibleCharCount(escaped, 0, true) == 0 &&
-               note::RawOffsetForVisibleCharCount(escaped, 2, true) == 4 &&
-               note::RawOffsetForVisibleCharCount(escaped, 3, true) == 6 &&
-               note::RawOffsetForVisibleCharCount(escaped, 99, true) == escaped.size(),
+    Expect(note::RawOffsetForVisibleCharCount(escaped, 0, true, true) == 0 &&
+               note::RawOffsetForVisibleCharCount(escaped, 2, true, true) == 4 &&
+               note::RawOffsetForVisibleCharCount(escaped, 3, true, true) == 6 &&
+               note::RawOffsetForVisibleCharCount(escaped, 99, true, true) == escaped.size(),
            "visible counts map to complete escape spans and clamp past the segment");
-    Expect(note::VisibleCharsBeforeRawOffset(escaped, 5, false) == 3 &&
-               note::RawOffsetForVisibleCharCount(escaped, 3, false) == 5,
-           "code and math may keep native Markdown backslashes");
+    Expect(note::VisibleCharsBeforeRawOffset(escaped, 5, false, true) == 5 &&
+               note::RawOffsetForVisibleCharCount(escaped, 3, false, true) == 3 &&
+               note::RawOffsetForVisibleCharCount(escaped, 3, true, false) == 3,
+           "code and math preserve both prefixes and Markdown keeps bang-slash");
 
+    const std::wstring_view quotedLink = L"[!/*A!/*](id)";
+    Expect(note::VisibleCharsBeforeRawOffset(quotedLink, 3, true, true) == 0 &&
+               note::VisibleCharsBeforeRawOffset(quotedLink, quotedLink.size(), true, true) == 3 &&
+               note::RawOffsetForVisibleCharCount(quotedLink, 3, true, true) == 8 &&
+               note::RawOffsetForVisibleCharCount(quotedLink, 3, false, true) == 3,
+           "escaped link labels keep source offsets while code stays literal");
     const std::wstring_view link = L"[日本](id)";
     Expect(note::VisibleCharsBeforeRawOffset(link, 1, true) == 0 &&
                note::VisibleCharsBeforeRawOffset(link, 2, true) == 1 &&

@@ -26,6 +26,7 @@
 #include "note/note_identity_store.h"
 #include "note/note_link_markup.h"
 #include "note/note_input_assist.h"
+#include "note/note_clro_markdown.h"
 #include "file_output/file_output.h"
 #include "recovery/stage_recovery.h"
 #include "search/search.h"
@@ -5076,14 +5077,6 @@ static std::wstring GetNoteEditTextForIndexing(HWND hEdit);
     return text.substr(first, last - first);
 }
 
-[[nodiscard]] static std::wstring GetNoteSelectionText() {
-    if (!g_hNoteEdit) return {};
-    DWORD start = 0, end = 0;
-    SendMessageW(g_hNoteEdit, EM_GETSEL,
-                 reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
-    return GetNoteAssistRangeText(std::min(start, end), std::max(start, end));
-}
-
 [[nodiscard]] static std::wstring FrameNoteAssistBlock(std::wstring text, DWORD start, DWORD end) {
     const auto before = start > 0 ? GetNoteAssistRangeText(start - 1, start) : std::wstring{};
     const auto after = end < static_cast<DWORD>(LONG_MAX)
@@ -5092,12 +5085,18 @@ static std::wstring GetNoteEditTextForIndexing(HWND hEdit);
         before.empty() ? 0 : before.back(), after.empty() ? 0 : after.front());
 }
 
-static std::wstring GetShortcutBodyInput() {
+static std::wstring GetShortcutBodyInput(bool* complete = nullptr) {
+    if (complete) *complete = true;
     if (!g_hShortcutTagEdit) return {};
+    SetLastError(ERROR_SUCCESS);
     int len = GetWindowTextLengthW(g_hShortcutTagEdit);
-    if (len <= 0) return {};
+    if (len <= 0) {
+        if (complete) *complete = GetLastError() == ERROR_SUCCESS;
+        return {};
+    }
     std::wstring text(static_cast<size_t>(len) + 1, L'\0');
     int copied = GetWindowTextW(g_hShortcutTagEdit, text.data(), len + 1);
+    if (complete) *complete = copied == len;
     if (copied < 0) copied = 0;
     text.resize(static_cast<size_t>(copied));
     return text;
@@ -5160,33 +5159,6 @@ static note::InputAssistFormat CollectShortcutTagSpec(bool attachLink) {
     return note::BuildInputAssistFormat(std::move(input));
 }
 
-[[nodiscard]] static std::wstring BuildNoteShortcutSnippet() {
-    if (!g_hNoteEdit) return {};
-    const bool attachLink = (g_linkPending.active && !g_linkPending.id.empty());
-    const auto format = CollectShortcutTagSpec(attachLink);
-    if (format.has_formatting() && !NoteInputAssistSupportsMarkup()) {
-        ShowSoftNotice(g_hMainWnd, localization::Text(L"note.input_assist.markdown_only"));
-        return {};
-    }
-    std::wstring body = GetShortcutBodyInput();
-    const bool typedBody = !body.empty();
-    if (body.empty() && !attachLink) body = GetNoteSelectionText();
-    if (body.empty()) {
-        // No arbitrary placeholder or line break when there is nothing to insert.
-        ShowSoftNotice(g_hMainWnd, localization::Text(L"note.input_assist.need_body"));
-        return {};
-    }
-    std::wstring snippet = note::BuildInputAssistSnippet(body, format);
-    if (format.heading_level > 0) {
-        DWORD start = 0, end = 0;
-        SendMessageW(g_hNoteEdit, EM_GETSEL,
-            reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
-        if (typedBody) start = end = std::max(start, end);
-        snippet = FrameNoteAssistBlock(std::move(snippet), std::min(start, end), std::max(start, end));
-    }
-    return snippet;
-}
-
 static bool IsRichEditControlWindow(HWND hWnd) {
     if (!hWnd) return false;
     wchar_t cls[32]{};
@@ -5223,65 +5195,6 @@ static std::wstring GetNoteEditTextForIndexing(HWND hEdit) {
     return normalized;
 }
 
-static bool TryAttachPendingLinkToMarkupTagAtSelection(size_t* outAnchorPos,
-                                                       bool* outInsideOpeningTagToken = nullptr) {
-    if (!g_hNoteEdit) return false;
-    if (!g_linkPending.active || g_linkPending.id.empty()) return false;
-    ReleaseNoteChangeSuppressionForUserEdit();
-    if (outInsideOpeningTagToken) *outInsideOpeningTagToken = false;
-    if (outAnchorPos) *outAnchorPos = 0;
-
-    DWORD selStart = 0, selEnd = 0;
-    SendMessageW(g_hNoteEdit, EM_GETSEL,
-                 reinterpret_cast<WPARAM>(&selStart),
-                 reinterpret_cast<LPARAM>(&selEnd));
-    size_t pos = static_cast<size_t>(std::min(selStart, selEnd));
-
-    std::wstring text = GetNoteEditTextForIndexing(g_hNoteEdit);
-    pos = std::min(pos, text.size());
-
-    auto token = note::FindMarkupTagTokenAtPos(text, pos);
-    if (!token || token->closing) return false;
-    if (outInsideOpeningTagToken) *outInsideOpeningTagToken = true;
-
-    std::wstring content = text.substr(token->open + 1, token->close - token->open - 1);
-    if (note::IsMathOpeningTagTokenContent(content)) {
-        // <math ...> does not apply style stack; attaching link here would be misleading.
-        return false;
-    }
-    std::wstring updatedContent;
-    if (!note::UpsertLinkAttributeInsideMarkupTag(content, g_linkPending.id, &updatedContent)) return false;
-
-    const std::wstring replacement = L"<" + updatedContent + L">";
-    SendMessageW(g_hNoteEdit, EM_SETSEL,
-                 static_cast<WPARAM>(token->open),
-                 static_cast<LPARAM>(token->close + 1));
-    SendMessageW(g_hNoteEdit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(replacement.c_str()));
-
-    size_t caretPos = token->open + replacement.size();
-    SendMessageW(g_hNoteEdit, EM_SETSEL,
-                 static_cast<WPARAM>(caretPos),
-                 static_cast<LPARAM>(caretPos));
-    if (outAnchorPos) *outAnchorPos = caretPos;
-    if (HWND parent = GetParent(g_hNoteEdit)) {
-        PostMessageW(parent, kMsgNoteOverlayUpdate, 0, static_cast<LPARAM>(CurrentEditRevision()));
-    }
-    return true;
-}
-
-static std::wstring BuildNoteClickLinkSnippet(bool needPrefixBreak, bool rawLikeInsert) {
-    if (!g_linkPending.active || g_linkPending.id.empty()) return {};
-    (void)rawLikeInsert;
-    std::wstring body = GetShortcutBodyInput();
-    if (body.empty()) body = localization::Text(L"note.input_assist.link_body");
-    auto spec = CollectShortcutTagSpec(true);
-    spec.heading_level = 0;
-    std::wstring out;
-    if (needPrefixBreak) out += L" ";
-    out += note::BuildInputAssistSnippet(body, spec);
-    return out;
-}
-
 [[nodiscard]] static bool HandleNoteAssistShortcutInLoop(HWND owner, const MSG& msg) {
     if (msg.message != WM_KEYDOWN || msg.wParam != VK_RETURN ||
         !g_hShortcutTagEdit || msg.hwnd != g_hShortcutTagEdit ||
@@ -5294,10 +5207,6 @@ static std::wstring BuildNoteClickLinkSnippet(bool needPrefixBreak, bool rawLike
         SendMessageW(owner, WM_COMMAND, MAKEWPARAM(ID_NOTE_SHORTCUT_INPUT, 0), 0);
     }
     return true;
-}
-
-static bool InsertSnippetIntoNoteAt(size_t pos, const std::wstring& snippet) {
-    return InsertSnippetIntoCurrentNoteAt(pos, snippet);
 }
 
 static void OnShortcutColorPick(HWND owner, COLORREF& target, HWND preview) {
@@ -6072,9 +5981,18 @@ static bool DrawLeftPaneListItem(const DRAWITEMSTRUCT* dis) {
         text = officeText;
     }
 
+    const COLORREF highlight = ui::ListHighlightColor(list, idx);
+    if (!isSelected && highlight != CLR_INVALID) bg = BlendColor(bg, highlight, 0.28);
     HBRUSH bgBrush = CreateSolidBrush(bg);
     FillRect(dis->hDC, &rc, bgBrush);
     DeleteObject(bgBrush);
+    if (highlight != CLR_INVALID) {
+        RECT stripe = rc;
+        stripe.right = std::min(rc.right, rc.left + 4L);
+        const COLORREF previous = SetDCBrushColor(dis->hDC, highlight);
+        FillRect(dis->hDC, &stripe, reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        SetDCBrushColor(dis->hDC, previous);
+    }
 
     if (idx >= 0) {
         const auto label = ui::ListBoxText(list, idx);
@@ -6393,7 +6311,7 @@ bool RemoveTempExternalLecturePath(const std::wstring& lecturePath) {
 void OrganizeCurrentSessionFiles(HWND hWnd) { ::OrganizeCurrentSessionFiles(hWnd); }
 bool OpenNoteIfDifferent(HWND hWnd, const std::wstring& path) { return ::OpenNoteIfDifferent(hWnd, path); }
 bool InsertSnippetIntoNoteAt(size_t pos, const std::wstring& snippet) {
-    return ::InsertSnippetIntoNoteAt(pos, snippet);
+    return InsertSnippetIntoCurrentNoteAt(pos, snippet);
 }
 std::wstring GetShortcutBodyInput() { return ::GetShortcutBodyInput(); }
 void FocusNoteEditAtNormalCaret() { ::FocusNoteEditAtNormalCaret(); }

@@ -2,19 +2,23 @@
 
 Choose a form from the quick reference first. Detailed steps, aliases, and combinations follow later.
 
+Select **Writing guide** at the bottom left of the editor to open this page in the read-only viewer. You can do this even with no note selected.
+
 ## Space below the last line
 
 Use **Note bottom space** in Note settings or the bottom-right status assist. Choose a fixed size (pixels at 100% scaling), a percentage of text size, or a percentage of the note viewport height. The default is 32 fixed pixels. Set the selected value to 0 to disable it. Short panes limit the space to leave at least one text line.
 
-Structured display can scroll past the end. Typing, inserting a newline, or moving the caret automatically scrolls far enough to keep the configured space below the caret. Wheel scrolling alone does not pull the view back to the caret. Raw display also uses the full text viewport and provides scrollable space below the last paragraph. No blank lines are added, and saved or exported text is unchanged.
+Structured view can scroll past the end. Typing, inserting a newline, or moving the caret automatically scrolls far enough to keep the configured space below the caret. Wheel scrolling alone does not pull the view back to the caret. Source view also uses the full text viewport and provides scrollable space below the last paragraph. No blank lines are added, and saved or exported text is unchanged.
 
 ## Syntax quick reference
 
 `M` Markdown-style; `c` Custom extension; `T` TeX math. `M` includes the supported table, task-list, and strikethrough extensions.
 
+Use the ASCII vertical bar `|` (pipe) between table cells, as in `left|right`. The fullwidth `｜` does not separate cells.
+
 | Kind | Write | Minimal form |
 | --- | --- | --- |
-| `M` | Paragraphs and breaks | Blank lines separate paragraphs. End a line with two spaces or `\` for a hard break |
+| `M` | Paragraphs and breaks | Blank lines separate paragraphs. In `.clro`, one newline starts a new line. In `.md` and `.markdown`, end a line with two spaces or `\` for a hard break |
 | `M` | Headings | `# Heading` (one to six `#` characters) |
 | `M` | Horizontal rule | `---` on its own line |
 | `M` | Bullets and numbering | `- Item`, `1. Item`; indent to nest |
@@ -24,9 +28,10 @@ Structured display can scroll past the end. Typing, inserting a newline, or movi
 | `M` | Inline code | `` `code` `` |
 | `M` | Code blocks | Enclose with standalone `` ```text `` and `` ``` `` lines |
 | `M` | Tables | Header and `---` separator rows; vertical bars separate cells |
-| `M` | File links | `[Format reference](CLRO_Note_Format.md)`; reference-style links also work |
-| `M` | Image references | `![description]` followed by `(image path)`; displays description and reference |
-| `M` | Literal punctuation | `\*`, inline code, and character references such as `&amp;` |
+| `M` | File links | `[Format reference](CLRO_Note_Format.md)` displays “Format reference” in structured view and becomes a link in HTML |
+| `M` | Image references | `![description]` immediately followed by `(image path)` displays the description without embedding the image |
+| `c` | Literal characters (escapes) | In `.clro`, `!/*` displays `*`. **Escape** inserts `!/` |
+| `M` | Markdown escapes | `\*` displays `*` and `\\` displays `\`. Also supported in `.clro` |
 | `c` | Underline | `<u>text</>` |
 | `c` | Text and background color | `<char=1a73e8>text</>`, `<back=fff2cc>text</>` |
 | `c` | Font and text size | `<font=Consolas>text</>`, `<s=24>text</>` (px) |
@@ -49,7 +54,7 @@ Structured display can scroll past the end. Typing, inserting a newline, or movi
 
 **ASCII tags only (disable Japanese color names)** defaults to OFF. When ON, use ASCII tag delimiters, names, equals signs, quotes and separators, and English color names or numeric RGB values. `<c=red>` and `<c=#ff0000>` work; fullwidth forms such as `＜ｃ＝red＞` and the Japanese color aliases listed below do not apply color decoration. Japanese prose and font names, and the saved source, are preserved. This preference applies to `.clro` notes.
 
-In `.clro` notes, fullwidth syntax is supported within style tags. Use halfwidth Markdown markers for headings, emphasis, strikethrough, lists, tables, links, code, and containers. Fullwidth prose such as `～(example)`, `～～`, and `＊＊` retains its literal appearance.
+In `.clro` notes, fullwidth syntax is supported within style tags. Use halfwidth Markdown markers for headings, emphasis, strikethrough, lists, tables, links, code, and containers. For example, `**important**` is bold, while `＊important＊` and `＊＊important＊＊` keep the asterisks. Fullwidth prose such as `～(example)`, `～～`, and `＊＊` retains its literal appearance.
 
 In `.clro`, an exact standalone line of three Japanese long-vowel marks (three consecutive `U+30FC` characters) also forms a horizontal rule. Lines containing surrounding whitespace, other text, or four or more marks remain literal. Code and math retain their original text. This notation works regardless of the ASCII-only tag setting. Markdown export converts it to `---` when syntax normalization is ON.
 
@@ -57,13 +62,13 @@ Existing style tags accept fullwidth brackets, slashes, equals signs, and quotes
 
 Use halfwidth delimiters, tags, and TeX commands for math. `＄x＄` and `＼（x＼）` are literal text; fullwidth characters inside math are never folded. Saved source retains your spelling. This punctuation support does not apply to `.md`, `.markdown`, or `.txt`.
 
-For Markdown output, **Convert fullwidth syntax to halfwidth (CLRO → md)** defaults to ON. It converts punctuation and names in recognized style tags. Prose characters, code content, math, link destinations, and attribute values stay unchanged. Turn it OFF to retain the original spelling. This option does not apply to HTML or TXT.
+For Markdown output, **Convert fullwidth syntax and !/ (CLRO → md)** defaults to ON. It converts punctuation and names in recognized style tags, writes `!/*` as `\*`, and writes `!/abc` as `abc`. Fullwidth prose characters, code content, math, link destinations, and attribute values stay unchanged. Turn it OFF to retain the original spelling. This option does not apply to HTML or TXT.
 
 ## Apply with input assist
 
-Type in the lower-left input field, choose formatting, then Apply or Enter. To format existing text, leave the field empty and select note text instead. Bullet, Quote, Page reference, and Link (PDF link) are available in the same panel.
+In a `.clro`, `.md`, or `.markdown` note, type in the lower-left input field, choose formatting, then select **Apply** or press Enter. To format existing text, leave the field empty, select the note text, and choose **Apply**.
 
-Open this document with **Writing guide**, even before opening a note. Use `.clro`, `.md`, or `.markdown` for formatted notes.
+To display a punctuation mark literally, place the caret immediately before it and select **Escape** at the bottom left. To keep both asterisks in `*important*`, click once before each one. This gives `!/*important!/*` in `.clro` or `\*important\*` in `.md` and `.markdown`.
 
 ## Detailed writing instructions
 
@@ -129,7 +134,7 @@ Use `-`, `*`, or `+` for bullets and `1.` or `1)` for numbering, followed by a s
 | `***bold italic***` | Both |
 | `~~strike~~` | Strikethrough |
 | `` `code` `` | Inline code; do not interpret its contents |
-| `\*text\*` | Literal punctuation |
+| `!/*important!/*` (`.clro`) or `\*important\*` (all three formats) | Structured view shows `*important*` with both asterisks |
 
 Do not put spaces between emphasis markers and their text. In `.clro`, `__text__` adds underline and `___text___` combines italic and underline. You can also use `<u>text</>`. HTML export preserves the underline, and TXT export removes the markers while keeping their text. Markdown export preserves the original `__`, which standard Markdown interprets as bold. When inline code contains backticks, enclose it in a longer run of backticks.
 
@@ -160,7 +165,7 @@ Tilde fences (`~~~`) also work. Closing fences use the same character and at lea
 | Next | **Bold** | 456 |
 ```
 
-Place the separator row after the header and use `|` between cells. Write `\|` for a literal pipe inside a cell. Columns normally align in composed view; editing switches the whole table to source. Use horizontal scrolling for a wide table.
+Place the separator row after the header and use `|` between cells. Write `\|` for a literal pipe inside a cell. Columns normally align in structured view; editing switches the whole table to source. Use horizontal scrolling for a wide table.
 
 In `.clro`, a table ends before a line containing no ASCII `|`. You can begin ordinary text or the next block on that line without a blank line. `.md` and `.markdown` use their existing Markdown table continuation rules.
 
@@ -176,11 +181,15 @@ In `.clro`, a table ends before a line containing no ASCII `|`. You can begin or
 ![Image description](figure.png)
 ```
 
-Inline and reference-style links can be written. Image syntax provides description text and a reference target; it does not embed a rendered image in the note. Writing a URL does not initiate communication or downloads. These links are not followed inside the app, so they are shown as ordinary text without link color or underline. HTML export still writes them as links. For in-app navigation, use the Note/PDF links described below.
+In the editor’s structured view, a reference-style link shows the label in the first pair of brackets. The definition below it supplies the destination. Both inline and reference-style links become clickable in HTML export. In the editor, use the Note/PDF links described below for navigation.
+
+The image example displays “Image description”. Switch to source view to see `figure.png`. HTML export displays the description and stores the path in the `data-src` attribute. The app does not embed the image or download it from a URL.
 
 ### Custom formatting attributes `c`
 
 Use `<attribute, attribute=value>text</>`. Separate attributes with commas or whitespace and quote values containing spaces with single or double quotes. `</>` closes the innermost open formatting span. Named closes such as `</char>` are also accepted. Code and math bodies do not interpret ordinary custom formatting.
+
+Remember `c` for character color, `u` for underline, and `d` for indentation distance. Use `back` for background color because `b` means bold. These English phrases are memory aids. Use the attribute names in the table.
 
 | Attribute and aliases | Example | Meaning |
 | --- | --- | --- |
@@ -239,7 +248,9 @@ To use a Japanese alias, enter the decoded characters. The `\uXXXX` sequences be
 
 Pale colors have independent names suitable for backgrounds. Each name has the same fixed RGB value for text and backgrounds; choosing a background does not automatically lighten a base color. For adaptive high contrast instead of a fixed RGB color, use `hicont`, `hi-contrast`, `highcontrast`, or `high-contrast`. Its Japanese alias is `\u9ad8\u30b3\u30f3\u30c8\u30e9\u30b9\u30c8` in the Unicode notation above.
 
-Six-digit RGB forms (`1a73e8`, `#1a73e8`, and `0x1a73e8`) remain supported. Unknown names and invalid values do not apply a color. Source and Markdown output keep the original names; HTML output uses the corresponding RGB value. Color tags inside code remain literal.
+You can also use six-digit RGB values (`1a73e8`, `#1a73e8`, and `0x1a73e8`). Source and Markdown output keep the original names. HTML output uses the corresponding RGB values. Color tags inside code remain literal.
+
+The display and HTML output ignore unknown color names and invalid values. Text and background colors each retain their last valid setting. For example, `<c=red>A<c=unknown,back=yellow>B</>C</>` shows all three letters in red, with a yellow background only behind B. If no valid color is set, the default applies.
 
 ### Note/PDF links `c`
 
@@ -253,7 +264,7 @@ Custom note links connect locations with the same identifier. `l` is an alias fo
 
 Place the same ID in two locations in one note or in separate notes to link them. Double-click a note link or click it while holding `Ctrl+Alt` to follow it. PDF markers with the same ID take priority. See [link lookup order](Help_Reference.md#link-lookup-order).
 
-Use **Link** (PDF link) to enter link creation, click the note position and the corresponding PDF position, and finish when both points exist. Choosing Link again ends pending creation and removes incomplete PDF markers. See [link operations](Help_Reference.md#markup-math-and-links). Writing a note identifier alone does not create the PDF point. **Page reference** inserts text with a page number, a separate operation from the position link.
+Use **Link** (PDF link) to enter link creation, click the note position and the corresponding PDF position, and finish when both points exist. Choosing Link again ends pending creation and removes incomplete PDF markers. See [link operations](Help_Reference.md#markup-math-and-links). Writing a note identifier alone does not create the PDF point. **P Ref** inserts the PDF name and page number as text.
 
 ### Container blocks `c`
 
@@ -368,26 +379,45 @@ Unknown math commands may remain as their names. Package loading, macro definiti
 
 | Action | Result in the note |
 | --- | --- |
-| Type in the input field; choose Apply or press Enter | Insert with the selected formatting. If note text is selected, insert immediately after it |
-| Leave the input field empty; select note text; choose Apply | Apply formatting to the selected text |
-| Apply with both the field and selection empty | Show guidance; leave the note unchanged |
-| Bullet or Quote | Prefix typed text or each selected line with `- ` or `> `. With neither, insert a starting marker |
-| Page reference | Insert the current PDF's name and page number as text |
-| Link (PDF link) | Start linking a PDF position with the note |
+| Type in the input field and choose **Apply** or press Enter | Insert with the selected formatting. If note text is selected, insert immediately after it |
+| Leave the field empty, select note text, and choose **Apply** | Apply formatting to the selected text |
+| Choose **Apply** with both the field and selection empty | Show guidance; leave the note unchanged |
+| **- List** or **> Quote** | Prefix typed text or each selected line with `- ` or `> `. With neither, insert a starting marker |
+| **Escape** | Insert `!/` in `.clro` or `\` in `.md` and `.markdown` at the caret or immediately before the selection. Keep the selected text and the input field contents |
+| **P Ref** | Insert the current PDF's name and page number as text. If text is selected, insert after it and keep both the selection text and the draft. |
+| **Link** (PDF link) | Start linking a PDF position with the note. In source view, clicking inside an opening style tag adds a link attribute while preserving the existing text. The operation stops if the tag already has `l` or `link`, or if it would change the extent of existing formatting. Heading and math tags are excluded. |
 
 Choose heading levels 1 through 6. Combine bold, italic, strike, underline, text color, and background. `d` controls indentation, `m` adds line height, and `s` sets text size; see the Custom formatting attributes table for units and examples. Leave unused numeric fields empty.
 
-Input spaces are preserved and no trailing newline is added automatically. Headings, bullets, and quotes add the line breaks needed to separate them from surrounding text. Enter commits IME conversion first; apply after conversion ends. The field clears only after successful insertion and retains text on failure. Use the note's Undo and Redo to reverse changes.
+Input spaces are preserved and no trailing newline is added automatically. Headings, bullets, and quotes add the line breaks needed to separate them from surrounding text. Enter commits IME conversion first; apply after conversion ends. The field clears only when its contents are inserted successfully. **Escape** leaves the field untouched. Use the note's Undo and Redo to reverse changes.
 
 ### Formats and display
 
 `.clro`, `.md`, and `.markdown` share the Markdown note syntax. `.txt` and `.csv` are plain text without formatting interpretation. `.tex` has a separate TeX math route; use a Markdown note for Markdown and the custom formatting described here.
 
-Composed view displays formatting while the line being edited or selected shows its source. Tables and block equations switch as whole editing units. Choose source view to keep syntax visible, and enable the math display mode for equations. The read-only viewer's document display and the editor's note display differ.
+Structured view displays formatting while the line being edited or selected shows its source. Tables and block equations switch as whole editing units. Choose source view to keep syntax visible, and enable the math display mode for equations. The read-only viewer's document display and the editor's note display differ.
 
 ### Preserve syntax literally and understand limits
 
-Escape Markdown punctuation with `\`, or use inline code and fenced code blocks. Code keeps `$`, `<math>`, custom formatting, and `:::` literal. Character references also have named, decimal, and hexadecimal forms such as `&amp;`, `&#169;`, and `&#xA9;`.
+In `.clro`, type `!/` immediately before a character to display it literally. This is called escaping. It works even before ordinary letters. At the end of a line, `!/` stays visible and leaves the next line alone. A backslash `\` still works before punctuation.
+
+These examples use `.clro`. Move the caret to another line to see the result in structured view.
+
+| Source | Structured view |
+| --- | --- |
+| `*important*` | The word “important” in italics |
+| `!/*important!/*` | `*important*` |
+| `!/abc` | `abc` |
+| `!/!/` | `!/` |
+| `\*important\*` | `*important*` |
+| `＊important＊` | `＊important＊` (fullwidth asterisks stay visible) |
+| `\\` | `\` |
+
+For a vertical bar in a table cell, type `!/|` in `.clro` or `\|` in `.md` and `.markdown`. Code and math retain `!/` literally.
+
+In `.md` and `.markdown`, `!/abc` stays visible as written. Use a backslash `\` (U+005C) before punctuation. Some fonts show it as a yen symbol. The yen sign `¥` (U+00A5) and the fullwidth backslash `＼` cannot escape punctuation.
+
+Paired delimiters such as `\(...\)` and `\[...\]` mark math expressions. To show the delimiters themselves or keep several symbols together, use inline code or fenced code blocks. Code keeps `$`, `<math>`, custom formatting, and `:::` literal. Character references also have named, decimal, and hexadecimal forms such as `&amp;`, `&#169;`, and `&#xA9;`.
 
 The editor does not execute or render arbitrary HTML, CSS, or JavaScript. HTML comments and YAML front matter are not hidden metadata. Mermaid remains code in the editing app. Support does not imply every Markdown extension or identical rendering in other software.
 

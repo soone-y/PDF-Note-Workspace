@@ -98,6 +98,7 @@ struct TableRenderLineInfo {
 
 struct LineCache {
     std::wstring rawLine;
+    bool clroEscapes = false;
     std::vector<Segment> segments;
     int headingLevel = 0;
     int headingPrefixLevel = 0;

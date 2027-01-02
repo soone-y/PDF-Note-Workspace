@@ -28,6 +28,7 @@
 #include "note/note_identity_store.h"
 #include "note/note_link_markup.h"
 #include "note/note_input_assist.h"
+#include "note/note_clro_markdown.h"
 #include "file_output/file_output.h"
 #include "recovery/stage_recovery.h"
 #include "search/search.h"

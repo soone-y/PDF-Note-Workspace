@@ -73,6 +73,12 @@ std::string EscapeHtml(std::string_view text, bool preserveLineBreaks = false) {
         case '>': out += "&gt;"; break;
         case '"': out += "&quot;"; break;
         case '\'': out += "&#39;"; break;
+        case ' ':
+            // Preserve CLRO spacing without making the newline after <br> visible twice.
+            if (preserveLineBreaks && index + 1 < text.size() && text[index + 1] == ' ')
+                out += "&nbsp;";
+            else out.push_back(ch);
+            break;
         case '\r':
         case '\n':
             if (preserveLineBreaks) {
@@ -123,7 +129,7 @@ struct ExportSource {
 };
 
 std::wstring SliceRenderedMarkdownText(const ExportSource& source, Span span) {
-    return DecodeMarkdownBackslashEscapes(source.Slice(span));
+    return DecodeMarkdownEscapes(source.Slice(span), IsClroMarkdownFile(source.model.meta.file_name));
 }
 
 std::wstring MathRawText(const NoteTextModel& model, const MathSpan& math) {
@@ -268,19 +274,18 @@ pre{background:#f6f8fa;padding:12px;overflow:auto;border-radius:10px;border:1px 
 code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:0.95em;}
 h1,h2,h3,h4,h5,h6{margin:1.2em 0 0.4em;letter-spacing:.01em;}
 p{margin:0.6em 0;}
+p,li,th,td,h1,h2,h3,h4,h5,h6{overflow-wrap:anywhere;}
 ul,ol{margin:0.6em 0 0.6em 1.4em;}
 blockquote{margin:1em 0;padding:0.2em 1rem;border-left:4px solid #7f8ea3;background:rgba(245,247,250,.88);}
 table{border-collapse:collapse;margin:.8em 0;}
 th,td{border:1px solid var(--line);padding:.35em .6em;vertical-align:top;}
-th{background:#f3f5f7;font-weight:600;}
-.image-ref{color:#0b57d0;text-decoration:underline;text-decoration-style:dotted;}
+th{text-align:left;background:#f3f5f7;font-weight:600;}
 .math.inline{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;background:#fff4cc;padding:0 .28em;border-radius:4px;}
 .math.block{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;background:#fff8de;padding:10px;border-radius:8px;white-space:pre-wrap;margin:.8em 0;border:1px solid #f0df9d;}
 )CSS";
 }
 
-[[nodiscard]] std::string CssColor(std::wstring_view value, bool background) {
-    const auto parsed = ResolveNoteMarkupColor(value);
+[[nodiscard]] std::string CssColor(NoteMarkupColor parsed, bool background) {
     if (parsed.kind == NoteMarkupColorKind::HighContrast)
         return background ? "Canvas" : "CanvasText";
     if (parsed.kind != NoteMarkupColorKind::Explicit) return {};
@@ -293,15 +298,13 @@ th{background:#f3f5f7;font-weight:600;}
 [[nodiscard]] std::string HtmlStyleCss(const std::vector<const StyleSpan*>& styles) {
     NoteRenderSourceRun run;
     bool underline = false, strike = false, accent = false;
-    std::string colour, background;
+    NoteMarkupColor foreground, backdrop;
     for (const auto* style : styles) {
         run.styles.push_back({style->kind, style->value});
         if (style->kind == StyleKind::TextColor) {
-            const auto parsed = CssColor(style->value, false);
-            if (!parsed.empty()) colour = parsed;
+            foreground = OverlayNoteMarkupColor(foreground, style->value);
         } else if (style->kind == StyleKind::BackgroundColor) {
-            const auto parsed = CssColor(style->value, true);
-            if (!parsed.empty()) background = parsed;
+            backdrop = OverlayNoteMarkupColor(backdrop, style->value);
         }
         underline = underline || style->kind == StyleKind::Underline || style->kind == StyleKind::LinkUnderline;
         strike = strike || style->kind == StyleKind::Strike;
@@ -316,7 +319,8 @@ th{background:#f3f5f7;font-weight:600;}
     if (resolved.italic) css += "font-style:italic;";
     if (underline || strike) css += std::string("text-decoration:") +
         (underline ? "underline" : "") + (underline && strike ? " " : "") + (strike ? "line-through" : "") + ";";
-    if (accent) colour = "#0b57d0";
+    const auto colour = accent ? std::string("#0b57d0") : CssColor(foreground, false);
+    const auto background = CssColor(backdrop, true);
     if (!colour.empty()) css += "color:" + colour + ";";
     if (!background.empty()) css += "background-color:" + background + ";";
     if (!resolved.font_family.empty()) {
@@ -854,7 +858,7 @@ std::optional<std::string> ExportMarkdown(const NoteTextModel& model,
     if (NoteDocumentHasFatalParseFailure(doc)) return std::nullopt;
     std::wstring raw = model.raw;
     const bool normalized = config.normalizeClroSyntax && IsClroMarkdownFile(model.meta.file_name) &&
-                            doc.uses_clro_fullwidth_markdown;
+                            (doc.uses_clro_fullwidth_markdown || model.raw.find(L"!/") != std::wstring::npos);
     if (normalized) {
         auto converted = BuildClroMarkdownExportSource(model);
         if (!converted) return std::nullopt;

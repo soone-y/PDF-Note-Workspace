@@ -48,8 +48,7 @@ struct FinalPaintRunStyle {
     bool strike = false;
 };
 
-[[nodiscard]] FinalStyleColor ParseStyleColor(std::wstring_view value) noexcept {
-    const auto parsed = ResolveNoteMarkupColor(value);
+[[nodiscard]] FinalStyleColor ToPaintColor(NoteMarkupColor parsed) noexcept {
     if (parsed.kind == NoteMarkupColorKind::HighContrast)
         return {FinalStyleColorMode::HighContrast, RGB(0, 0, 0)};
     if (parsed.kind != NoteMarkupColorKind::Explicit) return {};
@@ -73,15 +72,16 @@ struct FinalPaintRunStyle {
 [[nodiscard]] FinalPaintRunStyle ResolvePaintRunStyle(
     const NoteRenderSourceRun& run,
     const NoteRenderFinalGdiPaintOptions& options) noexcept {
-    FinalStyleColor text;
-    FinalStyleColor background;
+    NoteMarkupColor foreground, backdrop;
     for (const NoteRenderSourceStyleAttribute& attribute : run.styles) {
         if (attribute.kind == StyleKind::TextColor) {
-            text = ParseStyleColor(attribute.value);
+            foreground = OverlayNoteMarkupColor(foreground, attribute.value);
         } else if (attribute.kind == StyleKind::BackgroundColor) {
-            background = ParseStyleColor(attribute.value);
+            backdrop = OverlayNoteMarkupColor(backdrop, attribute.value);
         }
     }
+    const auto text = ToPaintColor(foreground);
+    const auto background = ToPaintColor(backdrop);
     FinalPaintRunStyle resolved;
     resolved.text = options.theme.text;
     resolved.background = options.theme.background;

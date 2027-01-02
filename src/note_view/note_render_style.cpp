@@ -3,6 +3,7 @@
 #include "core/app_core.h"
 #include "core/ascii_case.h"
 #include "core/font_list.h"
+#include "note/note_markdown_escape.h"
 #include "note_view/note_render_line_store.h"
 
 #include <algorithm>
@@ -583,7 +584,7 @@ static bool IsLegacyStyleTagAt(const std::wstring& text,
 
 std::vector<note::Span> CollectVisibleRawSlicesForNoteDocument(const std::wstring& text, note::Span span,
                                                                int baseFontHeightPx,
-                                                               const LegacyMarkupStyleSettings& settings) {
+                                                               const LegacyMarkupStyleSettings& settings, bool clro) {
     std::vector<note::Span> out;
     const size_t start = std::min(span.start.value, text.size());
     const size_t end = std::min(span.end.value, text.size());
@@ -592,7 +593,7 @@ std::vector<note::Span> CollectVisibleRawSlicesForNoteDocument(const std::wstrin
     size_t cursor = start;
     size_t chunkStart = start;
     while (cursor < end) {
-        if (text[cursor] == L'<') {
+        if (text[cursor] == L'<' && !note::IsMarkdownDelimiterEscaped(text, cursor, clro)) {
             size_t tagEndExclusive = std::wstring::npos;
             if (IsLegacyStyleTagAt(text, cursor, end, baseFontHeightPx, settings, &tagEndExclusive)) {
                 if (cursor > chunkStart) {

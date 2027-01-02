@@ -687,10 +687,12 @@ static bool ShowDirectoryListContextMenu(HWND list, LPARAM lParam) {
         AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu.get(), MF_STRING, kCmdDelete, deleteLabel.c_str());
     }
+    if (!ui::AppendListHighlightMenu(menu, list, root.wstring())) return false;
     SetForegroundWindow(owner);
     const UINT cmd = menu.TrackCommand(owner, screenPt,
                                        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY);
     menu.Close();
+    if (ui::ApplyListHighlight(list, root.wstring(), cmd)) return true;
     if (cmd == kCmdPinSession && !isLectureList) {
         const bool sameContext = NormalizePathKeyForList(sourceWorkspace) == NormalizePathKeyForList(g_workspaceRoot) &&
             NormalizePathKeyForList(sourceLecture) == NormalizePathKeyForList(

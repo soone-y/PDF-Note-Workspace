@@ -144,6 +144,7 @@ static bool IsShortcutControl(HWND hwnd) {
            hwnd == g_hBtnShortcutPdfLink ||
            hwnd == g_hBtnNoteAssistBullet ||
            hwnd == g_hBtnNoteAssistQuote ||
+           hwnd == g_hBtnNoteAssistEscape ||
            hwnd == g_hBtnNoteAssistPageRef;
 }
 
@@ -704,6 +705,7 @@ LayoutApplyResult ApplyLayout(HWND hWnd, LayoutPass pass) {
              g_hBtnShortcutPdfLink,
              g_hBtnNoteAssistBullet,
              g_hBtnNoteAssistQuote,
+             g_hBtnNoteAssistEscape,
              g_hBtnNoteAssistPageRef
          };
         if (areaW <= 0 || areaH <= 0) {
@@ -807,7 +809,7 @@ LayoutApplyResult ApplyLayout(HWND hWnd, LayoutPass pass) {
         }
         y += rowH + gap;
 
-        layoutPaletteRow({ g_hBtnNoteAssistBullet, g_hBtnNoteAssistQuote, g_hBtnNoteAssistPageRef });
+        layoutPaletteRow({ g_hBtnNoteAssistBullet, g_hBtnNoteAssistQuote, g_hBtnNoteAssistEscape, g_hBtnNoteAssistPageRef });
 
         const int arrowW = std::max({22, textWidth(g_hBtnShortcutHeadingLevelUp), textWidth(g_hChkShortcutHeading2)});
         const int levelW = std::max(38, textWidth(g_hShortcutHeadingLevelLabel));

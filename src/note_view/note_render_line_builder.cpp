@@ -2,6 +2,7 @@
 
 #include "core/trim_whitespace.h"
 #include "note/note_markdown_escape.h"
+#include "note/note_clro_markdown.h"
 #include "note/note_visible_text.h"
 #include "note_view/note_table_render_layout.h"
 
@@ -125,7 +126,7 @@ static void AppendBlockMathRepresentativeSegment(const note::MathSpan& mathSpan,
 
     Segment seg;
     seg.text = mathSpan.normalized_tex.empty()
-        ? note::DecodeLiteralEscapes(cache->rawLine)
+        ? cache->rawLine
         : mathSpan.normalized_tex;
     seg.mathText = mathSpan.normalized_tex;
     seg.rawStart = std::min(mathSpan.span.start.value - lineStart, cache->rawLine.size());
@@ -346,7 +347,7 @@ bool CanRenderTeXMathSpan(const note::MathSpan& mathSpan,
 }
 
 bool LineCacheEquals(const LineCache& a, const LineCache& b) {
-    if (a.rawLine != b.rawLine || a.headingLevel != b.headingLevel ||
+    if (a.rawLine != b.rawLine || a.clroEscapes != b.clroEscapes || a.headingLevel != b.headingLevel ||
         a.headingPrefixLevel != b.headingPrefixLevel ||
         a.hasFontSize != b.hasFontSize ||
         a.fontSizePx != b.fontSizePx ||
@@ -377,7 +378,7 @@ bool LineCacheEquals(const LineCache& a, const LineCache& b) {
     return true;
 }
 
-bool SegmentDecodesMarkdownBackslashEscapes(const LineCache& cache, const Segment& seg) {
+bool SegmentDecodesMarkdownEscapes(const LineCache& cache, const Segment& seg) {
     return !cache.isCodeBlockLine && !seg.isInlineCode && !seg.isMath;
 }
 
@@ -409,6 +410,7 @@ LineCache BuildLegacyRenderCacheLine(const std::wstring& text,
     }
     const int baseFontHeightPx = context.baseFontHeightPx;
     cache.rawLine = rawLine;
+    cache.clroEscapes = note::IsClroMarkdownFile(context.document.meta.file_name);
     cache.headingLevel = 0;
     cache.headingPrefixLevel = 0;
     cache.lineHeightPermille = 1000;
@@ -566,6 +568,15 @@ LineCache BuildLegacyRenderCacheLine(const std::wstring& text,
 
     if (!blockMathSpan) {
         const auto& markupSettings = context.markupStyle;
+        const auto visibleTextSlices = [&](note::Span clipped) {
+            // Code examples must retain literal tags, even in the legacy line cache.
+            if (cache.isCodeBlockLine || std::any_of(lineOverlayNodes.begin(), lineOverlayNodes.end(),
+                [clipped](const note::InlineNode* overlay) {
+                    return overlay && overlay->kind == note::InlineKind::Code &&
+                           overlay->span.start <= clipped.start && clipped.end <= overlay->span.end;
+                })) return std::vector<note::Span>{clipped};
+            return note_view::CollectVisibleRawSlicesForNoteDocument(text, clipped, baseFontHeightPx, markupSettings, cache.clroEscapes);
+        };
         size_t firstVisibleRaw = lineEnd;
         for (const note::InlineNode* inlineNode : lineTextNodes) {
             if (!inlineNode) continue;
@@ -574,8 +585,7 @@ LineCache BuildLegacyRenderCacheLine(const std::wstring& text,
                 {std::min(inlineNode->span.end.value, lineEnd)}
             };
             if (clipped.end <= clipped.start) continue;
-            const std::vector<note::Span> visibleSlices =
-                note_view::CollectVisibleRawSlicesForNoteDocument(text, clipped, baseFontHeightPx, markupSettings);
+            const auto visibleSlices = visibleTextSlices(clipped);
             if (!visibleSlices.empty()) {
                 firstVisibleRaw = std::min(firstVisibleRaw, visibleSlices.front().start.value);
             }
@@ -585,14 +595,14 @@ LineCache BuildLegacyRenderCacheLine(const std::wstring& text,
             firstVisibleRaw > lineStart && firstVisibleRaw <= lineEnd) {
             const std::vector<note::Span> prefixSlices =
                 note_view::CollectVisibleRawSlicesForNoteDocument(
-                    text, note::Span{lineStart, firstVisibleRaw}, baseFontHeightPx, markupSettings);
+                    text, note::Span{lineStart, firstVisibleRaw}, baseFontHeightPx, markupSettings, cache.clroEscapes);
             for (const auto& slice : prefixSlices) {
                 if (slice.end.value <= slice.start.value) continue;
                 const size_t visibleEnd = HideMarkdownOpeningMarkerEnd(text, lineStart, slice.end.value, lineOverlayNodes);
                 if (visibleEnd <= slice.start.value) continue;
                 Segment seg;
-                seg.text = note::DecodeLiteralEscapes(note::DecodeMarkdownBackslashEscapes(
-                    text.substr(slice.start.value, visibleEnd - slice.start.value)));
+                seg.text = note::DecodeMarkdownEscapes(
+                    text.substr(slice.start.value, visibleEnd - slice.start.value), cache.clroEscapes);
                 seg.rawStart = slice.start.value - lineStart;
                 seg.rawLen = visibleEnd - slice.start.value;
                 if (!seg.text.empty()) {
@@ -610,8 +620,7 @@ LineCache BuildLegacyRenderCacheLine(const std::wstring& text,
             };
             if (clipped.end <= clipped.start) continue;
 
-            const std::vector<note::Span> visibleSlices =
-                note_view::CollectVisibleRawSlicesForNoteDocument(text, clipped, baseFontHeightPx, markupSettings);
+            const auto visibleSlices = visibleTextSlices(clipped);
             for (const auto& slice : visibleSlices) {
                 if (slice.end.value <= slice.start.value) continue;
                 std::vector<size_t> cuts{slice.start.value, slice.end.value};
@@ -712,10 +721,9 @@ LineCache BuildLegacyRenderCacheLine(const std::wstring& text,
                     }
 
                     const std::wstring rawSegment = text.substr(segStart, segEnd - segStart);
-                    seg.text = note::DecodeLiteralEscapes(
-                        SegmentDecodesMarkdownBackslashEscapes(cache, seg)
-                            ? note::DecodeMarkdownBackslashEscapes(rawSegment)
-                            : rawSegment);
+                    seg.text = SegmentDecodesMarkdownEscapes(cache, seg)
+                        ? note::DecodeMarkdownEscapes(rawSegment, cache.clroEscapes)
+                        : rawSegment;
 
                     if (!seg.text.empty()) {
                         cache.segments.push_back(std::move(seg));
@@ -726,7 +734,7 @@ LineCache BuildLegacyRenderCacheLine(const std::wstring& text,
 
         if (cache.segments.empty() && cache.isCodeFenceLine && !cache.rawLine.empty()) {
             Segment seg;
-            seg.text = note::DecodeLiteralEscapes(cache.rawLine);
+            seg.text = cache.rawLine;
             seg.rawStart = 0;
             seg.rawLen = cache.rawLine.size();
             cache.segments.push_back(std::move(seg));

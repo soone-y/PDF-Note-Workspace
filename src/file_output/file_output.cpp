@@ -3957,9 +3957,9 @@ NoteExportApplicability GetNoteExportApplicability(const std::wstring& notePath)
     applicability.shiftHeadingLevels = std::any_of(doc.blocks.begin(), doc.blocks.end(),
         [](const note::BlockNode& block) { return block.kind == note::BlockKind::Heading && block.level < 6; });
     if (applicability.normalizeClroSyntax) {
-        applicability.normalizeClroSyntax = doc.uses_clro_fullwidth_markdown;
+        const auto& model = source->index->text_model;
+        applicability.normalizeClroSyntax = doc.uses_clro_fullwidth_markdown || model.raw.find(L"!/") != std::wstring::npos;
         if (applicability.normalizeClroSyntax) {
-            const auto& model = source->index->text_model;
             const auto converted = note::BuildClroMarkdownExportSource(model);
             // A failed conversion leaves the display hint unknown.
             if (converted) applicability.normalizeClroSyntax = *converted != model.raw;

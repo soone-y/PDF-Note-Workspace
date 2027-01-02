@@ -35,7 +35,7 @@ struct LegacyRenderLineContext {
                                        bool mathRenderActive,
                                        MathFormulaAvailable available);
 [[nodiscard]] bool LineCacheEquals(const LineCache& first, const LineCache& second);
-[[nodiscard]] bool SegmentDecodesMarkdownBackslashEscapes(const LineCache& cache, const Segment& segment);
+[[nodiscard]] bool SegmentDecodesMarkdownEscapes(const LineCache& cache, const Segment& segment);
 void SeedMarkdownFenceStateFromPreviousLine(const RenderLineStore& caches, size_t startLine,
                                             MarkdownFenceState* outState);
 

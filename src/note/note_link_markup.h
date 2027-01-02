@@ -6,20 +6,23 @@
 
 namespace note {
 
-struct MarkupTagTokenHit {
-    size_t open = 0;
-    size_t close = 0;
-    bool closing = false;
+struct NoteMetadata;
+
+// Both paths insert at a single UTF-16 boundary. A tag edit carries the
+// exact new attribute, a standalone edit gets its body from the palette.
+struct PendingLinkEdit {
+    size_t position;
+    size_t anchor;
+    std::wstring attribute;
+    bool prefixSpace;
 };
 
-[[nodiscard]] std::optional<MarkupTagTokenHit> FindMarkupTagTokenAtPos(const std::wstring& text, size_t pos);
-[[nodiscard]] bool IsInsertPosInsideMarkupTagToken(const std::wstring& text, size_t pos);
-[[nodiscard]] size_t NormalizeInsertPosForEditControlText(const std::wstring& text, size_t pos);
-[[nodiscard]] size_t NormalizeInsertPosOutsideMarkupTagToken(const std::wstring& text, size_t pos);
-[[nodiscard]] bool IsLinkTokenBoundaryForInsert(wchar_t ch);
-[[nodiscard]] bool UpsertLinkAttributeInsideMarkupTag(const std::wstring& tokenContent,
-                                                      const std::wstring& linkId,
-                                                      std::wstring* outContent);
-[[nodiscard]] bool IsMathOpeningTagTokenContent(const std::wstring& rawContent);
+[[nodiscard]] std::optional<PendingLinkEdit> PlanPendingLinkEdit(
+    const std::wstring& text, size_t start, size_t end, const std::wstring& id,
+    bool rawMode, const NoteMetadata& metadata);
+
+// Implemented by the style parser. Both inputs include the angle brackets.
+[[nodiscard]] bool CanAppendLinkToStyleTag(const std::wstring& original,
+    const std::wstring& candidate, const std::wstring& id, bool fullwidth);
 
 } // namespace note

@@ -73,6 +73,33 @@ InputAssistFormat BuildInputAssistFormat(InputAssistFormattingInput input) {
     return format;
 }
 
+InputAssistPlan PlanInputAssistEdit(
+    InputAssistAction action, uint32_t anchor, uint32_t focus, bool hasDraft) {
+    const auto [first, last] = std::minmax(anchor, focus);
+    // Literal insertions neither consume the draft nor replace selected text.
+    if (action == InputAssistAction::Escape) return {first, first, false};
+    if (action == InputAssistAction::PageReference) return {last, last, false};
+    return {hasDraft ? last : first, last, hasDraft};
+}
+
+std::wstring PrefixInputAssistLines(std::wstring_view text, bool quote) {
+    const std::wstring prefix = quote ? L"> " : L"- ";
+    if (text.empty()) return prefix;
+    std::wstring out;
+    out.reserve(text.size() + prefix.size() * 4);
+    out += prefix;
+    for (size_t i = 0; i < text.size(); ++i) {
+        out.push_back(text[i]);
+        if (text[i] == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') {
+            out.push_back(text[++i]);
+            if (i + 1 < text.size()) out += prefix;
+        } else if ((text[i] == L'\r' || text[i] == L'\n') && i + 1 < text.size()) {
+            out += prefix;
+        }
+    }
+    return out;
+}
+
 std::wstring BuildInputAssistSnippet(
     std::wstring_view body, const InputAssistFormat& format) {
     std::wstring opening;

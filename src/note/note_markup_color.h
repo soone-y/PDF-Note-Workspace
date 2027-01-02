@@ -50,7 +50,7 @@ inline constexpr NamedColor colors[] = {
 }
 } // namespace markup_color_detail
 
-// Pure, bounded and allocation-free. Unknown input inherits the normal colour;
+// Pure, bounded and allocation-free. Unknown input contributes no colour;
 // callers own theme handling and never replace the user's source with a name
 // or numeric value. Colour names have identical meaning for char and back.
 [[nodiscard]] inline NoteMarkupColor ResolveNoteMarkupColor(std::wstring_view value) noexcept {
@@ -85,6 +85,14 @@ inline constexpr NamedColor colors[] = {
         }
     }
     return {};
+}
+
+// Apply declarations in source order, separately for foreground and background.
+// Preserve high contrast as a mode until both colours have been resolved.
+[[nodiscard]] inline NoteMarkupColor OverlayNoteMarkupColor(
+    NoteMarkupColor inherited, std::wstring_view value) noexcept {
+    const auto parsed = ResolveNoteMarkupColor(value);
+    return parsed.kind == NoteMarkupColorKind::Inherit ? inherited : parsed;
 }
 
 } // namespace note

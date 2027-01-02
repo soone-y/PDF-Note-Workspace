@@ -166,15 +166,6 @@ size_t SkipLineBreak(const std::wstring& raw, size_t pos) {
     return pos;
 }
 
-bool IsEscapedAt(std::wstring_view text, size_t position) {
-    if (position == 0 || position > text.size()) return false;
-    size_t slashCount = 0;
-    for (size_t cursor = position; cursor > 0 && text[cursor - 1] == L'\\'; --cursor) {
-        ++slashCount;
-    }
-    return (slashCount % 2) != 0;
-}
-
 bool IsMarkdownTableDividerLine(std::wstring_view line) {
     bool hasPipe = false;
     bool hasDash = false;
@@ -192,7 +183,7 @@ bool IsMarkdownTableDividerLine(std::wstring_view line) {
 
 bool HasMarkdownTableCellSeparator(std::wstring_view line) {
     for (size_t index = 0; index < line.size(); ++index) {
-        if (line[index] == L'|' && !IsEscapedAt(line, index)) return true;
+        if (line[index] == L'|' && !IsMarkdownDelimiterEscaped(line, index)) return true;
     }
     return false;
 }
@@ -213,7 +204,7 @@ void SanitizeUnmatchedTableCellBackticks(const std::wstring& source,
     };
     std::vector<BacktickRun> unmatched;
     for (size_t cursor = start; cursor < end;) {
-        if (source[cursor] != L'`' || IsEscapedAt(source, cursor)) {
+        if (source[cursor] != L'`') {
             ++cursor;
             continue;
         }
@@ -226,7 +217,8 @@ void SanitizeUnmatchedTableCellBackticks(const std::wstring& source,
             });
         if (partner != unmatched.rend()) {
             unmatched.erase(std::next(partner).base());
-        } else {
+        } else if (!IsMarkdownDelimiterEscaped(source, runStart)) {
+            // A preceding backslash can escape an opener, never a code closer.
             unmatched.push_back(BacktickRun{runStart, runLength});
         }
     }
@@ -244,7 +236,7 @@ void SanitizeMarkdownTableLiteralBackticks(const std::wstring& source,
     auto sanitizeRow = [&source, parserInput](size_t start, size_t end) {
         size_t cellStart = start;
         for (size_t cursor = start; cursor < end; ++cursor) {
-            if (source[cursor] != L'|' || IsEscapedAt(source, cursor)) continue;
+            if (source[cursor] != L'|' || IsMarkdownDelimiterEscaped(source, cursor)) continue;
             SanitizeUnmatchedTableCellBackticks(source, cellStart, cursor, parserInput);
             cellStart = cursor + 1;
         }
@@ -395,16 +387,17 @@ Span FindTextSpan(ParseContext* ctx,
     }
     size_t pos = cursor;
     size_t end = cursor;
-    bool found = false;
-    for (; pos <= raw.size(); ++pos) {
-        if (MatchMarkdownEscapedTextAt(raw, pos, needle, &end)) {
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
-        ctx->used_fallback_locator = true;
+    // MD4C returns code verbatim. Decoding it here could skip to a later
+    // occurrence and drop the intervening text from display and export.
+    if (type == MD_TEXT_CODE) {
         pos = raw.find(needle, cursor);
+        if (pos != std::wstring::npos) end = pos + needle.size();
+    } else {
+        while (pos <= raw.size() && !MatchMarkdownEscapedTextAt(raw, pos, needle, &end)) ++pos;
+    }
+    if (pos > raw.size()) {
+        ctx->used_fallback_locator = true;
+        pos = type == MD_TEXT_CODE ? cursor : raw.find(needle, cursor);
         if (pos == std::wstring::npos) pos = cursor;
         end = std::min(pos + static_cast<size_t>(size), raw.size());
     }
@@ -653,7 +646,7 @@ int EnterSpan(MD_SPANTYPE type, void* detail, void* userdata) {
         // against the opener and the code span points at the wrong source.
         const std::wstring& raw = ctx->model->raw;
         size_t pos = frame.open_cursor;
-        while (pos < raw.size() && (raw[pos] != L'`' || IsEscapedAt(raw, pos))) ++pos;
+        while (pos < raw.size() && (raw[pos] != L'`' || IsMarkdownDelimiterEscaped(raw, pos))) ++pos;
         if (pos < raw.size()) {
             while (pos < raw.size() && raw[pos] == L'`') ++pos;
             ctx->cursor = pos;

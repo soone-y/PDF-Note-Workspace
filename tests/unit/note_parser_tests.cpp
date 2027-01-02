@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
@@ -50,6 +52,7 @@
 #include "note/note_render_final_transaction.h"
 #include "note/note_render_final_interaction.h"
 #include "note/note_render_final_display_run.h"
+#include "readonly_viewer/reader_math.h"
 #include "note/note_render_final_gdi_measurement_provider.h"
 #include "note/note_render_final_gdi_painter.h"
 #include "note/note_render_final_ime_preedit_presentation.h"
@@ -502,8 +505,158 @@ bool ApplyTextEditKeepsLineStartsInSync(std::wstring text, note::TextEdit edit) 
 
 } // namespace
 
-int main() {
+static void CheckGuideEscapeExamples() {
+    bool ok = true;
+    for (const char* locale : {"ja", "en"}) {
+        std::ifstream input(std::string("docs/") + locale + "/Note_Writing_Guide.md", std::ios::binary);
+        const std::string bytes(std::istreambuf_iterator<char>{input}, {});
+        const auto raw = UTF8ToWide(bytes);
+        const auto plan = readonly_viewer::CollectReaderMath(
+            L"Note_Writing_Guide.md", raw, readonly_viewer::ReaderMathSource::Note);
+        const auto guide = RenderMarkdown(raw, nullptr, &plan->spans, &plan->inlineRuns);
+        bool slash = false, stars = false, clroStars = false, letters = false, prefix = false;
+        for (const auto& table : guide.tables) {
+            for (const auto& row : table.rows) {
+                if (row.size() != 2) continue;
+                if (row[0] == L"!/abc") letters = row[1] == L"abc";
+                if (row[0] == L"!/!/") prefix = row[1] == L"!/";
+                if (row[0].size() > 6 && row[0].substr(0, 3) == L"!/*" &&
+                    row[0].substr(row[0].size() - 3) == L"!/*")
+                    clroStars = row[1] == L"*" + row[0].substr(3, row[0].size() - 6) + L"*";
+                if (row[0] == L"\\\\") slash = row[1] == L"\\";
+                if (row[0].size() > 4 && row[0].substr(0, 2) == L"\\*" &&
+                    row[0].substr(row[0].size() - 2) == L"\\*")
+                    stars = row[1] == L"*" + row[0].substr(2, row[0].size() - 4) + L"*";
+            }
+        }
+        if (input.bad() || raw.empty() || plan->inlineRuns.empty() || !stars || !slash ||
+            !clroStars || !letters || !prefix) {
+            std::cerr << "writing guide: " << locale << " runs=" << plan->inlineRuns.size()
+                      << " escaped stars=" << stars << " backslash=" << slash << "\n";
+            ok = false;
+        }
+    }
+    Expect(ok, "both bundled guides show the literal source and result in the reader's escape table");
+}
+
+static void CheckEscapeRendering() {
+    struct Example {
+        const wchar_t* source;
+        const wchar_t* visible;
+        const wchar_t* html;
+        const wchar_t* normalized = nullptr;
+        bool clroOnly = false;
+    };
+    const Example examples[] = {
+        {LR"(!/!/ !/😀 !/$x!/$ END)", LR"(!/ 😀 $x$ END)", nullptr, LR"(\!/ 😀 \$x\$ END)", true},
+        {LR"(!/*重要!/* !/abc !/日 !/! !/\ !/)", LR"(*重要* abc 日 ! \ !/)", nullptr,
+            LR"(\*重要\* abc 日 \! \\ !/)", true},
+        {LR"(!/<u>text!/</> END)", L"<u>text</> END", L"&lt;u&gt;text&lt;/&gt; END", LR"(\<u>text\</> END)", true},
+        {LR"(`!/*` then !/`test!/` and \*x\* END)", LR"(!/* then `test` and *x* END)",
+            LR"(<code>!/*</code> then `test` and *x* END)", LR"(`!/*` then \`test\` and \*x\* END)", true},
+        {LR"(\<u>text\</> END)", L"<u>text</> END", L"&lt;u&gt;text&lt;/&gt; END"},
+        {LR"(`\<u>` and `<u>` END)", LR"(\<u> and <u> END)", LR"(<code>\&lt;u&gt;</code> and <code>&lt;u&gt;</code> END)"},
+        {LR"(A \*重要\* ＊重要＊ \\ C:\notes ¥* Z)", LR"(A *重要* ＊重要＊ \ C:\notes ¥* Z)", nullptr},
+        {LR"(`\` then `\*` then `\\` END)", LR"(\ then \* then \\ END)",
+            LR"(<code>\</code> then <code>\*</code> then <code>\\</code> END)"},
+        {LR"(`\` and \*x\* END)", LR"(\ and *x* END)", LR"(<code>\</code> and *x* END)"},
+        {LR"(`\*` then \* and `a\*b` END)", LR"(\* then * and a\*b END)",
+            LR"(<code>\*</code> then * and <code>a\*b</code> END)"},
+    };
+    bool allMatch = true;
+    for (const auto* file : {L"guide.md", L"guide.clro", L"guide.markdown"}) {
+        const bool clro = std::wstring_view(file) == L"guide.clro";
+        const std::wstring table = L"| source | result |\n| --- | --- |\n"
+                                   L"| `\\` | a\\|b |\n| `\\*` | \\* |\n" +
+                                   std::wstring(clro ? L"| `!/` | a!/|b |\n" : L"| `!/` | a\\|b |\n");
+        const std::wstring sample = L"!/abc !/!/\n";
+        const auto sampleModel = note::MakeNoteTextModel({file, L""}, sample, 1);
+        const auto sampleDoc = note::ParseNoteDocument(sampleModel);
+        const auto sampleReader = readonly_viewer::CollectReaderMath(file, sample, readonly_viewer::ReaderMathSource::Note);
+        const auto sampleView = RenderMarkdown(sample, nullptr, &sampleReader->spans, &sampleReader->inlineRuns, clro);
+        Expect(TrimMarkdownLine(sampleView.text) == (clro ? L"abc !/" : L"!/abc !/!/") &&
+               note::ExportMarkdown(sampleModel, sampleDoc, {}) == (clro ? "abc \\!/\n" : "!/abc !/!/\n"),
+               "only CLRO treats bang-slash as an escape before ordinary letters");
+        const auto cells = readonly_viewer::CollectReaderMath(file, table, readonly_viewer::ReaderMathSource::Note);
+        const auto rendered = RenderMarkdown(table, nullptr, &cells->spans, &cells->inlineRuns, clro);
+        const auto tableModel = note::MakeNoteTextModel({file, L""}, table, 1);
+        const auto tableDoc = note::ParseNoteDocument(tableModel);
+        const auto tableHtml = note::ExportHtml(tableModel, tableDoc, {});
+        const bool tableOk = !cells->inlineRuns.empty() && rendered.tables.size() == 1 &&
+            rendered.tables[0].rows == std::vector<std::vector<std::wstring>>{
+                {L"source", L"result"}, {L"\\", L"a|b"}, {L"\\*", L"*"}, {L"!/", L"a|b"}} &&
+            tableHtml.find("<td><code>\\</code></td>") != std::string::npos &&
+            tableHtml.find("<td>a|b</td>") != std::string::npos;
+        if (!tableOk) std::cerr << "escape table: " << TestWideToUTF8(file) << " reader=" << TestWideToUTF8(rendered.text)
+            << " html=" << tableHtml.substr(std::min(tableHtml.find("<body>"), tableHtml.size())) << "\n";
+        allMatch = allMatch && tableOk;
+        for (const auto& example : examples) {
+            if (example.clroOnly && !clro) continue;
+            const std::wstring raw = example.source;
+            const auto model = note::MakeNoteTextModel({file, L""}, raw, 1);
+            const auto doc = note::ParseNoteDocument(model);
+            const auto reader = readonly_viewer::CollectReaderMath(file, raw, readonly_viewer::ReaderMathSource::Note);
+            const auto planned = RenderMarkdown(raw, nullptr, &reader->spans, &reader->inlineRuns, clro);
+            const auto fallback = RenderMarkdown(raw, nullptr, nullptr, nullptr, clro);
+            const auto plain = note::ExportPlainText(model, doc, {});
+            note::TextExportConfig sourceText;
+            sourceText.markupMode = note::ExportTextMarkupMode::Raw;
+            const auto html = note::ExportHtml(model, doc, {});
+            const auto markdown = note::ExportMarkdown(model, doc, {});
+            note::MarkupExportConfig preserve;
+            preserve.normalizeClroSyntax = false;
+            const auto expected = TestWideToUTF8(example.visible);
+            note::NoteTextCore core;
+            core.Reset(note::NoteId{1}, model.meta, raw, 1, 1);
+            std::shared_ptr<const note::NoteSyntaxSnapshot> syntax;
+            std::shared_ptr<const note::NoteRenderSourcePlan> plan;
+            note::NoteRenderSourceLinePlan line;
+            bool valid = note::NoteSyntaxSnapshot::BuildFromTextCore(core, note::NoteContentKind::Markdown, &syntax) ==
+                note::NoteSyntaxSnapshotBuildResult::Built &&
+                note::NoteRenderSourcePlan::Build(syntax, &plan) == note::NoteRenderSourcePlanBuildResult::Built &&
+                plan && plan->ResolveLine({0}, &line);
+            std::wstring displayed;
+            for (const auto& run : line.runs) {
+                note::NoteRenderFinalDisplayRun drawn;
+                valid = valid && note::BuildNoteRenderFinalDisplayRun(*syntax, run, &drawn) ==
+                    note::NoteRenderFinalDisplayRunBuildResult::Built;
+                displayed += drawn.display_text;
+            }
+            const bool ok = valid && note::ExportMarkdown(model, doc, preserve) == TestWideToUTF8(raw) &&
+                displayed == example.visible && !reader->inlineRuns.empty() &&
+                TrimMarkdownLine(planned.text) == example.visible && TrimMarkdownLine(fallback.text) == example.visible &&
+                (plain == expected || plain == expected + "\n") &&
+                html.find("<p>" + TestWideToUTF8(example.html ? example.html : example.visible) + "</p>") != std::string::npos &&
+                markdown && *markdown == TestWideToUTF8(example.normalized ? example.normalized : raw) && model.raw == raw &&
+                note::ExportPlainText(model, doc, sourceText) == TestWideToUTF8(raw);
+            if (!ok) std::cerr << "escape: " << TestWideToUTF8(file) << " raw=" << TestWideToUTF8(raw)
+                << " note=" << TestWideToUTF8(displayed) << " reader=" << TestWideToUTF8(planned.text)
+                << " md=" << markdown.value_or("FAILED") << " fallback=" << TestWideToUTF8(fallback.text) << " txt=" << plain << " html=" << html.substr(std::min(html.find("<body>"), html.size())) << "\n";
+            allMatch = allMatch && ok;
+        }
+    }
+    const std::wstring protectedSource =
+        L"!/abc [!/*link!/*](dir!/a!/b.md) $n!/k$ `!/*`\n\n```text\n!/abc !/*\n```\n";
+    const auto model = note::MakeNoteTextModel({L"NOTE.CLRO", L""}, protectedSource, 1);
+    const auto doc = note::ParseNoteDocument(model);
+    const auto html = note::ExportHtml(model, doc, {});
+    Expect(doc.math_spans.size() == 1 && doc.math_spans.front().normalized_tex == L"n!/k" &&
+           html.find("href=\"dir!/a!/b.md\"") != std::string::npos &&
+           html.find(">*link*</a>") != std::string::npos &&
+           html.find("!/abc !/*") != std::string::npos &&
+           note::ExportMarkdown(model, doc, {}) ==
+               "abc [\\*link\\*](dir!/a!/b.md) $n!/k$ `!/*`\n\n```text\n!/abc !/*\n```\n",
+           "CLRO protects code, math and destinations while escaping link labels");
+    Expect(allMatch, "escapes agree across note, reader, TXT, HTML and Markdown for three extensions");
+}
+
+#include "note_lean_comparison.h"
+
+int main(int argc, char** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    if (argc == 2 && std::string_view(argv[1]) == "--lean") return CompareLeanNotes();
+    CheckEscapeRendering();
+    CheckGuideEscapeExamples();
     Expect(note_underscore_test::Run(), "CLRO double underscores underline while Markdown keeps strong emphasis, with matching display and exports");
     Expect(note_list_continuation_test::Run(), "CLRO lists require explicit markers by default and opt into Markdown continuation without changing source or history");
     Expect(note_table_continuation_test::Run(), "CLRO table rows require pipes while Markdown and multiline markup/tag ranges retain their grammar");
@@ -9131,6 +9284,25 @@ int main() {
         Expect(out && out->find("# Doc") != std::string::npos, "markdown export can prepend title heading");
         Expect(out && out->find("## Head") != std::string::npos, "markdown export can shift existing headings");
         Expect(out && out->find("[math]") != std::string::npos, "markdown export can replace math spans");
+    }
+
+    {
+        const std::wstring raw = L"A   B\nC  D\n\n| Name | Value |\n| --- | ---: |\n| a | 1 |\n\n"
+                                 L"[ref][id] ![figure](pic.png)\n\n[id]: doc.md\n";
+        const auto model = note::MakeNoteTextModel({L"sample.clro", L""}, raw, 1);
+        const auto html = note::ExportHtml(model, note::ParseNoteDocument(model), {});
+        Expect(html.find("A&nbsp;&nbsp; B<br>\nC&nbsp; D") != std::string::npos && model.raw == raw,
+               "CLRO HTML preserves consecutive spaces and a single line break");
+        Expect(html.find("th{text-align:left;") != std::string::npos &&
+               html.find("<th style=\"text-align:right;\">Value</th>") != std::string::npos,
+               "HTML uses left alignment by default and honors explicit header alignment");
+        Expect(html.find("<a href=\"doc.md\">ref</a>") != std::string::npos &&
+               html.find("<span class=\"image-ref\" data-src=\"pic.png\">figure</span>") != std::string::npos &&
+               html.find("<img") == std::string::npos && html.find(".image-ref{") == std::string::npos,
+               "HTML resolves reference links and keeps image descriptions as plain text");
+        const auto md = BuildMd4cModelAndDoc(L"A   B\nC  D");
+        Expect(note::ExportHtml(md.first, md.second, {}).find("&nbsp;") == std::string::npos,
+               "standard Markdown keeps its whitespace rules");
     }
 
     {

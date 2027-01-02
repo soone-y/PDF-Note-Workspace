@@ -5,6 +5,12 @@
 
 namespace ui {
 
+namespace context_menu { class PopupMenu; }
+[[nodiscard]] bool AppendListHighlightMenu(context_menu::PopupMenu& menu, HWND list, const std::wstring& path);
+[[nodiscard]] bool ApplyListHighlight(HWND list, const std::wstring& path, UINT command);
+[[nodiscard]] COLORREF ListHighlightColor(HWND list, int index);
+
+
 void UpdateListBoxHorizontalExtent(HWND list);
 
 inline constexpr const wchar_t* kListBoxUpdateProperty = L"PdfNote.ListBoxUpdate";

@@ -21,7 +21,7 @@ struct LegacyMarkupStyleSettings {
 
 [[nodiscard]] std::vector<note::Span> CollectVisibleRawSlicesForNoteDocument(
     const std::wstring& text, note::Span span, int baseFontHeightPx,
-    const LegacyMarkupStyleSettings& settings);
+    const LegacyMarkupStyleSettings& settings, bool clro);
 
 void ApplyNoteStyleSpanToStyle(const note::StyleSpan& source, int baseFontHeightPx, StyleState* style);
 

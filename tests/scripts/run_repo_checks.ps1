@@ -1191,7 +1191,7 @@ try {
 
     if (-not $SkipNoteParserTests) {
         Invoke-Step -Name "Note Parser Tests" -Action {
-            Invoke-ChildPowerShellScript -ScriptPath $noteParserScript
+            Invoke-ChildPowerShellScript -ScriptPath $noteParserScript -Arguments @("-LeanComparison")
         }
     }
 

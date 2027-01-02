@@ -12,3 +12,10 @@ import PdfNote.CommandLine
 import PdfNote.MoveRecovery
 import PdfNote.Checks
 import PdfNote.SlideEditor
+import PdfNote.NoteEscape
+import PdfNote.NoteSyntax
+import PdfNote.NoteNesting
+import PdfNote.NoteLexical
+import PdfNote.NoteStyle
+import PdfNote.NoteAssist
+import PdfNote.NoteLink

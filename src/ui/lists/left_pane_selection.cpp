@@ -3,6 +3,65 @@
 #include "core/preview_trace.h"
 #include "ui/listbox_presentation.h"
 #include "workspace/directory_labels.h"
+#include "core/localization.h"
+#include "ui/menus/context_menu_helpers.h"
+#include <unordered_map>
+
+namespace ui {
+namespace {
+constexpr UINT kClearHighlight = 100;
+struct HighlightOption { const wchar_t* label; COLORREF color; };
+constexpr HighlightOption kHighlights[] = {
+    {L"workspace.highlight.clear", CLR_INVALID},
+    {L"workspace.highlight.yellow", RGB(244, 185, 32)},
+    {L"workspace.highlight.green", RGB(51, 182, 117)},
+    {L"workspace.highlight.blue", RGB(65, 153, 246)},
+    {L"workspace.highlight.pink", RGB(238, 104, 155)},
+};
+// UI thread only. Keep the list and exact displayed path independent of row order.
+using HighlightMap = std::unordered_map<std::wstring, UINT>;
+std::unordered_map<HWND, HighlightMap> highlights;
+
+UINT HighlightCommand(HWND list, const std::wstring& path) {
+    const auto pane = highlights.find(list);
+    if (pane == highlights.end()) return kClearHighlight;
+    const auto item = pane->second.find(path);
+    return item == pane->second.end() ? kClearHighlight : item->second;
+}
+} // namespace
+
+bool AppendListHighlightMenu(context_menu::PopupMenu& menu, HWND list, const std::wstring& path) {
+    context_menu::PopupMenu colors;
+    if (!colors) return false;
+    const UINT current = HighlightCommand(list, path);
+    UINT id = kClearHighlight;
+    for (const auto& option : kHighlights) {
+        if (!AppendMenuW(colors.get(), MF_STRING | (current == id ? MF_CHECKED : MF_UNCHECKED),
+                         id, localization::Text(option.label).c_str())) return false;
+        ++id;
+    }
+    return menu.AppendSubmenu(colors, localization::Text(L"workspace.highlight.menu").c_str());
+}
+
+bool ApplyListHighlight(HWND list, const std::wstring& path, UINT command) {
+    if (command < kClearHighlight || command - kClearHighlight >= std::size(kHighlights)) return false;
+    if (command == kClearHighlight) highlights[list].erase(path);
+    else highlights[list][path] = command;
+    InvalidateRect(list, nullptr, FALSE);
+    return true;
+}
+
+COLORREF ListHighlightColor(HWND list, int index) {
+    if (index < 0 || highlights.empty()) return CLR_INVALID;
+    const auto i = static_cast<size_t>(index);
+    const std::wstring* path = nullptr;
+    if (list == g_hLectureList && i < g_lectures.size()) path = &g_lectures[i];
+    if (list == g_hSessionList && i < g_sessions.size()) path = &g_sessions[i].path;
+    if (list == g_hPdfList && i < g_pdfFiles.size()) path = &g_pdfFiles[i].path;
+    if (list == g_hNoteList && i < g_noteFiles.size()) path = &g_noteFiles[i].path;
+    return path ? kHighlights[HighlightCommand(list, *path) - kClearHighlight].color : CLR_INVALID;
+}
+} // namespace ui
 
 namespace {
 

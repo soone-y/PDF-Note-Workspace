@@ -161,7 +161,7 @@ HWND FindUiAutomationSoftNoticeWindow() {
     const std::wstring originalNote = GetNoteAutomationIndexingText();
     const std::vector<HWND> controls = {g_hBtnShortcutInput, g_hBtnNoteWritingGuide, g_hShortcutTagEdit,
         g_hChkShortcutLinkDecor, g_hBtnShortcutPdfLink, g_hBtnNoteAssistBullet,
-        g_hBtnNoteAssistQuote, g_hBtnNoteAssistPageRef, g_hChkShortcutHeading1,
+        g_hBtnNoteAssistQuote, g_hBtnNoteAssistEscape, g_hBtnNoteAssistPageRef, g_hChkShortcutHeading1,
         g_hChkShortcutHeading2, g_hShortcutHeadingLevelLabel, g_hBtnShortcutHeadingLevelUp,
         g_hChkShortcutBack, g_hChkShortcutChar, g_hChkShortcutBold, g_hChkShortcutItalic,
         g_hChkShortcutStrike, g_hChkShortcutUnderline, g_hBtnShortcutBackPreview,

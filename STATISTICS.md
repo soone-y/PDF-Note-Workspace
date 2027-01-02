@@ -9,33 +9,33 @@ Statistics and generated Pages are excluded. Code/comment lines are approximate 
 private-history-allowlisted は非公開履歴から許可範囲相当だけを計測した値です。公開済みsnapshot自体の値とは区別します。
 private-history-allowlisted denotes aggregate measurements of an allowlisted subset of private history, not the published snapshot itself.
 
-対象版 / Candidate version: **0.9.740**
+対象版 / Candidate version: **0.9.741**
 
-計測日時 / Measured at: 2026-12-30T13:26:24.729928+00:00
+計測日時 / Measured at: 2027-01-01T11:39:32.360892+00:00
 
 | 指標 / Metric | 値 / Value |
 | --- | ---: |
-| 計測対象file / Measured files | 1,547 |
-| 計測対象byte / Measured bytes | 34,444,202 |
+| 計測対象file / Measured files | 1,557 |
+| 計測対象byte / Measured bytes | 34,594,350 |
 | アプリsource file / Application source files | 678 |
-| アプリsource行 / Application source lines | 220,876 |
-| code / comment lines（対応source） | 197,263 / 9,191 |
+| アプリsource行 / Application source lines | 220,896 |
+| code / comment lines（対応source） | 197,287 / 9,212 |
 | 分類対応file / Classified source files | 678 / 678 |
-| 空行 / Application text blank lines | 14,422 |
+| 空行 / Application text blank lines | 14,397 |
 | 字句計測対象 / Lexically measured C/C++ files | 678 |
-| C/C++ literal source bytes | 591,402 |
+| C/C++ literal source bytes | 592,543 |
 | 検証証跡 / Verification evidence | UNMEASURED |
 
 ## 配布物 / Packages
 
 | Locale | Edition | ZIP byte | 非圧縮byte / Unpacked byte | 状態 / Status |
 | --- | --- | ---: | ---: | --- |
-| en | full | 127,380,368 | 343303886 | COMPLETE |
-| en | lite | 17,637,587 | 44520466 | COMPLETE |
-| ja | full | 127,995,593 | 343839467 | COMPLETE |
-| ja | lite | 18,241,333 | 45042642 | COMPLETE |
+| en | full | 127,387,258 | 343320140 | COMPLETE |
+| en | lite | 17,645,435 | 44535865 | COMPLETE |
+| ja | full | 128,004,125 | 343855133 | COMPLETE |
+| ja | lite | 18,248,700 | 45058477 | COMPLETE |
 
-Input SHA-256: `2f001f08e5f0352b680c8c06b1152c58861b276fd5065648575cc4b0598b6e51`
+Input SHA-256: `13ee87882047336614495408ee82a46bf80472ff452e57d2daeba09712c704d7`
 
 Profile: `73cf4a0443f2c7f8d2773d8f97e4e804114e646c298ed37e366f81660f2986b3`
 

@@ -1,4 +1,5 @@
 #include "note/note_parser.h"
+#include "note/note_link_markup.h"
 #include "math/math_syntax_support.h"
 
 #include "note/note_md4c_adapter.h"
@@ -93,16 +94,7 @@ bool IsNumericValue(std::wstring_view value) {
     return hasDigit;
 }
 
-bool IsBackslashEscaped(std::wstring_view text, size_t pos) {
-    size_t count = 0;
-    while (pos > 0 && text[pos - 1] == L'\\') {
-        --pos;
-        ++count;
-    }
-    return (count % 2) == 1;
-}
-
-std::vector<Span> CollectRawMarkdownLiteralSpans(std::wstring_view raw) {
+std::vector<Span> CollectRawMarkdownLiteralSpans(std::wstring_view raw, bool clro) {
     std::vector<Span> spans;
     std::vector<Span> fencedSpans;
     bool inFence = false;
@@ -155,7 +147,7 @@ std::vector<Span> CollectRawMarkdownLiteralSpans(std::wstring_view raw) {
             pos = fencedSpans[fenceIndex].end.value;
             continue;
         }
-        if (raw[pos] != L'`' || IsBackslashEscaped(raw, pos)) {
+        if (raw[pos] != L'`' || IsMarkdownDelimiterEscaped(raw, pos, clro)) {
             ++pos;
             continue;
         }
@@ -176,7 +168,8 @@ std::vector<Span> CollectRawMarkdownLiteralSpans(std::wstring_view raw) {
                 search = fencedSpans[fenceIndex].end.value;
                 continue;
             }
-            if (raw[search] != L'`' || IsBackslashEscaped(raw, search)) {
+            // Backslashes are literal inside code, including immediately before the closer.
+            if (raw[search] != L'`') {
                 ++search;
                 continue;
             }
@@ -201,7 +194,7 @@ std::vector<Span> CollectRawMarkdownLiteralSpans(std::wstring_view raw) {
 }
 
 std::vector<Span> CollectLiteralSpans(const NoteTextModel& model, const NoteDocument& doc) {
-    std::vector<Span> spans = CollectRawMarkdownLiteralSpans(model.raw);
+    std::vector<Span> spans = CollectRawMarkdownLiteralSpans(model.raw, IsClroMarkdownFile(model.meta.file_name));
     spans.reserve(spans.size() + doc.blocks.size() + doc.inlines.size());
     for (const auto& block : doc.blocks) {
         if (block.kind == BlockKind::CodeBlock && block.code_fence_span.end > block.code_fence_span.start) {
@@ -255,7 +248,7 @@ std::vector<Span> CollectTeXSourceCommentSpans(std::wstring_view raw) {
             ++lineEnd;
         }
         for (size_t pos = lineStart; pos < lineEnd; ++pos) {
-            if (raw[pos] == L'%' && !IsBackslashEscaped(raw, pos)) {
+            if (raw[pos] == L'%' && !IsMarkdownDelimiterEscaped(raw, pos)) {
                 spans.push_back(Span{{pos}, {lineEnd}});
                 break;
             }
@@ -516,7 +509,7 @@ bool TryParseMarkupTag(std::wstring_view raw,
     return !outContent->empty();
 }
 
-bool ParseStyleOpenTag(std::wstring_view content, StyleFrame* outFrame) {
+bool ParseStyleOpenTag(std::wstring_view content, StyleFrame* outFrame, bool* linkKeyPresent = nullptr) {
     if (!outFrame) return false;
     outFrame->specs.clear();
     outFrame->close_aliases.clear();
@@ -564,6 +557,8 @@ bool ParseStyleOpenTag(std::wstring_view content, StyleFrame* outFrame) {
         }
 
         const std::wstring lowered = ToLowerAscii(key);
+        // Even an incomplete link assignment belongs to the author.
+        if (linkKeyPresent && (lowered == L"l" || lowered == L"link")) *linkKeyPresent = true;
         auto pushSpec = [&](StyleKind kind, std::wstring specValue) {
             outFrame->specs.push_back(StyleSpec{kind, std::move(specValue)});
             AddCloseAlias(&outFrame->close_aliases, lowered);
@@ -776,7 +771,7 @@ void ApplyLegacyMarkupStyleSpans(const NoteTextModel& model, NoteDocument* doc,
             continue;
         }
 
-        if (model.raw[pos] != L'<') {
+        if (model.raw[pos] != L'<' || IsMarkdownDelimiterEscaped(model.raw, pos)) {
             ++pos;
             continue;
         }
@@ -986,7 +981,7 @@ bool FindSingleDollarClose(std::wstring_view raw,
         if (ch == L'\n' || ch == L'\r') {
             return false;
         }
-        if (ch == L'$' && !IsBackslashEscaped(raw, pos)) {
+        if (ch == L'$' && !IsMarkdownDelimiterEscaped(raw, pos)) {
             if (pos + 1 < raw.size() && raw[pos + 1] == L'$') {
                 pos += 2;
                 continue;
@@ -1013,7 +1008,7 @@ bool FindDoubleDollarClose(std::wstring_view raw,
         if (pos + 1 >= raw.size()) break;
         if (raw[pos] == L'$' &&
             raw[pos + 1] == L'$' &&
-            !IsBackslashEscaped(raw, pos)) {
+            !IsMarkdownDelimiterEscaped(raw, pos)) {
             *outClosePos = pos;
             return true;
         }
@@ -1042,7 +1037,7 @@ bool FindBackslashMathClose(std::wstring_view raw,
         }
         if (ch == L'\\' &&
             raw[pos + 1] == closer &&
-            !IsBackslashEscaped(raw, pos)) {
+            !IsMarkdownDelimiterEscaped(raw, pos)) {
             *outClosePos = pos;
             return true;
         }
@@ -1058,6 +1053,7 @@ void ExtractTexMathSpans(const NoteTextModel& model,
     const std::vector<Span> literalSpans = texSource
         ? CollectTeXSourceCommentSpans(model.raw)
         : CollectLiteralSpans(model, *doc);
+    const bool clro = !texSource && IsClroMarkdownFile(model.meta.file_name);
     size_t literalIndex = 0;
     size_t pos = 0;
     while (pos < model.raw.size()) {
@@ -1069,7 +1065,7 @@ void ExtractTexMathSpans(const NoteTextModel& model,
         // Math owns both closing forms before style parsing sees them.
         // Rejected/incomplete headers advance too: never rescan a suffix.
         NoteMathOpenTag opening;
-        if (!texSource && model.raw[pos] == L'<' && !IsBackslashEscaped(model.raw, pos) &&
+        if (!texSource && model.raw[pos] == L'<' && !IsMarkdownDelimiterEscaped(model.raw, pos, clro) &&
             TryParseNoteMathOpenTag(model.raw, {pos}, &opening)) {
             const size_t start = pos;
             size_t cursor = opening.end.value;
@@ -1084,7 +1080,7 @@ void ExtractTexMathSpans(const NoteTextModel& model,
                     interrupted = true;
                     break; // Never bridge a code or container boundary.
                 }
-                if (model.raw[cursor] != L'<' || IsBackslashEscaped(model.raw, cursor)) {
+                if (model.raw[cursor] != L'<' || IsMarkdownDelimiterEscaped(model.raw, cursor)) {
                     ++cursor;
                     continue;
                 }
@@ -1133,7 +1129,7 @@ void ExtractTexMathSpans(const NoteTextModel& model,
         if (pos + 1 < model.raw.size() &&
             model.raw[pos] == L'$' &&
             model.raw[pos + 1] == L'$' &&
-            !IsBackslashEscaped(model.raw, pos)) {
+            !IsMarkdownDelimiterEscaped(model.raw, pos, clro)) {
             if (!HasOnlyLineWhitespaceBefore(model.raw, pos)) {
                 pos += 2;
                 continue;
@@ -1164,7 +1160,7 @@ void ExtractTexMathSpans(const NoteTextModel& model,
         if (pos + 1 < model.raw.size() &&
             model.raw[pos] == L'\\' &&
             model.raw[pos + 1] == L'[' &&
-            !IsBackslashEscaped(model.raw, pos)) {
+            !IsMarkdownDelimiterEscaped(model.raw, pos, clro)) {
             if (!HasOnlyLineWhitespaceBefore(model.raw, pos)) {
                 pos += 2;
                 continue;
@@ -1195,7 +1191,7 @@ void ExtractTexMathSpans(const NoteTextModel& model,
         if (pos + 1 < model.raw.size() &&
             model.raw[pos] == L'\\' &&
             model.raw[pos + 1] == L'(' &&
-            !IsBackslashEscaped(model.raw, pos)) {
+            !IsMarkdownDelimiterEscaped(model.raw, pos, clro)) {
             size_t closePos = 0;
             if (!FindBackslashMathClose(model.raw, pos + 2, L')', true, literalSpans, &closePos)) {
                 AppendDiagnostic(doc,
@@ -1219,7 +1215,7 @@ void ExtractTexMathSpans(const NoteTextModel& model,
         }
 
         if (model.raw[pos] == L'$' &&
-            !IsBackslashEscaped(model.raw, pos)) {
+            !IsMarkdownDelimiterEscaped(model.raw, pos, clro)) {
             if (pos + 1 < model.raw.size() && model.raw[pos + 1] == L'$') {
                 pos += 2;
                 continue;
@@ -1348,7 +1344,7 @@ void AppendTaggedHeading(const NoteTextModel& model, const HeadingPromotion& hea
     // Literal code and complete math have precedence over container fences.
     NoteDocument protectedDocument;
     ExtractTexMathSpans(model, &protectedDocument);
-    std::vector<Span> protectedSpans = CollectRawMarkdownLiteralSpans(model.raw);
+    std::vector<Span> protectedSpans = CollectRawMarkdownLiteralSpans(model.raw, IsClroMarkdownFile(model.meta.file_name));
     for (const MathSpan& math : protectedDocument.math_spans) {
         const auto next = std::upper_bound(model.line_starts.begin(), model.line_starts.end(), math.span.start.value);
         if (next != model.line_starts.begin()) {
@@ -1533,22 +1529,92 @@ static void ProjectClroMarkupTags(std::wstring_view raw, const std::vector<Span>
     }
 }
 
-static NoteDocument ParseNoteDocumentProjected(const NoteTextModel& model, std::wstring* projection) {
+bool CanAppendLinkToStyleTag(const std::wstring& original, const std::wstring& candidate,
+                             const std::wstring& id, bool fullwidth) {
+    auto content = [fullwidth](const std::wstring& tag) {
+        std::wstring syntax = tag;
+        if (fullwidth) ProjectClroMarkupTags(tag, {}, &syntax);
+        size_t end = 0;
+        std::wstring value;
+        if (!TryParseMarkupTag(syntax, 0, &end, &value) || end != syntax.size()) return std::wstring{};
+        return value;
+    };
+    const auto before = content(original);
+    if (ParseHeadingLevelToken(before) > 0 ||
+        ToLowerAscii(before.substr(0, before.find_first_of(L" \t=,"))) == L"math") return false;
+
+    StyleFrame oldFrame, newFrame;
+    bool linkPresent = false;
+    if (!ParseStyleOpenTag(before, &oldFrame, &linkPresent) || linkPresent ||
+        !ParseStyleOpenTag(content(candidate), &newFrame)) return false;
+    // Reject an unterminated quote swallowing the addition, or any change
+    // in the meaning or order of previously recognised attributes.
+    const auto& specs = newFrame.specs;
+    return specs.size() == oldFrame.specs.size() + 1 &&
+        specs.back().kind == StyleKind::LinkId && specs.back().value == id &&
+        std::equal(oldFrame.specs.begin(), oldFrame.specs.end(), specs.begin(),
+            [](const StyleSpec& a, const StyleSpec& b) { return a.kind == b.kind && a.value == b.value; });
+}
+
+// Keep the original UTF-16 coordinates for editing and selection. Mask the
+// quoted character only in the parser copy. The display reads the original.
+static void ProjectClroEscapes(std::wstring_view raw, const std::vector<Span>& literals,
+                               std::wstring& syntax, std::vector<size_t>* escapes) {
+    size_t literal = 0;
+    for (size_t pos = 0; pos < raw.size();) {
+        if (SkipLiteralSpanAt(literals, &literal, &pos)) continue;
+        const size_t length = MarkdownEscapeLength(raw, pos, true);
+        if (length == 3) {
+            if (escapes) escapes->push_back(pos);
+            if (IsMarkdownEscapableCharacter(syntax[pos + 2])) syntax[pos + 2] = L'x';
+            pos += length;
+            continue;
+        }
+        if (length) { pos += length; continue; }
+        // Link destinations, reference definitions and tag attributes are
+        // data. Never substitute characters in paths, IDs or style values.
+        if (raw[pos] == L']' && pos + 1 < raw.size() && raw[pos + 1] == L'(') {
+            size_t depth = 1;
+            pos += 2;
+            while (pos < raw.size() && depth && raw[pos] != L'\r' && raw[pos] != L'\n') {
+                if (IsMarkdownBackslashEscapeAt(raw, pos)) { pos += 2; continue; }
+                if (raw[pos] == L'(') ++depth;
+                if (raw[pos] == L')') --depth;
+                ++pos;
+            }
+            continue;
+        }
+        if (raw[pos] == L']' && pos + 1 < raw.size() && raw[pos + 1] == L':') {
+            pos = raw.find_first_of(L"\r\n", pos);
+            continue;
+        }
+        if (syntax[pos] == L'<') {
+            const size_t end = syntax.find_first_of(L"<>\r\n", pos + 1);
+            if (end != std::wstring::npos && syntax[end] == L'>') {
+                pos = end + 1;
+                continue;
+            }
+        }
+        ++pos;
+    }
+}
+
+static NoteDocument ParseNoteDocumentProjected(const NoteTextModel& model, std::wstring* projection,
+                                                std::vector<size_t>* escapes = nullptr) {
+    const bool projectEscapes = IsClroMarkdownFile(model.meta.file_name) &&
+        model.raw.find(L"!/") != std::wstring::npos;
     const bool projectTags = HasClroFullwidthMarkdown(model);
     const bool projectRules = IsClroMarkdownFile(model.meta.file_name) &&
         model.raw.find(L"\u30FC\u30FC\u30FC") != std::wstring::npos;
-    if (!projectTags && !projectRules) {
+    if (!projectTags && !projectRules && !projectEscapes) {
         if (projection) *projection = model.raw;
         return ParseNoteDocumentCore(model);
     }
     // Same-length parser projection preserves canonical UTF-16 positions.
-    // Only recognized tags and exact standalone long-vowel rules change;
-    // code, math and all other prose remain literal.
     NoteTextModel syntax = model;
-    std::vector<Span> protectedRanges = CollectRawMarkdownLiteralSpans(model.raw);
     NoteDocument originalMath;
     ExtractTexMathSpans(model, &originalMath);
-    for (const auto& math : originalMath.math_spans) protectedRanges.push_back(math.span);
+    const auto protectedRanges = CollectLiteralSpans(model, originalMath);
     if (projectTags) ProjectClroMarkupTags(model.raw, protectedRanges, &syntax.raw);
     if (projectRules) {
         for (size_t line = 0; line < model.line_starts.size(); ++line) {
@@ -1562,9 +1628,11 @@ static NoteDocument ParseNoteDocumentProjected(const NoteTextModel& model, std::
             }
         }
     }
+    const bool fullwidth = syntax.raw != model.raw;
+    if (projectEscapes) ProjectClroEscapes(model.raw, protectedRanges, syntax.raw, escapes);
     NoteDocument doc = ParseNoteDocumentCore(syntax, false, &model);
     if (NoteDocumentHasFatalParseFailure(doc)) return doc;
-    doc.uses_clro_fullwidth_markdown = syntax.raw != model.raw;
+    doc.uses_clro_fullwidth_markdown = fullwidth;
     if (projection) *projection = std::move(syntax.raw);
     return doc;
 }
@@ -1575,9 +1643,12 @@ NoteDocument ParseNoteDocument(const NoteTextModel& model) {
 
 std::optional<std::wstring> BuildClroMarkdownExportSource(const NoteTextModel& model) {
     std::wstring projected;
-    const NoteDocument doc = ParseNoteDocumentProjected(model, &projected);
+    std::vector<size_t> escapes;
+    const NoteDocument doc = ParseNoteDocumentProjected(model, &projected, &escapes);
     if (NoteDocumentHasFatalParseFailure(doc)) return std::nullopt;
-    if (!doc.uses_clro_fullwidth_markdown) return model.raw;
+    if (!doc.uses_clro_fullwidth_markdown && escapes.empty()) return model.raw;
+    // The parser mask is never part of the exported document.
+    for (size_t pos : escapes) projected[pos + 2] = model.raw[pos + 2];
     const std::wstring syntax = projected;
     std::vector<std::pair<size_t, wchar_t>> edits;
     // Text leaves own literal glyphs. Only parser-proven gaps/tags are syntax;
@@ -1653,11 +1724,33 @@ std::optional<std::wstring> BuildClroMarkdownExportSource(const NoteTextModel& m
         return a.first != b.first ? a.first > b.first : a.second < b.second;
     });
     edits.erase(std::unique(edits.begin(), edits.end()), edits.end());
-    for (const auto& edit : edits) {
-        if (edit.second) projected.insert(edit.first, 1, edit.second);
-        else projected.erase(edit.first, 1);
+    if (edits.empty() && escapes.empty()) return projected;
+    // Apply changes in source order to avoid repeatedly shifting a long note.
+    const auto literals = CollectLiteralSpans(model, doc);
+    size_t literal = 0;
+    auto escape = escapes.begin();
+    std::wstring result;
+    result.reserve(projected.size());
+    for (size_t pos = 0; pos < projected.size(); ++pos) {
+        if (escape != escapes.end() && *escape == pos) {
+            ++escape;
+            size_t start = pos;
+            if (!SkipLiteralSpanAt(literals, &literal, &start)) {
+                pos += 2;
+                if (IsMarkdownEscapableCharacter(model.raw[pos])) result.push_back(L'\\');
+                result.push_back(model.raw[pos]);
+                continue;
+            }
+        }
+        bool omit = false;
+        while (!edits.empty() && edits.back().first == pos) {
+            if (edits.back().second) result.push_back(edits.back().second);
+            else omit = true;
+            edits.pop_back();
+        }
+        if (!omit) result.push_back(projected[pos]);
     }
-    return projected;
+    return result;
 }
 
 bool NoteDocumentHasFatalParseFailure(const NoteDocument& document) noexcept {

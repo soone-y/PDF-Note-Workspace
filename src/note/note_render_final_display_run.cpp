@@ -1,6 +1,7 @@
 #include "note/note_render_final_display_run.h"
 
 #include "note/note_markdown_escape.h"
+#include "note/note_clro_markdown.h"
 
 #include <exception>
 #include <new>
@@ -39,32 +40,22 @@ namespace {
 [[nodiscard]] bool AppendVisibleText(
     std::wstring_view raw,
     Utf16CodeUnitOffset rawStart,
-    bool decodeMarkdownEscapes,
+    bool decodeMarkdownEscapes, bool clro,
     NoteRenderFinalDisplayRun* out) {
     if (!out) return false;
     size_t displayOffset = out->display_text.size();
     if (!AppendBoundary(&out->boundaries, rawStart, displayOffset)) return false;
     for (size_t index = 0; index < raw.size();) {
         if (rawStart.value > static_cast<size_t>(-1) - index) return false;
-        const Utf16CodeUnitOffset sourceBefore{rawStart.value + index};
-        if (decodeMarkdownEscapes && IsMarkdownBackslashEscapeAt(raw, index)) {
-            if (!AppendBoundary(&out->boundaries, sourceBefore, displayOffset) ||
-                !AppendBoundary(&out->boundaries, {sourceBefore.value + 1}, displayOffset)) {
-                return false;
-            }
-            out->display_text.push_back(raw[index + 1]);
-            ++displayOffset;
-            index += 2;
-            if (!AppendBoundary(&out->boundaries, {sourceBefore.value + 2}, displayOffset)) {
-                return false;
-            }
-            continue;
+        const size_t length = decodeMarkdownEscapes ? MarkdownEscapeLength(raw, index, clro) : 0;
+        for (size_t prefix = 1; prefix < length; ++prefix) {
+            ++index;
+            if (!AppendBoundary(&out->boundaries, {rawStart.value + index}, displayOffset)) return false;
         }
-        if (!AppendBoundary(&out->boundaries, sourceBefore, displayOffset)) return false;
         out->display_text.push_back(raw[index]);
         ++displayOffset;
         ++index;
-        if (!AppendBoundary(&out->boundaries, {sourceBefore.value + 1}, displayOffset)) {
+        if (!AppendBoundary(&out->boundaries, {rawStart.value + index}, displayOffset)) {
             return false;
         }
     }
@@ -117,7 +108,8 @@ NoteRenderFinalDisplayRunBuildResult BuildNoteRenderFinalDisplayRun(
         if (!AppendBoundary(&candidate.boundaries, sourceRun.source_span.start, 0) ||
             !AppendBoundary(&candidate.boundaries, sourceRun.display_source_span.start, 0) ||
             !AppendVisibleText(visibleRaw, sourceRun.display_source_span.start,
-                               sourceRun.decodes_markdown_escapes, &candidate) ||
+                               sourceRun.decodes_markdown_escapes,
+                               IsClroMarkdownFile(syntax.syntax_document()->metadata().file_name), &candidate) ||
             !AppendBoundary(&candidate.boundaries, sourceRun.display_source_span.end,
                             candidate.display_text.size()) ||
             !AppendBoundary(&candidate.boundaries, sourceRun.source_span.end,

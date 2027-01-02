@@ -36,6 +36,7 @@ struct NoteInputAssistControls {
     HWND btnNoteWritingGuide = nullptr;
     HWND btnNoteAssistBullet = nullptr;
     HWND btnNoteAssistQuote = nullptr;
+    HWND btnNoteAssistEscape = nullptr;
     HWND btnNoteAssistPageRef = nullptr;
 };
 
@@ -70,6 +71,7 @@ const HWND& g_hBtnShortcutPdfLink = controls.btnShortcutPdfLink;
 const HWND& g_hBtnNoteWritingGuide = controls.btnNoteWritingGuide;
 const HWND& g_hBtnNoteAssistBullet = controls.btnNoteAssistBullet;
 const HWND& g_hBtnNoteAssistQuote = controls.btnNoteAssistQuote;
+const HWND& g_hBtnNoteAssistEscape = controls.btnNoteAssistEscape;
 const HWND& g_hBtnNoteAssistPageRef = controls.btnNoteAssistPageRef;
 
 void ui::CreateNoteInputAssistControls(HWND hWnd, HINSTANCE instance, int headingLevel,
@@ -205,6 +207,11 @@ void ui::CreateNoteInputAssistControls(HWND hWnd, HINSTANCE instance, int headin
                                             0, 0, 70, 26, hWnd,
                                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_NOTE_ASSIST_QUOTE)),
                                             instance, nullptr);
+    controls.btnNoteAssistEscape = CreateWindowExW(0, L"BUTTON", localization::Text(L"note.input_assist.escape").c_str(),
+                                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                              0, 0, 70, 26, hWnd,
+                                              reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_NOTE_ASSIST_ESCAPE)),
+                                              instance, nullptr);
     controls.btnNoteAssistPageRef = CreateWindowExW(0, L"BUTTON", localization::Text(L"ui.layout.93919450645b").c_str(),
                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                                               0, 0, 70, 26, hWnd,
@@ -212,5 +219,6 @@ void ui::CreateNoteInputAssistControls(HWND hWnd, HINSTANCE instance, int headin
                                               instance, nullptr);
     SetUIFont(controls.btnNoteAssistBullet);
     SetUIFont(controls.btnNoteAssistQuote);
+    SetUIFont(controls.btnNoteAssistEscape);
     SetUIFont(controls.btnNoteAssistPageRef);
 }

@@ -2,6 +2,7 @@
 #include "core/localization.h"
 #include "readonly_viewer/mermaid_subset_parser.h"
 #include "note/note_syntax_lexical.h"
+#include "note/note_markdown_escape.h"
 #include <algorithm>
 #include <cwctype>
 #include <cstdint>
@@ -39,6 +40,7 @@ struct ReaderMathContext {
     // The main application's inline render plan. When present it decides which
     // source characters are painted and how, so tags and decorations match.
     const std::vector<ReaderInlineRun>* runs = nullptr;
+    bool clro = false;
 };
 
 [[nodiscard]] bool AbsoluteSourceRange(const ReaderMathContext* math, std::wstring_view view, size_t start, size_t end,
@@ -50,17 +52,6 @@ struct ReaderMathContext {
     if (before(at, base) || before(base + math->source->size(), at + (end - start))) return false;
     *absoluteStart = static_cast<size_t>(at - base);
     return true;
-}
-
-[[nodiscard]] std::wstring DecodeMarkdownEscapes(std::wstring_view text) {
-    std::wstring out;
-    out.reserve(text.size());
-    for (size_t i = 0; i < text.size(); ++i) {
-        const wchar_t next = i + 1 < text.size() ? text[i + 1] : 0;
-        if (text[i] == L'\\' && next >= 0x21 && next <= 0x7e && !iswalnum(next)) { out += next; ++i; continue; }
-        out += text[i];
-    }
-    return out;
 }
 
 // Map a view position back to the original source. Views that are copies
@@ -143,8 +134,9 @@ namespace {
             const size_t to = std::min(run.displayEnd, limit);
             if (from < to) {
                 const std::wstring_view text = source.substr(from, to - from);
-                if (run.decodeEscapes && text.find(L'\\') != std::wstring_view::npos)
-                    AppendStyledText(document, DecodeMarkdownEscapes(text), style | run.style, headingLevel,
+                if (run.decodeEscapes && (text.find(L'\\') != std::wstring_view::npos ||
+                    (math->clro && text.find(L"!/") != std::wstring_view::npos)))
+                    AppendStyledText(document, note::DecodeMarkdownEscapes(text, math->clro), style | run.style, headingLevel,
                                      run.textColor, run.backColor);
                 else
                     AppendStyledText(document, text, style | run.style, headingLevel, run.textColor, run.backColor);
@@ -157,6 +149,17 @@ namespace {
 }
 } // namespace
 
+// Fallback for documents without the note render plan. A quoted marker
+// belongs to the text, even inside another formatted span.
+static size_t FindInlineCloser(std::wstring_view text, std::wstring_view marker, size_t start, size_t end, bool clro) {
+    const auto range = text.substr(0, end);
+    for (size_t pos = range.find(marker, start); pos != std::wstring_view::npos;
+         pos = range.find(marker, pos + 1)) {
+        if (!note::IsMarkdownDelimiterEscaped(range, pos, clro)) return pos;
+    }
+    return std::wstring_view::npos;
+}
+
 void RenderInlineMarkdown(
     std::wstring_view source,
     size_t start,
@@ -164,6 +167,7 @@ void RenderInlineMarkdown(
     RenderedDocument& document,
     unsigned int style,
     int headingLevel, unsigned int depth = 0, const ReaderMathContext* math = nullptr) {
+    const bool clro = math && math->clro;
     if (depth == 0 && RenderPlannedInline(source, start, end, document, style, headingLevel, math)) return;
     if (depth >= 32) { AppendStyledText(document, source.substr(start, end - start), style, headingLevel); return; }
     size_t pos = start;
@@ -176,9 +180,9 @@ void RenderInlineMarkdown(
                 continue;
             }
         }
-        if (source[pos] == L'\\' && pos + 1 < end) {
-            AppendStyledText(document, source.substr(pos + 1, 1), style, headingLevel);
-            pos += 2;
+        if (const size_t length = note::MarkdownEscapeLength(source.substr(0, end), pos, clro)) {
+            AppendStyledText(document, source.substr(pos + length - 1, 1), style, headingLevel);
+            pos += length;
             continue;
         }
 
@@ -215,7 +219,7 @@ void RenderInlineMarkdown(
              (source[pos] == L'_' && source[pos + 1] == L'_'));
         if (strongMarker) {
             const std::wstring_view marker = source.substr(pos, 2);
-            const size_t close = source.find(marker, pos + 2);
+            const size_t close = FindInlineCloser(source, marker, pos + 2, end, clro);
             if (close != std::wstring_view::npos && close < end) {
                 RenderInlineMarkdown(source, pos + 2, close, document, style | TextStyleBold, headingLevel, depth + 1, math);
                 pos = close + 2;
@@ -224,7 +228,7 @@ void RenderInlineMarkdown(
         }
 
         if (pos + 1 < end && source[pos] == L'~' && source[pos + 1] == L'~') {
-            const size_t close = source.find(L"~~", pos + 2);
+            const size_t close = FindInlineCloser(source, L"~~", pos + 2, end, clro);
             if (close != std::wstring_view::npos && close < end) {
                 RenderInlineMarkdown(source, pos + 2, close, document, style | TextStyleStrike, headingLevel, depth + 1, math);
                 pos = close + 2;
@@ -233,8 +237,7 @@ void RenderInlineMarkdown(
         }
 
         if (source[pos] == L'*' || source[pos] == L'_') {
-            const wchar_t marker = source[pos];
-            const size_t close = source.find(marker, pos + 1);
+            const size_t close = FindInlineCloser(source, source.substr(pos, 1), pos + 1, end, clro);
             if (close != std::wstring_view::npos && close < end && close > pos + 1) {
                 RenderInlineMarkdown(source, pos + 1, close, document, style | TextStyleItalic, headingLevel, depth + 1, math);
                 pos = close + 1;
@@ -246,9 +249,9 @@ void RenderInlineMarkdown(
         const bool link = source[pos] == L'[';
         if (image || link) {
             const size_t labelStart = pos + (image ? 2 : 1);
-            const size_t labelEnd = source.find(L']', labelStart);
+            const size_t labelEnd = FindInlineCloser(source, L"]", labelStart, end, clro);
             if (labelEnd != std::wstring_view::npos && labelEnd + 1 < end && source[labelEnd + 1] == L'(') {
-                const size_t targetEnd = source.find(L')', labelEnd + 2);
+                const size_t targetEnd = FindInlineCloser(source, L")", labelEnd + 2, end, false);
                 if (targetEnd != std::wstring_view::npos && targetEnd < end) {
                     if (image) AppendStyledText(document, localization::Text(L"readonly.render.image_prefix"), style, headingLevel);
                     RenderInlineMarkdown(source, labelStart, labelEnd, document, style | TextStyleLink, headingLevel, depth + 1, math);
@@ -276,13 +279,7 @@ void RenderInlineMarkdown(
     return count >= 3;
 }
 
-[[nodiscard]] bool IsReaderEscapedAt(std::wstring_view line, size_t position) {
-    size_t slashes = 0;
-    while (position > 0 && line[--position] == L'\\') ++slashes;
-    return (slashes % 2) != 0;
-}
-
-[[nodiscard]] bool ParseMarkdownTableRow(std::wstring_view line, std::vector<std::wstring>* cells,
+[[nodiscard]] bool ParseMarkdownTableRow(std::wstring_view line, bool clro, std::vector<std::wstring>* cells,
                                          std::vector<std::wstring_view>* views = nullptr) {
     cells->clear();
     if (views) views->clear();
@@ -290,12 +287,12 @@ void RenderInlineMarkdown(
     while (!line.empty() && iswspace(line.back())) line.remove_suffix(1);
     if (line.empty() || line.find(L'|') == std::wstring_view::npos) return false;
     if (line.front() == L'|') line.remove_prefix(1);
-    if (!line.empty() && line.back() == L'|' && !IsReaderEscapedAt(line, line.size() - 1)) line.remove_suffix(1);
+    if (!line.empty() && line.back() == L'|' && !note::IsMarkdownDelimiterEscaped(line, line.size() - 1, clro)) line.remove_suffix(1);
     size_t start = 0;
     while (start <= line.size()) {
         size_t end = std::wstring_view::npos;
         for (size_t i = start; i < line.size(); ++i) {
-            if (line[i] == L'\\' && i + 1 < line.size()) { ++i; continue; }
+            if (const size_t length = note::MarkdownEscapeLength(line, i, clro)) { i += length - 1; continue; }
             // Match the main app's cell boundary contract: an unmatched code
             // marker cannot consume later cells; literal pipes must be escaped.
             if (line[i] == L'|') { end = i; break; }
@@ -356,10 +353,10 @@ void AppendMarkdownTable(RenderedDocument& document, const std::vector<std::vect
 
 RenderedDocument RenderMarkdown(const std::wstring& source, std::vector<InlineDiagram>* inline_diagrams,
                                 const std::vector<ReaderMathSpan>* mathSpans,
-                                const std::vector<ReaderInlineRun>* inlineRuns) {
+                                const std::vector<ReaderInlineRun>* inlineRuns, bool clro) {
     RenderedDocument document;
-    const ReaderMathContext mathContext{&source, mathSpans, inlineRuns};
-    const ReaderMathContext* math = (mathSpans && !mathSpans->empty()) || (inlineRuns && !inlineRuns->empty())
+    const ReaderMathContext mathContext{&source, mathSpans, inlineRuns, clro};
+    const ReaderMathContext* math = clro || (mathSpans && !mathSpans->empty()) || (inlineRuns && !inlineRuns->empty())
         ? &mathContext : nullptr;
     bool inCodeBlock = false;
     bool inMermaidBlock = false;
@@ -422,7 +419,7 @@ RenderedDocument RenderMarkdown(const std::wstring& source, std::vector<InlineDi
                 lineStart = separator_end == std::wstring::npos ? source.size() : separator_end + 1;
                 continue;
             }
-            if (ParseMarkdownTableRow(line, &header, &headerViews) && ParseMarkdownTableRow(separator, &separator_cells) &&
+            if (ParseMarkdownTableRow(line, clro, &header, &headerViews) && ParseMarkdownTableRow(separator, clro, &separator_cells) &&
                 header.size() == separator_cells.size() && IsMarkdownTableSeparator(separator_cells)) {
                 std::vector<std::vector<std::wstring>> rows;
                 std::vector<std::vector<std::wstring_view>> views;
@@ -436,7 +433,7 @@ RenderedDocument RenderMarkdown(const std::wstring& source, std::vector<InlineDi
                     if (!candidate.empty() && candidate.back() == L'\r') candidate.remove_suffix(1);
                     std::vector<std::wstring> cells;
                     std::vector<std::wstring_view> cellViews;
-                    if (!ParseMarkdownTableRow(candidate, &cells, &cellViews) || cells.size() != rows.front().size()) break;
+                    if (!ParseMarkdownTableRow(candidate, clro, &cells, &cellViews) || cells.size() != rows.front().size()) break;
                     rows.push_back(std::move(cells));
                     views.push_back(std::move(cellViews));
                     next_start = next_end == std::wstring::npos ? source.size() : next_end + 1;
